@@ -1,0 +1,134 @@
+"""Provider-neutral LLM boundary models.
+
+Adapted from internal reference:
+design_guidelines/参考代码/hello_agents/core/message.py and llm_response.py.
+FleetOps changes: frozen boundary models, one response type, strict message
+validation, and no provider metadata or shared call statistics.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class LLMRole(StrEnum):
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+class LLMToolCall(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    arguments_json: str = Field(repr=False)
+
+
+class LLMMessage(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    role: LLMRole
+    content: str | None = Field(default=None, repr=False)
+    tool_call_id: str | None = None
+    tool_calls: tuple[LLMToolCall, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_role_fields(self) -> LLMMessage:
+        if self.role is LLMRole.TOOL:
+            if not self.tool_call_id:
+                raise ValueError("tool messages require tool_call_id")
+            if self.content is None:
+                raise ValueError("tool messages require content")
+            if self.tool_calls:
+                raise ValueError("tool messages cannot contain tool_calls")
+            return self
+
+        if self.tool_call_id is not None:
+            raise ValueError("only tool messages may set tool_call_id")
+        if self.role is not LLMRole.ASSISTANT and self.tool_calls:
+            raise ValueError("only assistant messages may contain tool_calls")
+        if self.content is None and not (
+            self.role is LLMRole.ASSISTANT and self.tool_calls
+        ):
+            raise ValueError("message content is required")
+        return self
+
+
+class LLMToolSpec(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str = Field(min_length=1)
+    description: str
+    input_schema: dict[str, Any]
+
+
+class TokenUsage(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def fill_total(self) -> TokenUsage:
+        if self.total_tokens is None:
+            object.__setattr__(
+                self, "total_tokens", self.input_tokens + self.output_tokens
+            )
+        return self
+
+
+class FinishReason(StrEnum):
+    STOP = "stop"
+    TOOL_CALLS = "tool_calls"
+    LENGTH = "length"
+    CONTENT_FILTER = "content_filter"
+    CANCELLED = "cancelled"
+    UNKNOWN = "unknown"
+
+
+class LLMResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    text: str | None = Field(default=None, repr=False)
+    tool_calls: tuple[LLMToolCall, ...] = ()
+    usage: TokenUsage = Field(default_factory=TokenUsage)
+    finish_reason: FinishReason = FinishReason.UNKNOWN
+    model: str = Field(min_length=1)
+    latency_ms: int = Field(ge=0)
+    response_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCapabilities:
+    tool_calling: bool
+    provider_structured_output: bool
+    streaming: bool
+    context_window_tokens: int | None
+
+    def __post_init__(self) -> None:
+        if self.context_window_tokens is not None and self.context_window_tokens <= 0:
+            raise ValueError("context_window_tokens must be positive or None")
+
+
+class LLMRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    messages: tuple[LLMMessage, ...] = Field(min_length=1)
+    tools: tuple[LLMToolSpec, ...] = ()
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    tool_choice: Literal["auto", "none", "required"] = "auto"
+
+    @model_validator(mode="after")
+    def validate_tool_choice(self) -> LLMRequest:
+        if self.tool_choice == "required" and not self.tools:
+            raise ValueError("tool_choice='required' requires at least one tool")
+        return self
+

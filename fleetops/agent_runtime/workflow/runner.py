@@ -1,0 +1,151 @@
+"""The only workflow execution loop in FleetOps."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from typing import TypeVar
+
+from fleetops.agent_runtime.budgets import BudgetExceeded
+from fleetops.agent_runtime.events import RuntimeEventType
+from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
+from fleetops.agent_runtime.workflow.node import NodeContext, WorkflowNode
+from fleetops.agent_runtime.workflow.types import (
+    END,
+    NodeResult,
+    RunOutcome,
+    RunStatus,
+    UnknownRouteError,
+)
+
+StateT = TypeVar("StateT")
+
+
+async def _run_node_with_wall_budget(
+    node: WorkflowNode[StateT],
+    state: StateT,
+    context: NodeContext,
+) -> NodeResult[StateT]:
+    remaining = context.run.budget.remaining_wall_seconds()
+    task = asyncio.create_task(node.run(state, context))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=remaining)
+    except asyncio.CancelledError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+    if task in done:
+        return task.result()
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    elapsed = context.run.budget.snapshot().elapsed_seconds
+    raise BudgetExceeded(
+        "wall_seconds", context.run.budget.limits.max_wall_seconds, elapsed
+    )
+
+
+class WorkflowRunner:
+    async def run(
+        self,
+        definition: WorkflowDefinition[StateT],
+        initial_state: StateT,
+        node_context: NodeContext,
+    ) -> RunOutcome[StateT]:
+        run = node_context.run
+        current = definition.entry_node
+        state = initial_state
+        last_node: str | None = None
+        try:
+            run.cancellation.raise_if_cancelled()
+            await run.events.emit(
+                RuntimeEventType.RUN_STARTED,
+                {
+                    "workflow_id": definition.workflow_id,
+                    "workflow_version": definition.version,
+                },
+            )
+            while current != END:
+                run.cancellation.raise_if_cancelled()
+                run.budget.check_wall_time()
+                run.budget.consume_step()
+                last_node = current
+                await run.events.emit(
+                    RuntimeEventType.NODE_STARTED,
+                    {"node": current},
+                )
+                result = await _run_node_with_wall_budget(
+                    definition.nodes[current], state, node_context
+                )
+                run.budget.check_wall_time()
+                state = result.state
+                await run.events.emit(
+                    RuntimeEventType.NODE_COMPLETED,
+                    {
+                        "node": current,
+                        "route": result.route,
+                        "metadata": dict(result.metadata),
+                    },
+                )
+                key = (current, result.route)
+                if key not in definition.routes:
+                    raise UnknownRouteError(current, result.route)
+                current = definition.routes[key]
+
+            await run.events.emit(
+                RuntimeEventType.RUN_COMPLETED,
+                {"last_node": last_node},
+            )
+            return RunOutcome(
+                status=RunStatus.COMPLETED,
+                state=state,
+                last_node=last_node,
+                error_code=None,
+                error_message=None,
+                budget=run.budget.snapshot(),
+            )
+        except asyncio.CancelledError:
+            await run.events.emit(
+                RuntimeEventType.RUN_CANCELLED,
+                {"last_node": last_node},
+            )
+            raise
+        except BudgetExceeded as exc:
+            await run.events.emit(
+                RuntimeEventType.BUDGET_EXCEEDED,
+                {
+                    "dimension": exc.dimension,
+                    "limit": exc.limit,
+                    "used": exc.used,
+                },
+            )
+            return RunOutcome(
+                status=RunStatus.BUDGET_EXCEEDED,
+                state=state,
+                last_node=last_node,
+                error_code="budget_exceeded",
+                error_message=f"Budget exceeded: {exc.dimension}",
+                budget=run.budget.snapshot(),
+            )
+        except Exception as exc:
+            error_code = (
+                "unknown_route"
+                if isinstance(exc, UnknownRouteError)
+                else "workflow_failed"
+            )
+            await run.events.emit(
+                RuntimeEventType.RUN_FAILED,
+                {"error_code": error_code, "last_node": last_node},
+            )
+            return RunOutcome(
+                status=RunStatus.FAILED,
+                state=state,
+                last_node=last_node,
+                error_code=error_code,
+                error_message=(
+                    str(exc)
+                    if isinstance(exc, UnknownRouteError)
+                    else "Workflow execution failed"
+                ),
+                budget=run.budget.snapshot(),
+            )

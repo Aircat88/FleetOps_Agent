@@ -1,0 +1,108 @@
+"""The single Runtime event stream.
+
+Adapted from internal reference:
+design_guidelines/参考代码/hello_agents/core/lifecycle.py.
+FleetOps changes: per-run sequence, UTC timestamps, JSON-only payloads, and no
+Agent-algorithm-specific event types.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from enum import StrEnum
+import json
+from typing import Protocol, TypeAlias
+
+JSONScalar: TypeAlias = str | int | float | bool | None
+JSONValue: TypeAlias = JSONScalar | list["JSONValue"] | dict[str, "JSONValue"]
+
+
+class RuntimeEventType(StrEnum):
+    RUN_STARTED = "run_started"
+    RUN_COMPLETED = "run_completed"
+    RUN_FAILED = "run_failed"
+    RUN_CANCELLED = "run_cancelled"
+    BUDGET_EXCEEDED = "budget_exceeded"
+    NODE_STARTED = "node_started"
+    NODE_COMPLETED = "node_completed"
+    LLM_STARTED = "llm_started"
+    LLM_COMPLETED = "llm_completed"
+    LLM_FAILED = "llm_failed"
+    TOOL_PROPOSED = "tool_proposed"
+    TOOL_STARTED = "tool_started"
+    TOOL_COMPLETED = "tool_completed"
+    TOOL_DENIED = "tool_denied"
+    CONTEXT_PACKET_DROPPED = "context_packet_dropped"
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeEvent:
+    type: RuntimeEventType
+    run_id: str
+    sequence: int
+    occurred_at: datetime
+    payload: Mapping[str, JSONValue]
+
+    def __post_init__(self) -> None:
+        if self.sequence <= 0:
+            raise ValueError("event sequence must be positive")
+        if self.occurred_at.tzinfo is None or self.occurred_at.utcoffset() != timedelta(0):
+            raise ValueError("event timestamp must be UTC aware")
+        try:
+            json.dumps(self.to_dict(), ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("event payload must be JSON serializable") from exc
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        return {
+            "type": self.type.value,
+            "run_id": self.run_id,
+            "sequence": self.sequence,
+            "occurred_at": self.occurred_at.isoformat(),
+            "payload": dict(self.payload),
+        }
+
+
+class EventSink(Protocol):
+    async def emit(self, event: RuntimeEvent) -> None: ...
+
+
+class EventEmitter:
+    def __init__(self, run_id: str, sink: EventSink) -> None:
+        self._run_id = run_id
+        self._sink = sink
+        self._sequence = 0
+        self._lock = asyncio.Lock()
+
+    @property
+    def run_id(self) -> str:
+        return self._run_id
+
+    async def emit(
+        self,
+        event_type: RuntimeEventType,
+        payload: Mapping[str, JSONValue] | None = None,
+    ) -> RuntimeEvent:
+        async with self._lock:
+            self._sequence += 1
+            event = RuntimeEvent(
+                type=event_type,
+                run_id=self._run_id,
+                sequence=self._sequence,
+                occurred_at=datetime.now(timezone.utc),
+                payload=dict(payload or {}),
+            )
+            await self._sink.emit(event)
+            return event
+
+
+class CompositeEventSink:
+    def __init__(self, sinks: Sequence[EventSink]) -> None:
+        self._sinks = tuple(sinks)
+
+    async def emit(self, event: RuntimeEvent) -> None:
+        for sink in self._sinks:
+            await sink.emit(event)

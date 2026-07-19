@@ -1,0 +1,82 @@
+"""Composition facade that runs one frozen workflow with governed dependencies."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass
+from typing import TypeVar
+
+from fleetops.agent_runtime.run_context import RunContext
+from fleetops.agent_runtime.tools.invoker import ToolInvoker
+from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
+from fleetops.agent_runtime.workflow.node import NodeContext
+from fleetops.agent_runtime.workflow.runner import WorkflowRunner
+from fleetops.agent_runtime.workflow.types import (
+    RunOutcome,
+    RuntimeConfigurationError,
+)
+from fleetops.llm.client import LLMClient
+
+StateT = TypeVar("StateT")
+
+
+@dataclass(frozen=True, slots=True)
+class AgentRuntime:
+    runner: WorkflowRunner
+    llm: LLMClient
+    tools: ToolInvoker
+
+    def _validate_admission(
+        self, definition: WorkflowDefinition[StateT], context: RunContext
+    ) -> None:
+        spec = context.spec
+        if (spec.workflow_id, spec.workflow_version) != (
+            definition.workflow_id,
+            definition.version,
+        ):
+            raise RuntimeConfigurationError("workflow snapshot does not match RunSpec")
+        if spec.model_id != self.llm.model_id:
+            raise RuntimeConfigurationError("model snapshot does not match RunSpec")
+
+    async def run_workflow(
+        self,
+        definition: WorkflowDefinition[StateT],
+        initial_state: StateT,
+        context: RunContext,
+    ) -> RunOutcome[StateT]:
+        self._validate_admission(definition, context)
+        node_context = NodeContext(run=context, tools=self.tools, _llm=self.llm)
+        workflow_task = asyncio.create_task(
+            self.runner.run(definition, initial_state, node_context)
+        )
+        cancel_waiter = asyncio.create_task(context.cancellation.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {workflow_task, cancel_waiter},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if workflow_task in done:
+                cancel_waiter.cancel()
+                with suppress(asyncio.CancelledError):
+                    await cancel_waiter
+                return workflow_task.result()
+
+            workflow_task.cancel()
+            try:
+                await workflow_task
+            finally:
+                if not cancel_waiter.done():
+                    cancel_waiter.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await cancel_waiter
+            raise asyncio.CancelledError
+        except asyncio.CancelledError:
+            if not workflow_task.done():
+                workflow_task.cancel()
+            if not cancel_waiter.done():
+                cancel_waiter.cancel()
+            await asyncio.gather(
+                workflow_task, cancel_waiter, return_exceptions=True
+            )
+            raise
