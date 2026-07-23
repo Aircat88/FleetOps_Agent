@@ -1,2 +1,1 @@
-"""Dependency-inversion ports required by Phase 0."""
-
+"""Dependency-inversion ports used by FleetOps application services."""

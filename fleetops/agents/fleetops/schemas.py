@@ -1,4 +1,4 @@
-"""Phase 0 request, model-output, and report boundaries."""
+"""FleetOps request, model-output, and report boundaries."""
 
 from typing import Any
 

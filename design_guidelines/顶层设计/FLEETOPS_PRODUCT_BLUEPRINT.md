@@ -2,7 +2,7 @@
 
 > 文档状态：项目启动基线  
 > 产品阶段：面向秋招作品的两个月 MVP  
-> 当前里程碑：Phase 0——薄 Agent Runtime 与最小可运行垂直切片  
+> 当前里程碑：真实只读多主机诊断
 > 文档作用：统一产品定位、架构边界、开发优先级和验收标准。后续实现如与本文冲突，应先更新本文并说明原因，而不是在代码中悄悄改变方向。
 
 Agent Runtime 的详细分层、接口和分阶段实现边界见 [AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md)。该文档是当前讨论基线，未确认的实现细节不高于本纲领中的产品和安全约束。
@@ -173,7 +173,7 @@ flowchart TB
     Runtime --> LLM["独立 LLM 子系统"]
     Runtime --> App
 
-    LLM --> LLMAdapter["DeepSeek Chat Completions Adapter（MVP 一个）"]
+    LLM --> LLMAdapter["OpenAI-compatible Chat Completions Adapter（MVP 一个）"]
     LLMAdapter --> Provider["配置选择的模型服务"]
 
     App --> Inventory["集群资产与服务拓扑"]
@@ -224,7 +224,7 @@ LLM 适配器、基础设施适配器 ──────────────
 
 - `domain` 不依赖 FastAPI、Agent Runtime、SSH、数据库或模型 SDK。
 - `application` 依赖领域对象、Application Ports 和 `agent_runtime` 的公开 Tool/RunContext 合同，以实现 ToolInvoker；不依赖具体 Runner，也不直接创建 SSH 客户端。`agent_runtime` 不得反向导入 application。
-- `llm` 独立封装内部消息协议、模型能力与厂商适配；Agent 不得依赖 OpenAI 或 DeepSeek SDK 类型。
+- `llm` 独立封装内部消息协议、模型能力与厂商适配；Agent 不得依赖供应商 SDK 类型。
 - `agent_runtime` 只负责工作流、工具、预算和运行生命周期，通过 `LLMClient` 使用模型。
 - `agents` 中的具体 Agent 负责各自状态、工作流、上下文和门面，不直接保存数据库或拼接远程命令。
 - `capabilities` 通过稳定契约向 Agent 注册工具、知识和策略，不得绕过应用服务直接执行高风险动作。
@@ -253,7 +253,7 @@ FleetOps_Agent/
 │   │   ├── types.py                    # 消息、响应与最小 ModelCapabilities
 │   │   ├── client.py                   # LLMClient Protocol
 │   │   ├── errors.py                   # Provider 中立错误分类
-│   │   └── adapters/                   # MVP 只有 DeepSeek Chat Completions 兼容适配
+│   │   └── adapters/                   # MVP 只有配置驱动的 Chat Completions 兼容适配
 │   │
 │   ├── agent_runtime/                  # 通用薄运行时；不理解 SSH、事故或 K8s
 │   │   ├── agent.py                    # 最小 Agent Protocol 与 AgentDescriptor，无功能型基类
@@ -291,7 +291,7 @@ FleetOps_Agent/
 │   │   │   ├── knowledge_retriever.py  # RAG 检索接口
 │   │   │   ├── incident_repository.py  # 历史事故仓储接口
 │   │   │   ├── metrics_provider.py     # 指标和告警接口
-│   │   │   ├── approval_gateway.py     # Phase 2 人工审批接口
+│   │   │   ├── approval_gateway.py     # 受控修复的人工审批接口
 │   │   │   ├── audit.py                # 强制追加式审计 Port
 │   │   │   ├── evidence.py             # Canonical Evidence Port
 │   │   │   ├── policy.py               # 动态策略决策 Port
@@ -311,11 +311,11 @@ FleetOps_Agent/
 │   │   └── fleetops/
 │   │       ├── agent.py                # FleetOpsAgent 门面，对外唯一智能体入口
 │   │       ├── state.py                # FleetOpsAgentState
-│   │       ├── schemas.py              # Phase 0 请求、假设和 DiagnosisReport
-│   │       ├── prompts.py              # Phase 0 单文件版本化 Prompt
+│   │       ├── schemas.py              # 请求、假设和 DiagnosisReport
+│   │       ├── prompts.py              # 版本化诊断 Prompt
 │   │       ├── workflow.py             # 节点组装、确定性路由和终止条件
-│   │       ├── nodes.py                # Phase 0 四节点，复杂后再拆包
-│   │       └── context/                # Phase 1 FleetOps 专用信息汇集与报告策略
+│   │       ├── nodes.py                # 诊断节点，复杂后再拆包
+│   │       └── context/                # FleetOps 专用信息汇集与报告策略
 │   │
 │   ├── capabilities/                   # MVP 为受信内置能力；第二个能力后再提取插件机制
 │   │   └── builtin/
@@ -423,7 +423,7 @@ FleetOps_Agent/
 
 目录是目标结构而不是第一天必须创建的空壳。只有实现相应能力时才创建目录和文件，避免用大量空模块制造“架构已经完成”的错觉。
 
-Phase 0 以 Runtime 实现指南中的更小文件清单为准：最小 DiagnosisReport 先放在 `agents/fleetops/schemas.py`，只有被第二个用例复用并形成稳定领域语义后才下沉到 `domain/models/diagnosis.py`；Context、插件、API 和持久化目录也按对应阶段创建。
+离线竖切片以 Runtime 实现指南中的更小文件清单为准：最小 DiagnosisReport 先放在 `agents/fleetops/schemas.py`，只有被第二个用例复用并形成稳定领域语义后才下沉到 `domain/models/diagnosis.py`；Context、插件、API 和持久化目录也按实际能力创建。
 
 ## 9. 可插拔能力设计
 
@@ -463,7 +463,7 @@ Phase 0 以 Runtime 实现指南中的更小文件清单为准：最小 Diagnosi
 
 ### 9.3 MVP 静态注册边界与后续插件契约
 
-MVP 只有一个真实能力 `linux-base`，不为了单个实现提前定义 `CapabilityPlugin`、Manifest、Registry 或 Loader。`linux-base` 由 bootstrap 显式导入，并提供一组 `ToolRegistration`；Phase 0 的 Fake 也直接提供 ToolRegistration，用于验证 Catalog/Gateway/Executor 合同，不伪装成第二个插件。
+MVP 只有一个真实能力 `linux-base`，不为了单个实现提前定义 `CapabilityPlugin`、Manifest、Registry 或 Loader。`linux-base` 由 bootstrap 显式导入，并提供一组 `ToolRegistration`；离线 Fake 也直接提供 ToolRegistration，用于验证 Catalog/Gateway/Executor 合同，不伪装成第二个插件。
 
 `ToolDefinition` 包含输入输出 Schema、只读属性、并发/独占属性、风险等级、超时和幂等性。审批要求由 Policy 根据主体、环境、目标和规范化参数动态决定；能力代码只能贡献附加限制或审批建议，不能降低核心安全基线。
 
@@ -515,7 +515,7 @@ Kubernetes 被视为一种特殊的多服务器集群管理能力，后续通过
 | 开发语言 | Python 3.13.5 | 与当前开发和验证环境一致；Agent、RAG 和运维生态成熟，MVP 使用单一后端语言 |
 | 入口 | CLI + Pydantic；FastAPI 为增强项 | 先保证可复现演示，避免界面分散闭环开发时间 |
 | Agent 工作流 | 自研最小显式状态机 Runtime | 掌握状态、工具、预算和暂停语义；仅实现 FleetOps 实际需要的子集 |
-| LLM 子系统 | 内部统一协议 + DeepSeek Chat Completions Adapter | 首个模型固定为 `deepseek-v4-pro`；隔离 Provider Message、Response、Tool Call 差异 |
+| LLM 子系统 | 内部统一协议 + OpenAI-compatible Chat Completions Adapter | 服务地址和模型 ID 由配置提供；隔离 Provider Message、Response、Tool Call 差异 |
 | RAG 组件 | 按需使用独立 loader、embedding 和向量库 SDK | 不引入 LangChain 高层 Agent/Chain 抽象，避免业务边界被框架绑定 |
 | Embedding/向量检索 | 增强项使用轻量本地向量库 | RAG 不作为招聘版 MVP 的硬依赖 |
 | 结构化存储 | SQLite + JSONL/文件证据 | 单机作品足够；出现真实部署需求后再评估 PostgreSQL |
@@ -535,14 +535,14 @@ Kubernetes 被视为一种特殊的多服务器集群管理能力，后续通过
 - 不在 MVP 引入 Redis、Kafka、Celery、微服务和服务网格，除非出现经过测量的实际问题。
 - SSH 凭据优先使用本机 SSH Agent 或密钥路径引用，不把私钥内容写入数据库、Prompt 或日志。
 - 模型供应商必须通过 `LLMClient` 统一接口注入，Agent、Runtime 和领域层不得感知供应商 SDK 类型或私有响应对象。
-- MVP 只实现 DeepSeek OpenAI-compatible Chat Completions；Responses API 和其他 Provider 协议不是当前代码路径，也不假设它们功能等价。
-- 模型声明 Tool Calling、Provider 原生 structured output、streaming 和上下文长度等最小能力。Phase 0 的诊断输出使用 JSON 文本加 Pydantic 校验，因此 Provider 原生 structured output 不是启动硬要求。
+- MVP 只实现 OpenAI-compatible Chat Completions；Responses API 和其他 Provider 协议不是当前代码路径，也不假设它们功能等价。
+- 模型声明 Tool Calling、Provider 原生 structured output、streaming 和上下文长度等最小能力。诊断输出使用 JSON 文本加 Pydantic 校验，因此 Provider 原生 structured output 不是启动硬要求。
 - LLM 内部使用一个 `LLMResponse` 同时表达文本、Tool Call、Usage、FinishReason 和延迟，不为“有/无工具”建立两套并行响应类型。
 - Runtime 和真实 Adapter 使用原生异步调用；不通过维护多份同步/异步/流式 Agent 循环实现不同入口。
 - Tool 输入输出 Schema 使用 Pydantic 模型，不使用字符串类型和 Agent 内手工参数转换。
 - Pydantic 只负责 API、配置、LLM 结构化输出、Tool、Manifest 和持久化信封等数据边界；内部可信状态优先使用 dataclass，业务权限和风险规则不得伪装成字段校验。
 - Agent、SSH、RAG、记忆、插件、API 和评测后端统一使用 Python；TypeScript 仅用于后续独立 Web 前端。
-- MVP 只静态装配内置 `linux-base`；Phase 0 使用 Fake ToolRegistration 验证合同，不建设测试插件或 Loader。Kubernetes SDK 不进入核心依赖。
+- MVP 只静态装配内置 `linux-base`；离线测试使用 Fake ToolRegistration 验证合同，不建设测试插件或 Loader。Kubernetes SDK 不进入核心依赖。
 
 ### 10.3 已确认的 Agent 基础架构决策
 
@@ -552,7 +552,7 @@ Kubernetes 被视为一种特殊的多服务器集群管理能力，后续通过
 
 `FleetOpsAgent` 是 MVP 唯一产品智能体入口。它维护一次诊断的显式状态：用户问题、经 Inventory 校验的目标范围、Evidence 引用、候选根因及支持/反对证据、剩余预算、建议动作和验证结果。聊天历史只是输入材料，不能代替领域状态。
 
-已确认的首个模型是 `deepseek-v4-pro`，调用 DeepSeek 的 OpenAI-compatible Chat Completions 协议。Phase 0/1 的诊断结构化输出要求模型返回 JSON 文本，Agent 层使用 Pydantic 校验；Adapter 不修复非法 JSON，也不把 DeepSeek 专有字段泄漏到上层。
+模型通过配置驱动的 OpenAI-compatible Chat Completions Adapter 调用。诊断结构化输出要求模型返回 JSON 文本，Agent 层使用 Pydantic 校验；Adapter 不修复非法 JSON，也不把供应商专有字段泄漏到上层。
 
 MVP 的诊断控制流保持为四个逻辑阶段：
 
@@ -573,11 +573,11 @@ stateDiagram-v2
 
 LLM 可以提取候选实体、提出有限调查建议、生成根因假设和组织报告；Inventory 校验、工具执行、权限、审批、批次、验证和事故写入由确定性程序控制。工作流必须限制总时长、调查轮数、模型/工具调用数、并发主机数和重复调用；连续没有新增证据或低置信度时终止并交给人工。
 
-### 11.1 Phase 1 各阶段的 LLM 与 Tool 参与边界
+### 11.1 只读诊断各阶段的 LLM 与 Tool 参与边界
 
 四个阶段是业务语义边界，不是“每阶段必须调用一次模型”的固定清单。框架允许具体 Node 通过 `NodeContext.call_llm()` 和 `ToolInvoker.invoke()` 使用模型与工具，但是否调用由当前状态、完成条件、预算和节点合同决定。范围无效、能力不足或已经得到充分结论时应走提前终止分支，不得为了让每个阶段都有 AI 而制造无价值调用。
 
-Phase 1 按以下边界增强泛化能力：
+只读诊断按以下边界增强泛化能力：
 
 | 阶段 | LLM 可负责 | 确定性代码必须负责 | Tool 使用方式 |
 |---|---|---|---|
@@ -586,7 +586,7 @@ Phase 1 按以下边界增强泛化能力：
 | Diagnose | 生成候选根因、支持/反对证据、置信度、未知项和追加调查请求 | 输出 Schema、Evidence 引用真实性、route、终止条件和最大调查轮数 | 需要新证据时返回结构化请求并显式路由到 Collect，不在 Diagnose 内隐藏无限 Tool/LLM 循环 |
 | Report | 可选生成面向人的摘要、证据解释和操作提示 | Canonical `DiagnosisReport` 的目标、Evidence、假设、置信度、未知项和建议动作事实 | 默认无需 Tool；可选 LLM 表述不得新增事实、伪造引用或把建议描述为已执行 |
 
-推荐的 Phase 1 控制流是：
+推荐的只读诊断控制流是：
 
 ```text
 Scope --scoped--------------------------> Collect
@@ -819,9 +819,9 @@ RAG 用于补充背景和处置知识，不能回答实时状态。模型不能�
 
 ## 21. MVP 开发阶段
 
-### Phase 0：Fake 垂直切片（第 1 周，当前阶段）
+### Phase 0：Fake 垂直切片（第 1 周）
 
-- 定义一个实际使用的 `LLMClient`、统一响应和 DeepSeek Chat Completions Adapter；单次调用脚本只作为 Adapter 冒烟测试。
+- 定义一个实际使用的 `LLMClient`、统一响应和配置驱动的 Chat Completions Adapter；单次调用脚本只作为 Adapter 冒烟测试。
 - 建立每次请求独立的 RunContext、一个 FleetOpsAgent 门面和 Scope → Collect → Diagnose → Report 最小 Runner。
 - 建立 ToolDefinition、ToolCatalog、ToolGateway、最小 ToolExecutor 和结构化 ToolResult；工具重名时启动失败。
 - 使用 FakeLLM、FakeTool 和内存 Evidence 跑通“CLI → Agent → Tool → Evidence → Report”。

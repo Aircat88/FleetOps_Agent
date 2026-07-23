@@ -12,13 +12,13 @@ from fleetops.agent_runtime.workflow.runner import WorkflowRunner
 from fleetops.agent_runtime.workflow.types import RunStatus
 from fleetops.agents.fleetops.agent import (
     AGENT_ID,
-    PHASE1_AGENT_VERSION,
+    AGENT_VERSION,
     FleetOpsAgent,
 )
-from fleetops.agents.fleetops.prompts import PHASE1_PROMPT_VERSION
+from fleetops.agents.fleetops.prompts import DIAGNOSIS_PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.workflow import (
-    PHASE1_WORKFLOW_VERSION,
+    DIAGNOSIS_WORKFLOW_VERSION,
     WORKFLOW_ID,
 )
 from fleetops.application.services.diagnosis_audit import DiagnosisAuditService
@@ -50,19 +50,19 @@ def response(payload):
 def spec(tool_names):
     return RunSpec(
         agent_id=AGENT_ID,
-        agent_version=PHASE1_AGENT_VERSION,
+        agent_version=AGENT_VERSION,
         workflow_id=WORKFLOW_ID,
-        workflow_version=PHASE1_WORKFLOW_VERSION,
+        workflow_version=DIAGNOSIS_WORKFLOW_VERSION,
         environment_id="demo",
         model_id="fake-model",
         tool_names=tool_names,
-        prompt_version=PHASE1_PROMPT_VERSION,
+        prompt_version=DIAGNOSIS_PROMPT_VERSION,
         policy_version="test-policy-v1",
     )
 
 
 @pytest.mark.asyncio
-async def test_phase1_explicit_additional_investigation_loop_terminates():
+async def test_diagnosis_explicit_additional_investigation_loop_terminates():
     inventory = InventoryService(
         YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
     )
@@ -113,7 +113,7 @@ async def test_phase1_explicit_additional_investigation_loop_terminates():
     )
     runtime = AgentRuntime(WorkflowRunner(), llm, tools)
     audit = MemoryAuditPort()
-    agent = FleetOpsAgent.create_phase1(
+    agent = FleetOpsAgent.create(
         runtime, inventory, StubAssembler(), DiagnosisAuditService(audit)
     )
     names = (
@@ -125,7 +125,7 @@ async def test_phase1_explicit_additional_investigation_loop_terminates():
         "linux.recent_logs",
         "linux.service_status",
     )
-    context, sink = make_context(spec=spec(names), run_id="phase1-loop")
+    context, sink = make_context(spec=spec(names), run_id="diagnosis-loop")
     outcome = await agent.run(
         FleetOpsRequest(query="order-service 是否正常？", environment_id="demo"),
         context,

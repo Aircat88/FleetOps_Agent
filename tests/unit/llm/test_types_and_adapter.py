@@ -54,7 +54,7 @@ def test_assistant_response_can_contain_text_and_tool_calls():
         tool_calls=message.tool_calls,
         usage=TokenUsage(input_tokens=2, output_tokens=3),
         finish_reason=FinishReason.TOOL_CALLS,
-        model="deepseek-v4-pro",
+        model="test-model",
         latency_ms=3,
     )
     assert response.text == "I will inspect it"
@@ -96,7 +96,7 @@ def provider_response():
     usage = SimpleNamespace(prompt_tokens=11, completion_tokens=7, total_tokens=18)
     return SimpleNamespace(
         id="resp-1",
-        model="deepseek-v4-pro",
+        model="test-model",
         choices=[choice],
         usage=usage,
     )
@@ -107,7 +107,7 @@ async def test_adapter_maps_chat_completions_without_repairing_arguments():
     completions = FakeCompletions(provider_response())
     adapter = OpenAICompatibleAdapter(
         client=fake_client(completions),
-        model="deepseek-v4-pro",
+        model="test-model",
         capabilities=capabilities(),
         clock=iter([1.0, 1.025]).__next__,
     )
@@ -129,7 +129,7 @@ async def test_adapter_maps_chat_completions_without_repairing_arguments():
     assert response.finish_reason is FinishReason.TOOL_CALLS
     assert response.response_id == "resp-1"
     call = completions.calls[0]
-    assert call["model"] == "deepseek-v4-pro"
+    assert call["model"] == "test-model"
     assert call["max_tokens"] == 64
     assert call["tools"][0]["function"]["parameters"] == {"type": "object"}
     assert "timestamp" not in call["messages"][0]
@@ -143,7 +143,7 @@ async def test_adapter_omits_max_tokens_when_not_requested():
     completions = FakeCompletions(response)
     adapter = OpenAICompatibleAdapter(
         client=fake_client(completions),
-        model="deepseek-v4-pro",
+        model="test-model",
         capabilities=capabilities(),
     )
     await adapter.generate(
@@ -176,7 +176,7 @@ class ProviderException(Exception):
 async def test_adapter_maps_safe_errors(error, category, retryable):
     adapter = OpenAICompatibleAdapter(
         client=fake_client(FakeCompletions(error=error)),
-        model="deepseek-v4-pro",
+        model="test-model",
         capabilities=capabilities(),
     )
     with pytest.raises(LLMCallError) as caught:
@@ -193,7 +193,7 @@ async def test_adapter_rejects_tools_before_network_when_capability_is_false():
     completions = FakeCompletions(provider_response())
     adapter = OpenAICompatibleAdapter(
         client=fake_client(completions),
-        model="deepseek-v4-pro",
+        model="test-model",
         capabilities=capabilities(False),
     )
     with pytest.raises(LLMCallError) as caught:
@@ -211,7 +211,7 @@ async def test_adapter_rejects_tools_before_network_when_capability_is_false():
 async def test_adapter_propagates_cancelled_error():
     adapter = OpenAICompatibleAdapter(
         client=fake_client(FakeCompletions(error=asyncio.CancelledError())),
-        model="deepseek-v4-pro",
+        model="test-model",
         capabilities=capabilities(),
     )
     with pytest.raises(asyncio.CancelledError):

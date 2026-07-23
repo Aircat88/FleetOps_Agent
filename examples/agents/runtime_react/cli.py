@@ -29,7 +29,7 @@ from fleetops.agent_runtime.run_context import RunSpec
 from fleetops.agent_runtime.workflow.types import RunStatus
 from fleetops.bootstrap.runtime import (
     RuntimeBundle,
-    build_deepseek_llm,
+    build_llm_client,
     build_runtime,
     new_run_context,
 )
@@ -100,7 +100,7 @@ def build_demo_session(
             "ordinary conversation."
         )
     bundle = build_runtime(
-        build_deepseek_llm(llm_settings),
+        build_llm_client(llm_settings),
         RuntimeSettings(),
         registrations,
         StaticPolicy(),

@@ -17,7 +17,7 @@ learning and smoke-test program, not a second FleetOps product Agent.
 
 ## Run
 
-Configure the DeepSeek variables in the project `.env`, then start ordinary
+Configure the LLM endpoint variables in the project `.env`, then start ordinary
 conversation without tools:
 
 ```powershell

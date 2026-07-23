@@ -58,8 +58,8 @@ HelloAgents 适合帮助理解小型 Agent 框架的组成，但其教学型通�
 
 ### 4.1 LLM 与控制流
 
-- 当前唯一生产模型路径已经确定为 `deepseek-v4-pro` + DeepSeek OpenAI-compatible Chat Completions；只复用参考 OpenAI Adapter 的协议映射片段，不继承多 Provider 自动检测。
-- Phase 0/1 的诊断结构化输出是 JSON 文本加 Pydantic 校验，不从参考实现复制 JSON 修复或 Provider 专有结构化输出分支。
+- 当前生产模型路径使用配置驱动的 OpenAI-compatible Chat Completions Adapter；只复用参考 OpenAI Adapter 的协议映射片段，不继承多 Provider 自动检测。
+- 诊断结构化输出是 JSON 文本加 Pydantic 校验，不从参考实现复制 JSON 修复或 Provider 专有结构化输出分支。
 - Provider 协议只存在于 Adapter；切换模型仍需重跑能力测试和评测。
 - 内部只维护一套异步控制流；流式输出消费同一 RuntimeEvent，不另写 Agent 循环。
 - `LLMToolCall` 是 Provider 返回的数据形状；Runtime 只把它转换为仍未受信的 `ToolCallIntent`。只有名称、JSON/Pydantic Schema、目标和策略校验通过后，Gateway 才生成 `ToolExecutionRequest`。
@@ -89,7 +89,7 @@ GSSC 只是一套上下文构建机制，不是新的事实源。MVP 的 Canonic
 - 不采用多套 ReAct/Reflection/PlanAndSolve 产品循环；FleetOps 使用一个显式工作流。
 - 不把审批、审计、策略、checkpoint、任意 Shell、任意文件和未验证事故写入暴露为 Tool。
 - 不使用全局可变 Registry、静默覆盖、未知目录自动扫描或插件热重载。
-- Phase 0 不实现完整 Capability Loader、持久化 checkpoint、熔断、缓存、动态 Agent Factory、多 Agent 或富 HTML Trace。
+- 当前 MVP 不实现完整 Capability Loader、持久化 checkpoint、熔断、缓存、动态 Agent Factory、多 Agent 或富 HTML Trace。
 - 熔断仅在观察到重试风暴后加入，并按 capability、tool、environment、target 隔离；validation、permission 和业务负结果不计为传输故障。
 
 ## 6. 参考实现给出的具体警示

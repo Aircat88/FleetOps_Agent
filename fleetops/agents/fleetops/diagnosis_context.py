@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from fleetops.agents.fleetops.prompts import PHASE1_DIAGNOSIS_SYSTEM_PROMPT
+from fleetops.agents.fleetops.prompts import DIAGNOSIS_SYSTEM_PROMPT
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.application.ports.evidence import EvidenceReader, EvidenceRef
 from fleetops.application.services.inventory_service import InventoryService
@@ -44,11 +44,11 @@ class FleetOpsContextAssembler:
             self._packet(
                 "instructions",
                 ContextKind.INSTRUCTION,
-                PHASE1_DIAGNOSIS_SYSTEM_PROMPT,
+                DIAGNOSIS_SYSTEM_PROMPT,
                 priority=0,
                 required=True,
                 trust=TrustLevel.TRUSTED,
-                source_id="fleetops:phase1-prompt",
+                source_id="fleetops:diagnosis-prompt",
             ),
             self._packet(
                 "task",

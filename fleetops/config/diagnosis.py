@@ -1,13 +1,13 @@
-"""Filesystem and Inventory settings for the Phase 1 local application."""
+"""Filesystem and Inventory settings for the diagnosis application."""
 
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class Phase1Settings(BaseSettings):
+class DiagnosisSettings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="FLEETOPS_PHASE1_",
+        env_prefix="FLEETOPS_DIAGNOSIS_",
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",

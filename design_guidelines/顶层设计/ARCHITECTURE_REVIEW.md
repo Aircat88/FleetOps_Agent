@@ -28,7 +28,7 @@ FleetOps 最有价值的主线不是“自研一个通用 Agent 框架”，而�
 修改建议：招聘版 MVP 只承诺以下内容。
 
 - 一个 `FleetOpsAgent` 产品入口；Simple 示例只做 LLM Adapter 冒烟测试，不建设 ChatAgent 产品能力。
-- 一个 DeepSeek OpenAI-compatible Chat Completions Adapter；其他 Provider 只保留内部接口，不在 MVP 验收。
+- 一个配置驱动的 OpenAI-compatible Chat Completions Adapter；其他协议只保留内部接口，不在 MVP 验收。
 - YAML Inventory、四节点容器化演示环境、5～7 个 Linux 只读类型化工具。
 - 一条确定性工作流：Scope → Collect → Diagnose → Report；LLM 只参与调查建议、假设和报告，不决定权限与执行语义。
 - 一个测试环境白名单修复动作，完成“计划哈希绑定的审批 → 执行 → 验证 → 审计”。
@@ -81,7 +81,7 @@ RuntimeEvent 适合 UI、Trace 和指标，但安全审计不能只是一个可�
 
 修改建议：统一 Tool 状态为 `success | partial | failed | denied | cancelled`，具体原因进入结构化 `error.category`。产品入口统一实现 `Agent.run()`；`diagnose()`/`resume()` 如保留，只是显式业务方法或适配层。
 
-当前基线已采用 `ToolCallIntent -> ToolExecutionRequest` 两阶段命名，并确定 `FleetOpsAgent.run()` 为唯一产品入口；Phase 0 不提供 diagnose/resume 第二入口。
+当前基线已采用 `ToolCallIntent -> ToolExecutionRequest` 两阶段命名，并确定 `FleetOpsAgent.run()` 为唯一产品入口；离线 Fake 不提供 diagnose/resume 第二入口。
 
 #### 2.9 评测基线可能把“上下文差异”误当成“架构收益”
 
@@ -118,7 +118,7 @@ CheckpointEnvelope、完整插件 Loader、多个 Settings、Model Projection �
 
 ## 5. 已确认的项目选择
 
-1. 招聘版 MVP 保留一个“审批后重启测试服务并验证恢复”的写操作闭环；Phase 0 仍然只读，写操作在 Phase 2 实现。
+1. 招聘版 MVP 保留一个“审批后重启测试服务并验证恢复”的写操作闭环；在审批、计划哈希和恢复验证完成前，产品保持只读。
 2. 演示环境接受 Docker Compose 模拟四台逻辑主机，以保证招聘展示和评测可以复现。
-3. 首个真实模型为 `deepseek-v4-pro`，使用 DeepSeek 的 OpenAI-compatible Chat Completions 协议。Phase 0/1 的诊断结构化输出采用 JSON 文本加 Pydantic 校验，不依赖 Provider 原生 structured output。
+3. 真实模型通过 OpenAI-compatible Chat Completions Adapter 接入，服务地址和模型 ID 由配置提供。诊断结构化输出采用 JSON 文本加 Pydantic 校验，不依赖 Provider 原生 structured output。
 4. MVP 只支持仓库内受信、静态装配的 Capability，不允许用户安装不可信第三方 Python 插件；不可信插件隔离属于 MVP 后的新设计。

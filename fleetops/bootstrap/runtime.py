@@ -1,4 +1,4 @@
-"""Shared explicit Runtime assembly for Phase 0 and Phase 1."""
+"""Shared explicit Runtime and LLM assembly."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class RuntimeBundle:
     policy_version: str
 
 
-def build_deepseek_llm(settings: LLMSettings) -> LLMClient:
+def build_llm_client(settings: LLMSettings) -> LLMClient:
     from openai import AsyncOpenAI
 
     capabilities = ModelCapabilities(

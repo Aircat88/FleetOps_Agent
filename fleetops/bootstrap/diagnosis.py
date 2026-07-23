@@ -1,4 +1,4 @@
-"""The explicit Phase 1 application assembly path."""
+"""Explicit assembly for the read-only diagnosis application."""
 
 from __future__ import annotations
 
@@ -7,17 +7,17 @@ from dataclasses import dataclass
 from fleetops.agent_runtime.events import EventSink
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agents.fleetops.agent import FleetOpsAgent
-from fleetops.agents.fleetops.phase1_context import FleetOpsContextAssembler
+from fleetops.agents.fleetops.diagnosis_context import FleetOpsContextAssembler
 from fleetops.application.services.diagnosis_audit import DiagnosisAuditService
 from fleetops.application.services.inventory_service import (
     InventoryService,
     InventoryTargetResolver,
 )
-from fleetops.application.services.read_only_policy import Phase1ReadOnlyPolicy
+from fleetops.application.services.read_only_policy import ReadOnlyDiagnosisPolicy
 from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context
 from fleetops.capabilities.builtin.linux import linux_registrations
 from fleetops.config.context import ContextSettings
-from fleetops.config.phase1 import Phase1Settings
+from fleetops.config.diagnosis import DiagnosisSettings
 from fleetops.config.runtime import RuntimeSettings
 from fleetops.infrastructure.audit.jsonl import JsonlAuditPort
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
@@ -33,7 +33,7 @@ from fleetops.security.redaction import SecretRedactor
 
 
 @dataclass(frozen=True, slots=True)
-class Phase1Bundle:
+class DiagnosisApplication:
     runtime: RuntimeBundle
     agent: FleetOpsAgent
     inventory: InventoryService
@@ -46,17 +46,17 @@ class Phase1Bundle:
         await self.remote.close()
 
 
-def build_phase1_bundle(
+def build_diagnosis_application(
     llm: LLMClient,
     *,
     runtime_settings: RuntimeSettings | None = None,
     context_settings: ContextSettings | None = None,
-    phase1_settings: Phase1Settings | None = None,
+    diagnosis_settings: DiagnosisSettings | None = None,
     redaction_secrets: tuple[str, ...] = (),
-) -> Phase1Bundle:
+) -> DiagnosisApplication:
     runtime_config = runtime_settings or RuntimeSettings()
     context_config = context_settings or ContextSettings()
-    app_config = phase1_settings or Phase1Settings()
+    app_config = diagnosis_settings or DiagnosisSettings()
     inventory = InventoryService(
         YamlInventoryRepository(app_config.inventory_path).load()
     )
@@ -66,7 +66,7 @@ def build_phase1_bundle(
         inventory,
         max_concurrent_hosts=runtime_config.max_concurrent_hosts,
     )
-    policy = Phase1ReadOnlyPolicy(inventory.environment_id)
+    policy = ReadOnlyDiagnosisPolicy(inventory.environment_id)
     runtime = build_runtime(
         llm,
         runtime_config,
@@ -78,7 +78,7 @@ def build_phase1_bundle(
         SecretRedactor(redaction_secrets),
     )
     assembler = FleetOpsContextAssembler(inventory, evidence, context_config)
-    agent = FleetOpsAgent.create_phase1(
+    agent = FleetOpsAgent.create(
         runtime.runtime,
         inventory,
         assembler,
@@ -89,7 +89,7 @@ def build_phase1_bundle(
         if app_config.trace_enabled
         else DiscardEventSink()
     )
-    return Phase1Bundle(
+    return DiagnosisApplication(
         runtime=runtime,
         agent=agent,
         inventory=inventory,
@@ -100,17 +100,17 @@ def build_phase1_bundle(
     )
 
 
-def new_phase1_run_context(
-    bundle: Phase1Bundle,
+def new_diagnosis_context(
+    application: DiagnosisApplication,
     *,
     actor_id: str,
     spec: RunSpec,
     run_id: str | None = None,
 ) -> RunContext:
     return new_run_context(
-        bundle.runtime,
+        application.runtime,
         actor_id,
         spec,
-        bundle.event_sink,
+        application.event_sink,
         run_id=run_id,
     )

@@ -1,4 +1,4 @@
-# FleetOps Phase 1 local Docker demo
+# FleetOps local Docker diagnosis demo
 
 
 This environment simulates four logical Linux hosts on Docker Desktop's WSL2
@@ -63,10 +63,10 @@ by Git.
 The gateway is available only on <http://127.0.0.1:18080/>. Inventory is stored
 in `infra/demo/inventory/demo.yaml`.
 
-## Run the Phase 1 diagnosis
+## Run the diagnosis
 
 Install the declared Python dependencies in the project virtual environment and
-configure the DeepSeek values from `.env.example`. Then run the live read-only
+configure the LLM endpoint values from `.env.example`. Then run the live read-only
 workflow from the repository root:
 
 ```powershell
@@ -77,7 +77,7 @@ workflow from the repository root:
 The controller resolves all targets from the YAML Inventory, enforces the managed
 `known_hosts` file, and writes sanitized Canonical Evidence, mandatory Audit, and
 optional Runtime Trace records below `evidence/`, `audit/`, and `trace/` by default.
-The offline Phase 0 regression remains available as `diagnose-fake`.
+The offline fake regression remains available as `diagnose-fake`.
 
 To delete the demo host-key volumes and rebuild the trust state:
 

@@ -1,4 +1,4 @@
-"""DeepSeek Chat Completions settings."""
+"""Provider-neutral settings for the configured LLM client."""
 
 from typing import Literal
 
@@ -14,8 +14,8 @@ class LLMSettings(BaseSettings):
         extra="ignore",
     )
 
-    provider: Literal["deepseek_chat_completions"] = "deepseek_chat_completions"
-    model: str = "deepseek-v4-pro"
+    adapter: Literal["openai_compatible"] = "openai_compatible"
+    model: str
     api_key: SecretStr
     base_url: str
     timeout_seconds: float = Field(default=60.0, gt=0)
@@ -27,8 +27,8 @@ class LLMSettings(BaseSettings):
     @field_validator("model")
     @classmethod
     def validate_model(cls, value: str) -> str:
-        if value != "deepseek-v4-pro":
-            raise ValueError("MVP model must be deepseek-v4-pro")
+        if not value.strip():
+            raise ValueError("model must not be empty")
         return value
 
     @field_validator("api_key")

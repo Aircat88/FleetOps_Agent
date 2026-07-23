@@ -5,7 +5,7 @@
 > 参考代码：`design_guidelines/参考代码/hello_agents`  
 > 目标：在不继承参考实现结构性缺陷的前提下，最大化复用，最小化自主开发量
 
-> 已确认实现选择（2026-07-15）：首个真实模型为 `deepseek-v4-pro`，使用 DeepSeek OpenAI-compatible Chat Completions；诊断结构化输出采用 JSON 文本加 Pydantic 校验；招聘版 MVP 保留一个 Phase 2 测试服务重启审批闭环。
+> 已确认实现选择（2026-07-15）：真实模型通过配置驱动的 OpenAI-compatible Chat Completions Adapter 接入；诊断结构化输出采用 JSON 文本加 Pydantic 校验；招聘版 MVP 保留一个测试服务重启审批闭环。
 
 本文是开发任务书，不是概念说明。除明确标记为“增强项”的内容外，开发人员应按本文的文件、类型、接口、算法和测试顺序实现。若实现与本文冲突，先修改本文并记录原因，不允许在代码中静默改变合同。
 
@@ -179,7 +179,7 @@ bootstrap -> all concrete implementations
 ```text
 pyproject.toml                       # Python 3.13.5、依赖与 pytest 配置
 .gitignore                           # .env、虚拟环境、缓存、运行证据/日志
-.env.example                         # 无真实凭据的 DeepSeek/Runtime 配置示例
+.env.example                         # 无真实凭据的 LLM/Runtime 配置示例
 
 fleetops/
 ├── llm/
@@ -388,7 +388,7 @@ streaming: bool
 context_window_tokens: int | None
 ```
 
-它是“当前 Adapter 已配置并验证可用”的能力快照，不通过 base URL 或模型名称猜测。当前 `deepseek-v4-pro` 的能力值由 LLMSettings 显式提供并由 production bootstrap 构造；Phase 0 的诊断 JSON 通过普通文本返回和 Pydantic 校验，因此 `provider_structured_output` 不是启动硬要求。`context_window_tokens` 未确认时允许为 None，Context 仍使用项目自己的保守预算。
+它是“当前 Adapter 已配置并验证可用”的能力快照，不通过 base URL 或模型名称猜测。能力值由 LLMSettings 显式提供并由 production bootstrap 构造；诊断 JSON 通过普通文本返回和 Pydantic 校验，因此 `provider_structured_output` 不是启动硬要求。`context_window_tokens` 未确认时允许为 None，Context 仍使用项目自己的保守预算。
 
 #### 6.1.9 `LLMRequest`
 
@@ -404,7 +404,7 @@ MVP 不暴露任意 Provider kwargs；需要新增参数时先扩展内部合同
 
 校验：messages 非空；temperature 为 0～2；max_output_tokens 为正数或 None；`tool_choice="required"` 时 tools 必须非空。Adapter 收到 tools 但 `capabilities.tool_calling=false` 时，在网络调用前抛 `LLMCallError(invalid_request)`。
 
-Phase 0/1 不在 `LLMRequest` 中加入 `response_format` 或任意 Provider 专有结构化输出字段。DiagnoseNode 要求 `response.text` 是 JSON object 字符串，按 `json.loads` → Pydantic Schema 的顺序严格校验；不得自动删除 Markdown fence、补括号或修复字段。失败映射为具体 Agent 的稳定错误 `invalid_model_output`，本阶段不透明重试。
+诊断请求不在 `LLMRequest` 中加入 `response_format` 或任意 Provider 专有结构化输出字段。DiagnoseNode 要求 `response.text` 是 JSON object 字符串，按 `json.loads` → Pydantic Schema 的顺序严格校验；不得自动删除 Markdown fence、补括号或修复字段。失败映射为具体 Agent 的稳定错误 `invalid_model_output`，当前不透明重试。
 
 ### 6.2 `fleetops/llm/errors.py`
 
@@ -444,11 +444,11 @@ class LLMClient(Protocol):
     async def generate(self, request: LLMRequest) -> LLMResponse: ...
 ```
 
-Phase 0 不定义同步、流式和 tool 专用方法。未来流式也应在同一请求语义上产生 RuntimeEvent，不新增 Agent 主循环。
+当前不定义同步、流式和 tool 专用方法。未来流式也应在同一请求语义上产生 RuntimeEvent，不新增 Agent 主循环。
 
 ### 6.4 `fleetops/llm/adapters/openai_compatible.py`
 
-MVP 的唯一生产实例固定用于 `deepseek-v4-pro` 和 DeepSeek OpenAI-compatible Chat Completions。文件名保持协议中立是为了隔离 SDK 数据形状，不表示 Phase 0 同时支持其他 Provider 或 Responses API。
+MVP 的生产实例使用配置驱动的 OpenAI-compatible Chat Completions。文件名保持协议中立是为了隔离 SDK 数据形状，不表示同时支持 Responses API 或其他不兼容协议。
 
 可从参考 `OpenAIAdapter` 提取以下实现：
 
@@ -465,7 +465,7 @@ generate(request):
   2. 把 LLMMessage 映射为 dict；不包含 timestamp/metadata。
   3. 把 LLMToolSpec 映射为 OpenAI function schema。
   4. 用 monotonic 记录耗时。
-  5. await client.chat.completions.create(model="deepseek-v4-pro", ...)，仅在非 None 时映射 max_tokens
+  5. await client.chat.completions.create(model=settings.model, ...)，仅在非 None 时映射 max_tokens
   6. 解析第一个 choice；没有 choice -> provider_error。
   7. tool_calls 原样保存 arguments_json。
   8. 将 Provider finish_reason 映射到内部枚举，未知值 -> unknown。
@@ -487,7 +487,7 @@ generate(request):
 | HTTP 5xx | provider_error | true |
 | 其他 | provider_error | false |
 
-读取 Retry-After 时优先响应头；无法解析则 None。禁止通过 base URL 自动猜 Adapter。禁止打印“正在调用模型”。禁止 `last_call_stats` 共享可变字段；统计只存在于响应和本次 RunContext。模型名最终来自经校验的 `LLMSettings.model`，其 MVP 默认值为 `deepseek-v4-pro`；上面伪代码中的字面量用于标明已确认选型，不允许请求层任意覆盖模型。
+读取 Retry-After 时优先响应头；无法解析则 None。禁止通过 base URL 自动猜 Adapter。禁止打印“正在调用模型”。禁止 `last_call_stats` 共享可变字段；统计只存在于响应和本次 RunContext。模型名来自经非空校验的 `LLMSettings.model`，由 composition root 固定到本次 Runtime 快照，不允许请求层任意覆盖模型。
 
 ### 6.5 `fleetops/testing/fake_llm.py`
 
@@ -838,9 +838,9 @@ definitions: tuple[ToolDefinition, ...]   # 按 name 排序
 names: tuple[str, ...]
 ```
 
-Phase 0 不计算 hash。Catalog 不保存 Handler、不执行、不缓存业务结果、不保存请求状态、不创建 global instance。
+当前 ToolsetSnapshot 不计算 hash。Catalog 不保存 Handler、不执行、不缓存业务结果、不保存请求状态、不创建 global instance。
 
-进入 Phase 2 写操作前，`ToolDefinition`/snapshot 必须增加稳定工具版本与 Schema Hash，并纳入 ActionPlan Hash；这不是 Phase 0 字段，也不得在缺少版本绑定时开放写工具。
+开放写操作前，`ToolDefinition`/snapshot 必须增加稳定工具版本与 Schema Hash，并纳入 ActionPlan Hash；不得在缺少版本绑定时开放写工具。
 
 ### 9.3 `agent_runtime/tools/invoker.py`
 
@@ -1099,7 +1099,7 @@ reason_code: str
 safe_reason: str
 ```
 
-Phase 0 只允许 read-only；写工具返回 `disposition=require_approval` 或 `deny`，均不执行。
+当前诊断应用只允许 read-only；写工具返回 `disposition=require_approval` 或 `deny`，均不执行。
 
 Protocol 签名固定：
 
@@ -1122,9 +1122,9 @@ async def evaluate(
 async def append(record: AuditRecord) -> None
 ```
 
-Audit 是 Gateway 强制依赖，不是 Runtime EventSink。Phase 0 至少记录 proposed、denied、started、completed/failed。进入 Phase 2 前扩展 authorized、execution_started、verification 等写操作事件，并实现写前同步持久化；不得用当前 Phase 0 枚举直接开放写操作。
+Audit 是 Gateway 强制依赖，不是 Runtime EventSink。只读工具至少记录 proposed、denied、started、completed/failed。开放写操作前扩展 authorized、execution_started、verification 等事件，并实现写前同步持久化；不得用当前只读枚举直接开放写操作。
 
-Phase 0 的 `AuditRecord` 是工具审计 Pydantic frozen model：
+`AuditRecord` 是工具审计 Pydantic frozen model：
 
 ```text
 event: proposed | denied | started | completed | failed
@@ -1142,7 +1142,7 @@ error_code: str | None
 
 arguments digest 使用 `model_dump(mode="json")`、稳定键排序和紧凑 JSON 计算；审批阶段需要完整 ActionPlan 时由独立审批存储保存，不把敏感参数塞进普通 RuntimeEvent。
 
-它不是产品全部诊断审计。进入 Phase 1 时，由 Application 层在运行结束追加 diagnosis summary record，记录 actor、model/prompt/workflow/policy 版本、目标、关键 Evidence 引用和结果状态，以满足产品纲领的诊断审计要求；该记录可以复用 RunSpec/RunOutcome 字段，但仍通过强制 AuditPort 写入，不能用可关闭 Trace 代替。不要把这项产品逻辑塞进通用 WorkflowRunner。
+它不是产品全部诊断审计。Application 层在运行结束追加 diagnosis summary record，记录 actor、model/prompt/workflow/policy 版本、目标、关键 Evidence 引用和结果状态，以满足产品纲领的诊断审计要求；该记录可以复用 RunSpec/RunOutcome 字段，但仍通过强制 AuditPort 写入，不能用可关闭 Trace 代替。不要把这项产品逻辑塞进通用 WorkflowRunner。
 
 #### `EvidencePort`
 
@@ -1312,7 +1312,7 @@ truncatable: bool
 - `TiktokenEstimator` 接收 encoding/model。
 - 降级估算不能统一 `len/4`：ASCII 可按 4 chars/token，CJK 字符按 1 char/token，最终向上取整并至少为 1。
 - 缓存使用有界 `functools.lru_cache(maxsize=4096)`，不使用无限 dict。
-- Phase 0 不创建 Context 模块；进入 Phase 1 时先用 `HeuristicTokenEstimator`，不让 tiktoken 阻塞真实只读链路。
+- 离线竖切片不创建 Context 模块；真实只读诊断先用 `HeuristicTokenEstimator`，不让 tiktoken 阻塞主链路。
 
 ### 12.3 `context/selector.py`
 
@@ -1459,9 +1459,9 @@ entry = scope
 (report, done) -> END
 ```
 
-该图是 Phase 0 诊断用例的最小允许路径，不是 FleetOps 所有请求永久共用的线性流程。它已经允许范围无效、采集失败和模型输出无效时跳过不再必要的阶段并形成报告。Phase 0 不建设通用意图路由器；后续请求若与诊断共享业务状态和完成定义，应通过有版本的分支扩展表达，若完成定义或安全边界不同，则装配独立 Workflow。
+该图是离线诊断用例的最小允许路径，不是 FleetOps 所有请求永久共用的线性流程。它已经允许范围无效、采集失败和模型输出无效时跳过不再必要的阶段并形成报告。当前不建设通用意图路由器；后续请求若与诊断共享业务状态和完成定义，应通过有版本的分支扩展表达，若完成定义或安全边界不同，则装配独立 Workflow。
 
-Phase 0 将证据不足收敛到 Report，以证明终止语义。Phase 1 只有在真实场景需要追加调查时，才把有限迭代表达为显式 Workflow route，并继续由同一 Runner 计入步骤、模型、工具和 wall-clock 预算，保持跨阶段控制权单一。
+离线竖切片将证据不足收敛到 Report，以证明终止语义。真实诊断需要追加调查时，把有限迭代表达为显式 Workflow route，并继续由同一 Runner 计入步骤、模型、工具和 wall-clock 预算，保持控制权单一。
 
 ---
 
@@ -1479,7 +1479,7 @@ Phase 0 将证据不足收敛到 Report，以证明终止语义。Phase 1 只有
 6. 错误和 RuntimeEvent 不包含 api_key。
 7. CancelledError 原样传播。
 8. Fake 队列耗尽时失败，能够发现额外模型调用。
-9. `deepseek-v4-pro` Chat Completions 的 `model`、`max_tokens`、messages 和 tools 映射正确；max_output_tokens=None 时不发送 `max_tokens`。
+9. 配置的 Chat Completions `model`、`max_tokens`、messages 和 tools 映射正确；max_output_tokens=None 时不发送 `max_tokens`。
 10. ModelCapabilities 由配置显式提供，不根据 base URL 猜测。
 
 使用 Fake SDK client 注入 Adapter，不 monkeypatch 全局 OpenAI 模块。
@@ -1610,9 +1610,9 @@ Commit 1～7 构成 Phase 0；达到其 Definition of Done 后才能进入 Commi
 
 验收：E2E Fake 测试通过。此时冻结 Runtime 核心合同，除测试证明外不加功能。
 
-### Commit 6：DeepSeek Chat Completions Adapter
+### Commit 6：OpenAI-compatible Chat Completions Adapter
 
-从参考 OpenAIAdapter 提取映射，小改为单一 async generate，生产配置固定 `deepseek-v4-pro` 和 DeepSeek Chat Completions 协议。
+从参考 OpenAIAdapter 提取映射，小改为单一 async generate，生产服务地址和模型 ID 由配置提供。
 
 验收：Fake SDK 合同测试、能力快照和异常分类通过；不得真实联网。另提供显式手工 smoke 命令，但不进入默认测试。
 
@@ -1680,7 +1680,7 @@ Runtime Phase 0 完成必须同时满足：
 - [ ] 参考代码复用片段已按本文技术清单完成必要改造并通过对应合同测试。
 - [ ] `pyproject.toml`/`.gitignore`/`.env.example` 生效，一条命令可运行 Phase 0 全部测试，示例不含真实凭据，产品包不包含缓存或本地运行产物。
 - [ ] 只有一个异步 LLM generate 合同和一个 LLMResponse。
-- [ ] `deepseek-v4-pro` Chat Completions Adapter 通过 Fake SDK 映射/错误合同测试；诊断 JSON 只在 Agent 层经 Pydantic 校验。
+- [ ] OpenAI-compatible Chat Completions Adapter 通过 Fake SDK 映射/错误合同测试；诊断 JSON 只在 Agent 层经 Pydantic 校验。
 - [ ] 只有一个 WorkflowRunner 控制循环。
 - [ ] 只有一套 RuntimeEvent；Trace/SSE 不复制运行循环。
 - [ ] Agent/Runtime 没有共享请求级可变状态。
@@ -1720,8 +1720,8 @@ Runtime Phase 0 完成必须同时满足：
 `LLMSettings` 使用 `pydantic-settings` 的 `BaseSettings`，由 CLI composition root 创建，自动读取项目根目录的 `.env`，环境变量前缀固定为 `FLEETOPS_LLM_`，字段仅包括：
 
 ```text
-provider: Literal["deepseek_chat_completions"] = "deepseek_chat_completions"
-model: str = "deepseek-v4-pro"
+adapter: Literal["openai_compatible"] = "openai_compatible"
+model: str
 api_key: SecretStr
 base_url: str
 timeout_seconds: float = 60.0
@@ -1731,7 +1731,7 @@ streaming: bool = False
 context_window_tokens: int | None = None
 ```
 
-校验：MVP provider 只能取固定值，model 必须是 `deepseek-v4-pro`；api_key/base_url 非空；timeout > 0；context window 为正数或 None。bootstrap 从四个能力字段构造 frozen `ModelCapabilities`，不按 base URL 或模型名运行时猜测。`streaming` 的默认 false 表示当前 Adapter 未实现流式路径，不对 Provider 本身作能力断言。项目在手工能力 smoke 后更新示例环境值；未验证前不宣称 tool calling 可用。`repr` 和 model dump 默认不得显示 SecretStr 明文。temperature/max_output_tokens 属于具体 `LLMRequest`，不在 Adapter Settings 中维护第二份默认值。未来切换模型时先扩展配置与能力测试，不通过环境变量静默改成任意字符串。
+校验：adapter 只能取当前已实现的固定协议值；model、api_key、base_url 非空；timeout > 0；context window 为正数或 None。bootstrap 从四个能力字段构造 frozen `ModelCapabilities`，不按 base URL 或模型名运行时猜测。`streaming` 的默认 false 表示当前 Adapter 未实现流式路径，不对 Provider 本身作能力断言。项目在手工能力 smoke 后更新示例环境值；未验证前不宣称 tool calling 可用。`repr` 和 model dump 默认不得显示 SecretStr 明文。temperature/max_output_tokens 属于具体 `LLMRequest`，不在 Adapter Settings 中维护第二份默认值。切换同协议服务或模型只修改配置并重跑能力测试；引入不同协议时再增加 Adapter。
 
 本地 `.env` 可以先保留空的 `FLEETOPS_LLM_API_KEY`，但创建生产 `LLMSettings`（例如执行 `llm-smoke`）时仍会明确拒绝空 key；离线 Fake 诊断不创建生产模型配置，因此不受影响。操作系统环境变量优先于 `.env` 中的同名值。
 
@@ -1755,7 +1755,7 @@ RuntimeSettings 只负责生成 BudgetLimits 和 Executor 并发上限，不包�
 先定义生产模型构造函数，且只在 Composition Root 使用：
 
 ```python
-def build_deepseek_llm(settings: LLMSettings) -> LLMClient:
+def build_llm_client(settings: LLMSettings) -> LLMClient:
     """创建 AsyncOpenAI client 和 Chat Completions Adapter。"""
 ```
 
@@ -1789,7 +1789,7 @@ policy_version: str
 装配顺序必须固定：
 
 ```text
-1. 调用方先用 `build_deepseek_llm` 创建生产 LLM，或在测试中直接传 FakeLLM。
+1. 调用方先用 `build_llm_client` 创建生产 LLM，或在测试中直接传 FakeLLM。
 2. 先执行 `registrations = tuple(registrations)`，避免一次性 Iterable 被消费两次；再提取 definitions 创建不可变 ToolCatalog，冲突立即启动失败。
 3. 从同一 tuple 提取不可变 Handler mapping；校验名称集合与 Catalog 完全一致，然后创建 ToolExecutor(handlers, max_concurrent_tools)。
 4. 创建 ToolGateway(catalog, executor, policy, targets, audit, evidence, redactor)。
@@ -1833,9 +1833,9 @@ def new_run_context(bundle, actor_id, run_spec, event_sink) -> RunContext:
 
 ---
 
-## 20. Phase 0 实施对齐记录（2026-07-16）
+## 20. 离线竖切片实施对齐记录（2026-07-16）
 
-本节记录 Phase 0 完成后相对原任务书更严格或更具体的实现选择。以下选择不改变产品方向和模块边界，并从本节加入后成为后续维护基线；代码不得再与这些行为静默分叉。
+本节记录离线竖切片完成后相对原任务书更严格或更具体的实现选择。以下选择不改变产品方向和模块边界，并从本节加入后成为后续维护基线；代码不得再与这些行为静默分叉。
 
 ### 20.1 DiagnoseNode 的 Evidence 引用校验
 
@@ -1847,30 +1847,30 @@ def new_run_context(bundle, actor_id, run_spec, event_sink) -> RunContext:
 
 原因：产品纲领要求诊断结论必须关联实际证据。仅靠 Prompt 要求模型正确引用不足以形成安全合同，因此由确定性代码执行最终校验。
 
-### 20.2 Phase 0 写工具的 Gateway 硬拒绝
+### 20.2 写工具的 Gateway 硬拒绝
 
-原任务书要求 Phase 0 的 Policy 对写工具返回 `require_approval` 或 `deny`。最终实现额外增加 Gateway 兜底：即使错误配置的 Policy 对 `read_only=false` 工具返回 `allow`，Gateway 仍强制转换为 `approval_required`，记录 denied audit，且不调用 Handler。
+只读诊断的 Policy 对写工具返回 `require_approval` 或 `deny`。最终实现额外增加 Gateway 兜底：即使错误配置的 Policy 对 `read_only=false` 工具返回 `allow`，Gateway 仍强制转换为 `approval_required`，记录 denied audit，且不调用 Handler。
 
-影响：Phase 0 不可能通过单一 Policy 配置错误意外执行写操作。进入 Phase 2 时不能简单删除此保护；必须先实现 ActionPlan、审批哈希、TTL、写前审计和验证合同，再用有测试的阶段能力替换 Phase 0 拒绝逻辑。
+影响：只读诊断不可能通过单一 Policy 配置错误意外执行写操作。开放写操作时不能简单删除此保护；必须先实现 ActionPlan、审批哈希、TTL、写前审计和验证合同，再用有测试的受控修复能力替换只读拒绝逻辑。
 
 ### 20.3 Scope 标识规范化
 
-Phase 0 的确定性 Scope 将识别出的主机 ID 和服务 ID 统一转为小写，再交给后续目标解析。这样 `APP-01` 与 `app-01` 不会形成两个逻辑目标；真实 Inventory 接入后仍由 InventoryService/TargetResolver 完成最终存在性与权限校验。
+离线竖切片的确定性 Scope 将识别出的主机 ID 和服务 ID 统一转为小写，再交给后续目标解析。这样 `APP-01` 与 `app-01` 不会形成两个逻辑目标；真实 Inventory 接入后仍由 InventoryService/TargetResolver 完成最终存在性与权限校验。
 
-### 20.4 Phase 0 CLI 的最终装配
+### 20.4 离线 CLI 的最终装配
 
-Commit 5 阶段使用 `FakeToolInvoker` 验证节点合同；完成 Commit 7 后，离线 CLI 的最终装配改为“真实 ToolGateway/ToolExecutor + Fake Handler/Fake Ports”。因此默认 CLI 仍不访问 SSH 或网络，但会覆盖参数、目标、Policy、Audit、Handler、脱敏和 Evidence 的完整 Phase 0 管线。`FakeToolInvoker` 继续用于节点合同和隔离测试。
+Commit 5 使用 `FakeToolInvoker` 验证节点合同；完成 Commit 7 后，离线 CLI 的最终装配改为“真实 ToolGateway/ToolExecutor + Fake Handler/Fake Ports”。因此默认 CLI 仍不访问 SSH 或网络，但会覆盖参数、目标、Policy、Audit、Handler、脱敏和 Evidence 的完整治理管线。`FakeToolInvoker` 继续用于节点合同和隔离测试。
 
 ### 20.5 本地配置与 Python 基线
 
 - 开发和验证解释器统一为 Python 3.13.5，`pyproject.toml` 最低版本同步为 `>=3.13.5`。
 - `LLMSettings` 与 `RuntimeSettings` 自动读取项目根目录 `.env`；操作系统环境变量优先。
-- 首个生产配置固定为 `deepseek-v4-pro`、`https://api.deepseek.com` 和 DeepSeek OpenAI-compatible Chat Completions。
+- 生产模型通过 OpenAI-compatible Chat Completions Adapter 接入，服务地址和模型 ID 由配置提供。
 - 本地 `.env` 被 Git 忽略，允许 API key 暂时留空；创建生产 LLMSettings 时空 key 仍会失败，防止无凭据调用。离线 Fake 诊断不读取生产 key。
 
-### 20.6 Phase 1 的 LLM/Tool 扩展方向
+### 20.6 真实诊断的 LLM/Tool 扩展方向
 
-Phase 0 保持当前已验证合同：确定性 Scope、固定 Fake Collect、一次 Diagnose LLM、纯函数 Report。进入 Phase 1 时，通过新的 Prompt/Workflow 版本逐步增加模型泛化能力，不回写或伪装 Phase 0 的测试语义：
+离线竖切片保持当前已验证合同：确定性 Scope、固定 Fake Collect、一次 Diagnose LLM、纯函数 Report。真实诊断通过新的 Prompt/Workflow 版本增加模型泛化能力，不回写或伪装离线测试语义：
 
 1. Scope 可调用 LLM 输出候选实体 Schema，最终范围仍由 InventoryService/TargetResolver 校验。
 2. Collect 可调用 LLM 输出有最大调用数的 `InvestigationPlan`，或消费 Provider `LLMToolCall`；二者都先转换为 `ToolCallIntent`，不得直接接触 Handler。

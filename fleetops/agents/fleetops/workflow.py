@@ -1,4 +1,4 @@
-"""Frozen Phase 0 FleetOps diagnosis workflow."""
+"""Frozen FleetOps diagnosis workflow definitions."""
 
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
 from fleetops.agent_runtime.workflow.types import END
@@ -11,14 +11,14 @@ from fleetops.agents.fleetops.nodes import (
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 
 WORKFLOW_ID = "fleetops.diagnosis"
-WORKFLOW_VERSION = "phase0-v1"
-PHASE1_WORKFLOW_VERSION = "phase1-v1"
+FAKE_WORKFLOW_VERSION = "fake-v1"
+DIAGNOSIS_WORKFLOW_VERSION = "1.0.0"
 
 
-def build_diagnosis_workflow() -> WorkflowDefinition[FleetOpsAgentState]:
+def build_fake_diagnosis_workflow() -> WorkflowDefinition[FleetOpsAgentState]:
     return WorkflowDefinition(
         workflow_id=WORKFLOW_ID,
-        version=WORKFLOW_VERSION,
+        version=FAKE_WORKFLOW_VERSION,
         entry_node="scope",
         nodes={
             "scope": ScopeNode(),
@@ -39,25 +39,25 @@ def build_diagnosis_workflow() -> WorkflowDefinition[FleetOpsAgentState]:
     )
 
 
-def build_phase1_diagnosis_workflow(
+def build_diagnosis_workflow(
     inventory,
     context_assembler,
 ) -> WorkflowDefinition[FleetOpsAgentState]:
     from fleetops.agents.fleetops.nodes import ReportNode
-    from fleetops.agents.fleetops.phase1_nodes import (
-        Phase1CollectNode,
-        Phase1DiagnoseNode,
-        Phase1ScopeNode,
+    from fleetops.agents.fleetops.diagnosis_nodes import (
+        CollectNode,
+        DiagnoseNode,
+        ScopeNode,
     )
 
     return WorkflowDefinition(
         workflow_id=WORKFLOW_ID,
-        version=PHASE1_WORKFLOW_VERSION,
+        version=DIAGNOSIS_WORKFLOW_VERSION,
         entry_node="scope",
         nodes={
-            "scope": Phase1ScopeNode(inventory),
-            "collect": Phase1CollectNode(inventory),
-            "diagnose": Phase1DiagnoseNode(context_assembler),
+            "scope": ScopeNode(inventory),
+            "collect": CollectNode(inventory),
+            "diagnose": DiagnoseNode(context_assembler),
             "report": ReportNode(),
         },
         routes={

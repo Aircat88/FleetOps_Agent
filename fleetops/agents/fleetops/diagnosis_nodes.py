@@ -1,4 +1,4 @@
-"""Phase 1 real read-only diagnosis nodes."""
+"""Real read-only multi-host diagnosis nodes."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from fleetops.agent_runtime.tools.types import ToolCallIntent, ToolStatus
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.types import NodeResult
 from fleetops.agents.fleetops.nodes import ReportNode
-from fleetops.agents.fleetops.phase1_context import FleetOpsContextAssembler
-from fleetops.agents.fleetops.prompts import PHASE1_DIAGNOSIS_SYSTEM_PROMPT
+from fleetops.agents.fleetops.diagnosis_context import FleetOpsContextAssembler
+from fleetops.agents.fleetops.prompts import DIAGNOSIS_SYSTEM_PROMPT
 from fleetops.agents.fleetops.schemas import (
     CollectionGap,
     DiagnosisModelOutput,
@@ -30,7 +30,7 @@ from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
 _HOST_CANDIDATE = re.compile(r"\b[a-z][a-z0-9-]*-\d+\b", re.IGNORECASE)
 
 
-class Phase1ScopeNode:
+class ScopeNode:
     def __init__(self, inventory: InventoryService) -> None:
         self._inventory = inventory
 
@@ -77,7 +77,7 @@ class Phase1ScopeNode:
         )
 
 
-class Phase1CollectNode:
+class CollectNode:
     def __init__(self, inventory: InventoryService) -> None:
         self._inventory = inventory
 
@@ -243,7 +243,7 @@ class Phase1CollectNode:
         return tuple(plans)
 
 
-class Phase1DiagnoseNode:
+class DiagnoseNode:
     def __init__(
         self,
         assembler: FleetOpsContextAssembler,
@@ -269,7 +269,7 @@ class Phase1DiagnoseNode:
                 messages=(
                     LLMMessage(
                         role=LLMRole.SYSTEM,
-                        content=PHASE1_DIAGNOSIS_SYSTEM_PROMPT,
+                        content=DIAGNOSIS_SYSTEM_PROMPT,
                     ),
                     LLMMessage(role=LLMRole.USER, content=selection.structured_text),
                 ),
@@ -379,8 +379,8 @@ def _assess_health(
 
 
 __all__ = (
-    "Phase1ScopeNode",
-    "Phase1CollectNode",
-    "Phase1DiagnoseNode",
+    "ScopeNode",
+    "CollectNode",
+    "DiagnoseNode",
     "ReportNode",
 )

@@ -1,4 +1,4 @@
-"""Single CLI for the Phase 1 diagnosis, Phase 0 fake, and LLM smoke."""
+"""Single CLI for live diagnosis, offline fake, and LLM smoke."""
 
 from __future__ import annotations
 
@@ -20,25 +20,28 @@ from fleetops.agent_runtime.tools.types import (
 from fleetops.agents.fleetops.agent import (
     AGENT_ID,
     AGENT_VERSION,
-    PHASE1_AGENT_VERSION,
+    FAKE_AGENT_VERSION,
     FleetOpsAgent,
 )
-from fleetops.agents.fleetops.prompts import PHASE1_PROMPT_VERSION, PROMPT_VERSION
+from fleetops.agents.fleetops.prompts import (
+    DIAGNOSIS_PROMPT_VERSION,
+    FAKE_PROMPT_VERSION,
+)
 from fleetops.agents.fleetops.schemas import DiagnosisReport, FleetOpsRequest
 from fleetops.agents.fleetops.workflow import (
-    PHASE1_WORKFLOW_VERSION,
+    DIAGNOSIS_WORKFLOW_VERSION,
+    FAKE_WORKFLOW_VERSION,
     WORKFLOW_ID,
-    WORKFLOW_VERSION,
 )
 from fleetops.application.ports.policy import PolicyDecision, PolicyDisposition
 from fleetops.bootstrap.runtime import (
-    build_deepseek_llm,
+    build_llm_client,
     build_runtime,
     new_run_context,
 )
-from fleetops.bootstrap.phase1 import (
-    build_phase1_bundle,
-    new_phase1_run_context,
+from fleetops.bootstrap.diagnosis import (
+    build_diagnosis_application,
+    new_diagnosis_context,
 )
 from fleetops.config.llm import LLMSettings
 from fleetops.config.runtime import RuntimeSettings
@@ -103,7 +106,7 @@ async def run_fake_diagnosis(
     query: str,
     environment_id: str,
     *,
-    actor_id: str = "phase0-cli",
+    actor_id: str = "fake-cli",
 ) -> DiagnosisReport:
     definition = ToolDefinition(
         name="linux.service_status",
@@ -120,8 +123,8 @@ async def run_fake_diagnosis(
     policy = StaticPolicy(
         decision=PolicyDecision(
             disposition=PolicyDisposition.ALLOW,
-            reason_code="phase0_read_only",
-            safe_reason="Phase 0 read-only fake is allowed",
+            reason_code="offline_fake",
+            safe_reason="Offline read-only fake is allowed",
         )
     )
     bundle = build_runtime(
@@ -136,17 +139,17 @@ async def run_fake_diagnosis(
     )
     spec = RunSpec(
         agent_id=AGENT_ID,
-        agent_version=AGENT_VERSION,
+        agent_version=FAKE_AGENT_VERSION,
         workflow_id=WORKFLOW_ID,
-        workflow_version=WORKFLOW_VERSION,
+        workflow_version=FAKE_WORKFLOW_VERSION,
         environment_id=environment_id,
         model_id=bundle.model_id,
         tool_names=bundle.toolset.names,
-        prompt_version=PROMPT_VERSION,
+        prompt_version=FAKE_PROMPT_VERSION,
         policy_version=bundle.policy_version,
     )
     context = new_run_context(bundle, actor_id, spec, MemoryEventSink())
-    outcome = await FleetOpsAgent.create(bundle.runtime).run(
+    outcome = await FleetOpsAgent.create_fake(bundle.runtime).run(
         FleetOpsRequest(query=query, environment_id=environment_id),
         context,
     )
@@ -157,7 +160,7 @@ async def run_fake_diagnosis(
 
 async def _run_live_smoke(prompt: str) -> str:
     settings = LLMSettings()
-    llm = build_deepseek_llm(settings)
+    llm = build_llm_client(settings)
     response = await llm.generate(
         LLMRequest(
             messages=(LLMMessage(role=LLMRole.USER, content=prompt),),
@@ -168,36 +171,36 @@ async def _run_live_smoke(prompt: str) -> str:
     return response.text or ""
 
 
-async def run_phase1_diagnosis(
+async def run_diagnosis(
     query: str,
     environment_id: str,
     *,
-    actor_id: str = "phase1-cli",
+    actor_id: str = "diagnosis-cli",
 ) -> DiagnosisReport:
     llm_settings = LLMSettings()
-    llm = build_deepseek_llm(llm_settings)
-    bundle = build_phase1_bundle(
+    llm = build_llm_client(llm_settings)
+    application = build_diagnosis_application(
         llm,
         redaction_secrets=(llm_settings.api_key.get_secret_value(),),
     )
     spec = RunSpec(
         agent_id=AGENT_ID,
-        agent_version=PHASE1_AGENT_VERSION,
+        agent_version=AGENT_VERSION,
         workflow_id=WORKFLOW_ID,
-        workflow_version=PHASE1_WORKFLOW_VERSION,
+        workflow_version=DIAGNOSIS_WORKFLOW_VERSION,
         environment_id=environment_id,
-        model_id=bundle.runtime.model_id,
-        tool_names=bundle.runtime.toolset.names,
-        prompt_version=PHASE1_PROMPT_VERSION,
-        policy_version=bundle.runtime.policy_version,
+        model_id=application.runtime.model_id,
+        tool_names=application.runtime.toolset.names,
+        prompt_version=DIAGNOSIS_PROMPT_VERSION,
+        policy_version=application.runtime.policy_version,
     )
-    context = new_phase1_run_context(bundle, actor_id=actor_id, spec=spec)
+    context = new_diagnosis_context(application, actor_id=actor_id, spec=spec)
     try:
-        outcome = await bundle.agent.run(
+        outcome = await application.agent.run(
             FleetOpsRequest(query=query, environment_id=environment_id), context
         )
     finally:
-        await bundle.close()
+        await application.close()
     if outcome.state.report is None:
         raise RuntimeError(outcome.error_message or "Diagnosis did not produce a report")
     return outcome.state.report
@@ -206,14 +209,14 @@ async def run_phase1_diagnosis(
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fleetops")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    diagnose = subparsers.add_parser("diagnose", help="run the Phase 1 live read-only diagnosis")
+    diagnose = subparsers.add_parser("diagnose", help="run the live read-only diagnosis")
     diagnose.add_argument("query")
     diagnose.add_argument("--environment", default="demo")
-    fake = subparsers.add_parser("diagnose-fake", help="run the Phase 0 offline fake slice")
+    fake = subparsers.add_parser("diagnose-fake", help="run the offline fake slice")
     fake.add_argument("query")
     fake.add_argument("--environment", default="demo")
     smoke = subparsers.add_parser(
-        "llm-smoke", help="explicitly call the configured DeepSeek endpoint"
+        "llm-smoke", help="explicitly call the configured LLM endpoint"
     )
     smoke.add_argument("--prompt", default="Reply with: FleetOps LLM smoke OK")
     return parser
@@ -222,7 +225,7 @@ def _parser() -> argparse.ArgumentParser:
 async def _async_main(args: argparse.Namespace) -> int:
     try:
         if args.command == "diagnose":
-            report = await run_phase1_diagnosis(args.query, args.environment)
+            report = await run_diagnosis(args.query, args.environment)
             print(report.model_dump_json(indent=2))
             return 0
         if args.command == "diagnose-fake":

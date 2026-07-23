@@ -1,4 +1,4 @@
-"""Pydantic schemas for the seven Phase 1 Linux read-only tools."""
+"""Pydantic schemas for the Linux read-only diagnosis tools."""
 
 from __future__ import annotations
 

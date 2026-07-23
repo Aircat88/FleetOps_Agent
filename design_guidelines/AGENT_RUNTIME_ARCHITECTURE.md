@@ -21,7 +21,7 @@
 - 通用 Agent 算法库、多 Agent 通信或自主任务分包。
 - sync/async/stream 三套控制循环。
 - 插件市场、不可信代码沙箱、热加载或动态 Agent Factory。
-- Phase 0 的持久化暂停恢复、熔断、缓存、富 Trace 平台。
+- 当前不需要的持久化暂停恢复、熔断、缓存、富 Trace 平台。
 - 为尚未出现的第二个实现提前创建完整抽象层。
 
 ## 2. 分层与依赖方向
@@ -122,14 +122,14 @@ LLM 层提供最小厂商中立语义：
 - `LLMMessage`、`LLMRequest`。
 - 一个 `LLMResponse`，同时表达文本、`LLMToolCall`、usage、finish reason、模型和延迟。
 - `LLMError`：分类、状态码、provider code、retryable、Retry-After 和安全消息。
-- `ModelCapabilities`：tool calling、Provider 原生 structured output、streaming 和上下文限制。Phase 0 可放在 `llm/types.py`，不为它单独建立模块。
+- `ModelCapabilities`：tool calling、Provider 原生 structured output、streaming 和上下文限制。当前放在 `llm/types.py`，不为它单独建立模块。
 - `LLMClient.generate(request) -> LLMResponse`。
 
-MVP 已确定使用 `deepseek-v4-pro`，通过 DeepSeek 的 OpenAI-compatible Chat Completions 协议调用，只实现这一个 Adapter。Responses API 和其他兼容协议并非天然等价；只有产生第二个真实需求时才增加 Adapter。切换 Provider、模型或协议后必须重跑最小能力测试和 FleetOps 场景评测。
+当前只实现一个 OpenAI-compatible Chat Completions Adapter，具体服务地址和模型 ID 由配置提供。Responses API 和其他协议并非天然等价；只有产生第二个真实协议需求时才增加 Adapter。切换服务、模型或协议后必须重跑最小能力测试和 FleetOps 场景评测。
 
-Phase 0 的诊断结构化输出采用“模型返回 JSON 文本，Agent 层执行 `json.loads` 与 Pydantic Schema 校验”。`LLMRequest` 暂不暴露 Provider 专有 `response_format`，`provider_structured_output` 也不是启动 FleetOpsAgent 的硬要求。模型输出不合法时返回稳定的 `invalid_model_output`，不得在 Adapter 中静默修复 JSON；是否增加一次受预算约束的重试由真实场景评测决定。
+诊断结构化输出采用“模型返回 JSON 文本，Agent 层执行 `json.loads` 与 Pydantic Schema 校验”。`LLMRequest` 暂不暴露 Provider 专有 `response_format`，`provider_structured_output` 也不是启动 FleetOpsAgent 的硬要求。模型输出不合法时返回稳定的 `invalid_model_output`，不得在 Adapter 中静默修复 JSON；是否增加一次受预算约束的重试由真实场景评测决定。
 
-Phase 0 不单独建设 `LLMGateway`：`NodeContext.call_llm()` 统一处理预算、统计、错误归一和 RuntimeEvent，Provider Adapter 只负责协议映射。形成第二个非 Workflow 调用方后，再评估是否提取 Gateway。同步 CLI 只在边界桥接 async；流式展示消费同一运行事件，不复制 Agent 循环。
+当前不单独建设 `LLMGateway`：`NodeContext.call_llm()` 统一处理预算、统计、错误归一和 RuntimeEvent，Provider Adapter 只负责协议映射。形成第二个非 Workflow 调用方后，再评估是否提取 Gateway。同步 CLI 只在边界桥接 async；流式展示消费同一运行事件，不复制 Agent 循环。
 
 `LLMToolCall` 是 Provider 返回的数据形状。Runtime 只把它转换为未受信的 `ToolCallIntent`；Gateway 根据冻结的 `ToolDefinition` 完成名称、JSON/Pydantic Schema、目标和策略校验后，才生成内部 `ToolExecutionRequest`。`llm` 不反向依赖 Runtime。
 
@@ -163,7 +163,7 @@ success | partial | failed | denied | cancelled
 
 timeout、validation、permission、transport、remote_execution 等技术失败原因放入 `error.category`，不得从自由文本判断成败。“服务停止”“端口未监听”等业务负事实仍是成功采集结果，放入结构化 `data`。结果还应按需要包含模型可见摘要、逐目标结果、耗时、重试、Evidence 引用和截断标记。
 
-Phase 0 不需要为 Toolset 建设完整版本系统；只要按稳定名称排序并在单次运行中冻结定义即可。持久化恢复阶段再增加 Schema Hash 和兼容性校验。
+只读诊断暂不需要为 Toolset 建设完整版本系统；只要按稳定名称排序并在单次运行中冻结定义即可。持久化恢复或写操作开放前再增加 Schema Hash 和兼容性校验。
 
 ### 3.4 Workflow 与 Budget
 
@@ -213,7 +213,7 @@ Scope -> Collect -> Diagnose -> Report
 
 `NodeContext` 向所有 Node 提供受治理的 `call_llm()` 和 `ToolInvoker`，因此任一语义阶段在合同需要时都可以使用模型或工具；这是一种能力，不是“每个阶段、每次运行都必须调用”的要求。具体 Agent 必须在节点合同中声明模型/工具调用的目的、输入输出 Schema、预算消耗、可返回 route 和失败语义。无需认知判断的校验、权限、路由、执行、证据保存和事实组装继续使用确定性代码。
 
-Phase 1 允许 Scope 使用 LLM 产生候选实体，但最终 target 由 Inventory/TargetResolver 裁决；允许 Collect 使用 LLM 产生有上限的调查计划或 Provider tool calls，但它们只能转换为未受信 `ToolCallIntent` 并经过 ToolGateway；Diagnose 可以返回 `needs_more_evidence` 和结构化追加检查建议，由 Workflow 显式路由回 Collect；Report 可以可选调用 LLM 生成 Narrative，但 Canonical DiagnosisReport 必须从已验证 State/Evidence 确定性构造，Narrative 不得新增事实或修改引用。
+真实诊断允许 Scope 使用 LLM 产生候选实体，但最终 target 由 Inventory/TargetResolver 裁决；允许 Collect 使用 LLM 产生有上限的调查计划或 Provider tool calls，但它们只能转换为未受信 `ToolCallIntent` 并经过 ToolGateway；Diagnose 可以返回 `needs_more_evidence` 和结构化追加检查建议，由 Workflow 显式路由回 Collect；Report 可以可选调用 LLM 生成 Narrative，但 Canonical DiagnosisReport 必须从已验证 State/Evidence 确定性构造，Narrative 不得新增事实或修改引用。
 
 禁止在单个 Node 内实现不可观察的 ReAct/tool loop。只要追加调查会改变 State、消耗共享预算、产生 Tool 外部效果或影响完成判断，就必须通过 `NodeResult.route` 回到 Runner。每次 `Collect -> Diagnose -> Collect` 迁移都消耗 step 预算，并同时受 LLM、Tool、token、wall-clock、重复调用和“是否新增 Evidence”终止条件限制。
 
@@ -227,7 +227,7 @@ Runtime 只发布一套 `RuntimeEvent`，例如 RunStarted、NodeStarted、LLMCa
 
 Audit 不是可选 EventSink。`AuditPort` 是 ToolGateway/RemediationService 的强制依赖，使用追加写和独立开关；它可以复用 RuntimeEvent 的字段模型，但不能因为 Trace 被关闭而失效。读操作允许按项目范围做轻量审计；任何写操作必须在授权后、执行前持久化 intent/start，执行后再记录 outcome。
 
-Phase 0 先实现工具 proposed/denied/started/outcome 审计；Phase 1 由 Application 层补充一次诊断的 summary audit，记录 RunSpec 版本、目标、关键 Evidence 引用和结果。通用 WorkflowRunner 不直接依赖 AuditPort，避免把产品审计字段带入薄内核。
+Tool Gateway 负责 proposed/denied/started/outcome 审计；Application 层补充一次诊断的 summary audit，记录 RunSpec 版本、目标、关键 Evidence 引用和结果。通用 WorkflowRunner 不直接依赖 AuditPort，避免把产品审计字段带入薄内核。
 
 ## 4. Context 与 Evidence
 
@@ -320,7 +320,7 @@ MVP 的 `linux-base` 是仓库内受信代码，通过静态 bootstrap 显式装
 
 ## 9. 分阶段最小验收合同
 
-以下合同在对应能力进入主线前证明，不要求 Phase 0 提前完成 SSH、Context 或审批实现：
+以下合同在对应能力进入主线前证明，不要求离线竖切片提前完成 SSH、Context 或审批实现：
 
 1. Fake 与真实 LLM Adapter 满足同一请求、响应、错误和取消合同。
 2. 两个并发 RunContext 的状态、预算、事件和目标不串线。
@@ -328,8 +328,8 @@ MVP 的 `linux-base` 是仓库内受信代码，通过静态 bootstrap 显式装
 4. 超时、partial、denied、cancelled 和预算耗尽走确定分支。
 5. 开关 Trace 不影响强制 Audit；敏感值不出现在日志、事件和对象表示中。
 6. 非流式和流式消费同一运行，不重复调用模型。
-7. **进入 Phase 1 Context 前：** Context 压缩只改变 Model Projection，Evidence 内容和哈希不变。
-8. **进入 Phase 2 写操作前：** 审批后的任何目标、参数、工具版本或 TTL 变化都会拒绝执行。
+7. **启用 Context 压缩时：** 压缩只改变 Model Projection，Evidence 内容和哈希不变。
+8. **开放写操作前：** 审批后的任何目标、参数、工具版本或 TTL 变化都会拒绝执行。
 9. **接入真实 SSH 前：** SSH host key 不匹配、未授权目标、任意 Shell 和参数注入均被拒绝。
 
 产品阶段和场景数量不在本文重复，以产品纲领的路线图与完成定义为准。

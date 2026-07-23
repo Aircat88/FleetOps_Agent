@@ -1,7 +1,7 @@
 name: fleetops-demo
 
 x-node-common: &node-common
-  image: fleetops-demo-node:phase1
+  image: fleetops-demo-node:local
   restart: "no"
   mem_limit: 256m
   cpus: 0.50

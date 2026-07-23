@@ -1,4 +1,4 @@
-"""DeepSeek OpenAI-compatible Chat Completions adapter.
+"""OpenAI-compatible Chat Completions adapter.
 
 Adapted from internal reference:
 design_guidelines/参考代码/hello_agents/core/llm_adapters.py::OpenAIAdapter.
@@ -153,8 +153,8 @@ class OpenAICompatibleAdapter:
         capabilities: ModelCapabilities,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        if model != "deepseek-v4-pro":
-            raise ValueError("MVP adapter model must be deepseek-v4-pro")
+        if not model.strip():
+            raise ValueError("model must not be empty")
         self._client = client
         self._model = model
         self._capabilities = capabilities

@@ -1,4 +1,4 @@
-"""Phase 1 model-context limits."""
+"""Diagnosis model-context limits."""
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict

@@ -3,7 +3,7 @@ from pydantic import BaseModel
 
 from fleetops.agent_runtime.tools.types import ToolDefinition, ToolRisk
 from fleetops.application.ports.policy import PolicyDisposition
-from fleetops.application.services.read_only_policy import Phase1ReadOnlyPolicy
+from fleetops.application.services.read_only_policy import ReadOnlyDiagnosisPolicy
 
 
 class Input(BaseModel):
@@ -30,8 +30,8 @@ def tool(read_only=True):
 
 
 @pytest.mark.asyncio
-async def test_phase1_policy_allows_only_read_only_tools_in_its_environment():
-    policy = Phase1ReadOnlyPolicy("demo")
+async def test_policy_allows_only_read_only_tools_in_its_environment():
+    policy = ReadOnlyDiagnosisPolicy("demo")
     allowed = await policy.evaluate(
         "actor", "demo", tool(), ("app-01",), Input(target_ids=("app-01",))
     )

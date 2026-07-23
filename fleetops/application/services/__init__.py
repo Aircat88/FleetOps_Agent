@@ -1,2 +1,1 @@
-"""Phase 0 deterministic application services."""
-
+"""Deterministic FleetOps application services."""

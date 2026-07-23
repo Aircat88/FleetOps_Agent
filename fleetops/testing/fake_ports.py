@@ -1,4 +1,4 @@
-"""Deterministic in-memory implementations of mandatory Phase 0 ports."""
+"""Deterministic in-memory implementations of mandatory ports."""
 
 from __future__ import annotations
 

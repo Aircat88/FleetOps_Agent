@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tiny deterministic HTTP service used by the Phase 1 demo topology."""
+"""Tiny deterministic HTTP service used by the local demo topology."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json

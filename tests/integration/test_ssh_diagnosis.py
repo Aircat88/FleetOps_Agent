@@ -9,12 +9,15 @@ import pytest
 
 from fleetops.agent_runtime.run_context import RunSpec
 from fleetops.agent_runtime.workflow.types import RunStatus
-from fleetops.agents.fleetops.agent import AGENT_ID, PHASE1_AGENT_VERSION
-from fleetops.agents.fleetops.prompts import PHASE1_PROMPT_VERSION
+from fleetops.agents.fleetops.agent import AGENT_ID, AGENT_VERSION
+from fleetops.agents.fleetops.prompts import DIAGNOSIS_PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
-from fleetops.agents.fleetops.workflow import PHASE1_WORKFLOW_VERSION, WORKFLOW_ID
-from fleetops.bootstrap.phase1 import build_phase1_bundle, new_phase1_run_context
-from fleetops.config.phase1 import Phase1Settings
+from fleetops.agents.fleetops.workflow import DIAGNOSIS_WORKFLOW_VERSION, WORKFLOW_ID
+from fleetops.bootstrap.diagnosis import (
+    build_diagnosis_application,
+    new_diagnosis_context,
+)
+from fleetops.config.diagnosis import DiagnosisSettings
 from fleetops.llm.types import (
     FinishReason,
     LLMResponse,
@@ -33,7 +36,7 @@ pytestmark = [
 
 
 class EvidenceCitingLLM:
-    model_id = "fake-phase1-model"
+    model_id = "fake-diagnosis-model"
     capabilities = ModelCapabilities(False, False, False, None)
 
     async def generate(self, request):
@@ -68,36 +71,38 @@ class EvidenceCitingLLM:
 
 @pytest.mark.asyncio
 async def test_real_four_node_read_only_diagnosis(tmp_path):
-    settings = Phase1Settings(
+    settings = DiagnosisSettings(
         inventory_path=Path("infra/demo/inventory/demo.yaml"),
         evidence_root=tmp_path / "evidence",
         audit_path=tmp_path / "audit.jsonl",
         trace_path=tmp_path / "trace.jsonl",
     )
-    bundle = build_phase1_bundle(EvidenceCitingLLM(), phase1_settings=settings)
+    application = build_diagnosis_application(
+        EvidenceCitingLLM(), diagnosis_settings=settings
+    )
     spec = RunSpec(
         agent_id=AGENT_ID,
-        agent_version=PHASE1_AGENT_VERSION,
+        agent_version=AGENT_VERSION,
         workflow_id=WORKFLOW_ID,
-        workflow_version=PHASE1_WORKFLOW_VERSION,
+        workflow_version=DIAGNOSIS_WORKFLOW_VERSION,
         environment_id="demo",
-        model_id=bundle.runtime.model_id,
-        tool_names=bundle.runtime.toolset.names,
-        prompt_version=PHASE1_PROMPT_VERSION,
-        policy_version=bundle.runtime.policy_version,
+        model_id=application.runtime.model_id,
+        tool_names=application.runtime.toolset.names,
+        prompt_version=DIAGNOSIS_PROMPT_VERSION,
+        policy_version=application.runtime.policy_version,
     )
-    context = new_phase1_run_context(
-        bundle, actor_id="integration-test", spec=spec, run_id="ssh-e2e"
+    context = new_diagnosis_context(
+        application, actor_id="integration-test", spec=spec, run_id="ssh-e2e"
     )
     try:
-        outcome = await bundle.agent.run(
+        outcome = await application.agent.run(
             FleetOpsRequest(
                 query="order-service 当前是否正常？", environment_id="demo"
             ),
             context,
         )
     finally:
-        await bundle.close()
+        await application.close()
     assert outcome.status is RunStatus.COMPLETED
     assert outcome.state.target_ids == ("app-01", "app-02")
     assert len(outcome.state.evidence_refs) == 7

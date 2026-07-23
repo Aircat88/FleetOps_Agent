@@ -16,13 +16,13 @@ from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.agents.fleetops.workflow import (
     build_diagnosis_workflow,
-    build_phase1_diagnosis_workflow,
+    build_fake_diagnosis_workflow,
 )
 from fleetops.application.services.diagnosis_audit import DiagnosisAuditService
 
 AGENT_ID = "fleetops"
-AGENT_VERSION = "phase0-v1"
-PHASE1_AGENT_VERSION = "phase1-v1"
+AGENT_VERSION = "1.0.0"
+FAKE_AGENT_VERSION = "fake-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,20 +33,20 @@ class FleetOpsAgent:
     version: str = AGENT_VERSION
 
     @classmethod
-    def create(
+    def create_fake(
         cls,
         runtime: AgentRuntime,
         diagnosis_audit: DiagnosisAuditService | None = None,
     ) -> FleetOpsAgent:
         return cls(
             runtime=runtime,
-            workflow=build_diagnosis_workflow(),
+            workflow=build_fake_diagnosis_workflow(),
             diagnosis_audit=diagnosis_audit,
-            version=AGENT_VERSION,
+            version=FAKE_AGENT_VERSION,
         )
 
     @classmethod
-    def create_phase1(
+    def create(
         cls,
         runtime: AgentRuntime,
         inventory,
@@ -55,9 +55,9 @@ class FleetOpsAgent:
     ) -> FleetOpsAgent:
         return cls(
             runtime=runtime,
-            workflow=build_phase1_diagnosis_workflow(inventory, context_assembler),
+            workflow=build_diagnosis_workflow(inventory, context_assembler),
             diagnosis_audit=diagnosis_audit,
-            version=PHASE1_AGENT_VERSION,
+            version=AGENT_VERSION,
         )
 
     @property

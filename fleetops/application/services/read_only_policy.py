@@ -1,4 +1,4 @@
-"""Phase 1 fail-closed read-only policy."""
+"""Fail-closed policy for the read-only diagnosis application."""
 
 from pydantic import BaseModel
 
@@ -9,8 +9,8 @@ from fleetops.application.ports.policy import (
 )
 
 
-class Phase1ReadOnlyPolicy:
-    version = "phase1-readonly-v1"
+class ReadOnlyDiagnosisPolicy:
+    version = "read-only-diagnosis-v1"
 
     def __init__(self, environment_id: str) -> None:
         self._environment_id = environment_id
@@ -28,16 +28,16 @@ class Phase1ReadOnlyPolicy:
             return PolicyDecision(
                 disposition=PolicyDisposition.DENY,
                 reason_code="environment_denied",
-                safe_reason="Environment is not allowed by the Phase 1 policy",
+                safe_reason="Environment is not allowed by the diagnosis policy",
             )
         if not definition.read_only:
             return PolicyDecision(
                 disposition=PolicyDisposition.DENY,
                 reason_code="write_disabled",
-                safe_reason="Write tools are disabled in Phase 1",
+                safe_reason="Write tools are disabled for read-only diagnosis",
             )
         return PolicyDecision(
             disposition=PolicyDisposition.ALLOW,
-            reason_code="phase1_read_only",
+            reason_code="read_only_diagnosis",
             safe_reason="Registered read-only tool is allowed",
         )

@@ -1,4 +1,4 @@
-"""Four independently testable Phase 0 diagnosis nodes."""
+"""Independently testable nodes for the offline fake diagnosis."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from fleetops.agent_runtime.tools.types import ToolCallIntent, ToolStatus
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.types import NodeResult
-from fleetops.agents.fleetops.prompts import DIAGNOSIS_SYSTEM_PROMPT
+from fleetops.agents.fleetops.prompts import FAKE_DIAGNOSIS_SYSTEM_PROMPT
 from fleetops.agents.fleetops.schemas import (
     CollectionGap,
     DiagnosisModelOutput,
@@ -130,7 +130,7 @@ class DiagnoseNode:
                 messages=(
                     LLMMessage(
                         role=LLMRole.SYSTEM,
-                        content=DIAGNOSIS_SYSTEM_PROMPT,
+                        content=FAKE_DIAGNOSIS_SYSTEM_PROMPT,
                     ),
                     LLMMessage(role=LLMRole.USER, content=projection),
                 ),
@@ -178,7 +178,7 @@ class ReportNode:
         unknowns = list(state.unknowns)
         recommendations = list(state.recommendations)
         if not state.target_ids:
-            unknowns.append("No valid Phase 0 target was found in the request.")
+            unknowns.append("No valid diagnosis target was found in the request.")
         if state.collection_gaps:
             unknowns.extend(gap.safe_message for gap in state.collection_gaps)
         if state.diagnosis_error_code == "invalid_model_output":

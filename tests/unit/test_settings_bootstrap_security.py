@@ -12,6 +12,7 @@ from fleetops.agent_runtime.tools.types import (
 )
 from fleetops.bootstrap.runtime import (
     BootstrapConfigurationError,
+    build_llm_client,
     build_runtime,
     new_run_context,
 )
@@ -87,13 +88,14 @@ def spec(tool_names=("abc.tool",), **overrides):
     return RunSpec(**values)
 
 
-def test_llm_settings_validate_fixed_model_and_hide_secret():
+def test_llm_settings_accept_configured_model_and_hide_secret():
     settings = LLMSettings(
         api_key=SecretStr("super-secret"),
-        base_url="https://api.deepseek.com",
+        base_url="https://api.example.test/v1",
+        model="provider-model-a",
         tool_calling=False,
     )
-    assert settings.model == "deepseek-v4-pro"
+    assert settings.model == "provider-model-a"
     assert "super-secret" not in repr(settings)
     assert "super-secret" not in str(settings.model_dump())
     with pytest.raises(ValidationError):
@@ -101,19 +103,19 @@ def test_llm_settings_validate_fixed_model_and_hide_secret():
             api_key="x",
             base_url="https://example.test",
             tool_calling=False,
-            model="another-model",
+            model="   ",
         )
 
 
-def test_settings_load_deepseek_and_runtime_values_from_dotenv(tmp_path, monkeypatch):
+def test_settings_load_llm_and_runtime_values_from_dotenv(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text(
         "\n".join(
             (
-                "FLEETOPS_LLM_PROVIDER=deepseek_chat_completions",
-                "FLEETOPS_LLM_MODEL=deepseek-v4-pro",
+                "FLEETOPS_LLM_ADAPTER=openai_compatible",
+                "FLEETOPS_LLM_MODEL=provider-model-b",
                 "FLEETOPS_LLM_API_KEY=dotenv-secret",
-                "FLEETOPS_LLM_BASE_URL=https://api.deepseek.com",
+                "FLEETOPS_LLM_BASE_URL=https://api.example.test/v1",
                 "FLEETOPS_LLM_TOOL_CALLING=false",
                 "FLEETOPS_RUNTIME_MAX_STEPS=7",
             )
@@ -122,11 +124,22 @@ def test_settings_load_deepseek_and_runtime_values_from_dotenv(tmp_path, monkeyp
     )
     settings = LLMSettings()
     runtime = RuntimeSettings()
-    assert settings.provider == "deepseek_chat_completions"
-    assert settings.model == "deepseek-v4-pro"
-    assert settings.base_url == "https://api.deepseek.com"
+    assert settings.adapter == "openai_compatible"
+    assert settings.model == "provider-model-b"
+    assert settings.base_url == "https://api.example.test/v1"
     assert settings.api_key.get_secret_value() == "dotenv-secret"
     assert runtime.max_steps == 7
+
+
+def test_build_llm_client_uses_the_configured_model():
+    settings = LLMSettings(
+        model="gpt-compatible-model",
+        api_key="test-key",
+        base_url="https://api.example.test/v1",
+        tool_calling=False,
+    )
+    client = build_llm_client(settings)
+    assert client.model_id == "gpt-compatible-model"
 
 
 @pytest.mark.parametrize(

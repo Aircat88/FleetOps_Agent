@@ -24,7 +24,7 @@ from tests.e2e.test_fake_vertical_slice import spec
 async def test_invalid_scope_skips_collection_and_still_produces_report():
     llm = FakeLLM([], model_id="fake-model")
     tools = FakeToolInvoker([])
-    agent = FleetOpsAgent.create(AgentRuntime(WorkflowRunner(), llm, tools))
+    agent = FleetOpsAgent.create_fake(AgentRuntime(WorkflowRunner(), llm, tools))
     context, sink = make_context(spec=spec(), run_id="invalid-scope")
     outcome = await agent.run(
         FleetOpsRequest(query="Why is the service down?", environment_id="demo"),
@@ -48,7 +48,7 @@ async def test_collection_failure_is_a_structured_gap_not_an_observation():
     )
     tools = FakeToolInvoker([ToolResult.failed(error)])
     llm = FakeLLM([], model_id="fake-model")
-    agent = FleetOpsAgent.create(AgentRuntime(WorkflowRunner(), llm, tools))
+    agent = FleetOpsAgent.create_fake(AgentRuntime(WorkflowRunner(), llm, tools))
     context, _ = make_context(spec=spec(), run_id="collection-failed")
     outcome = await agent.run(
         FleetOpsRequest(query="app-01 order-service failed", environment_id="demo"),
@@ -62,7 +62,7 @@ async def test_collection_failure_is_a_structured_gap_not_an_observation():
 
 @pytest.mark.asyncio
 async def test_agent_and_environment_snapshot_mismatch_reject_before_events():
-    agent = FleetOpsAgent.create(
+    agent = FleetOpsAgent.create_fake(
         AgentRuntime(WorkflowRunner(), FakeLLM([], model_id="fake-model"), FakeToolInvoker([]))
     )
     bad = replace(spec(), agent_version="other")

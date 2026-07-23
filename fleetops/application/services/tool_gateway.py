@@ -214,7 +214,7 @@ class ToolGateway:
         if not definition.read_only and disposition is PolicyDisposition.ALLOW:
             disposition = PolicyDisposition.REQUIRE_APPROVAL
             error_code = "approval_required"
-            safe_reason = "Write tools require approval and are disabled in Phase 0"
+            safe_reason = "Write tools require approval and are disabled in this runtime"
         if disposition is not PolicyDisposition.ALLOW:
             code = (
                 "approval_required"

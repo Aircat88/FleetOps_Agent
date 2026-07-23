@@ -1,4 +1,4 @@
-"""Deterministic ToolInvoker and typed Phase 0 service-status fake."""
+"""Deterministic ToolInvoker and typed service-status fake."""
 
 from __future__ import annotations
 
