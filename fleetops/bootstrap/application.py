@@ -1,4 +1,4 @@
-"""Explicit assembly for the read-only diagnosis application."""
+"""Explicit assembly for the governed FleetOps product application."""
 
 from __future__ import annotations
 
@@ -7,17 +7,18 @@ from dataclasses import dataclass
 from fleetops.agent_runtime.events import EventSink
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agents.fleetops.agent import FleetOpsAgent
-from fleetops.agents.fleetops.diagnosis_context import FleetOpsContextAssembler
-from fleetops.application.services.diagnosis_audit import DiagnosisAuditService
+from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.application.services.inventory_service import (
     InventoryService,
     InventoryTargetResolver,
 )
-from fleetops.application.services.read_only_policy import ReadOnlyDiagnosisPolicy
+from fleetops.application.services.read_only_policy import ReadOnlyFleetOpsPolicy
+from fleetops.application.services.run_audit import RunAuditService
 from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context
+from fleetops.capabilities.builtin.inventory import inventory_registrations
 from fleetops.capabilities.builtin.linux import linux_registrations
+from fleetops.config.application import FleetOpsSettings
 from fleetops.config.context import ContextSettings
-from fleetops.config.diagnosis import DiagnosisSettings
 from fleetops.config.runtime import RuntimeSettings
 from fleetops.infrastructure.audit.jsonl import JsonlAuditPort
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
@@ -33,7 +34,7 @@ from fleetops.security.redaction import SecretRedactor
 
 
 @dataclass(frozen=True, slots=True)
-class DiagnosisApplication:
+class FleetOpsApplication:
     runtime: RuntimeBundle
     agent: FleetOpsAgent
     inventory: InventoryService
@@ -46,17 +47,17 @@ class DiagnosisApplication:
         await self.remote.close()
 
 
-def build_diagnosis_application(
+def build_fleetops_application(
     llm: LLMClient,
     *,
     runtime_settings: RuntimeSettings | None = None,
     context_settings: ContextSettings | None = None,
-    diagnosis_settings: DiagnosisSettings | None = None,
+    application_settings: FleetOpsSettings | None = None,
     redaction_secrets: tuple[str, ...] = (),
-) -> DiagnosisApplication:
+) -> FleetOpsApplication:
     runtime_config = runtime_settings or RuntimeSettings()
     context_config = context_settings or ContextSettings()
-    app_config = diagnosis_settings or DiagnosisSettings()
+    app_config = application_settings or FleetOpsSettings()
     inventory = InventoryService(
         YamlInventoryRepository(app_config.inventory_path).load()
     )
@@ -66,30 +67,33 @@ def build_diagnosis_application(
         inventory,
         max_concurrent_hosts=runtime_config.max_concurrent_hosts,
     )
-    policy = ReadOnlyDiagnosisPolicy(inventory.environment_id)
+    registrations = (
+        *inventory_registrations(inventory),
+        *linux_registrations(remote, inventory),
+    )
+    policy = ReadOnlyFleetOpsPolicy(inventory.environment_id)
     runtime = build_runtime(
         llm,
         runtime_config,
-        linux_registrations(remote, inventory),
+        registrations,
         policy,
         InventoryTargetResolver(inventory),
         audit,
         evidence,
         SecretRedactor(redaction_secrets),
     )
-    assembler = FleetOpsContextAssembler(inventory, evidence, context_config)
     agent = FleetOpsAgent.create(
         runtime.runtime,
-        inventory,
-        assembler,
-        DiagnosisAuditService(audit),
+        runtime.toolset.definitions,
+        FleetOpsContextAssembler(context_config),
+        RunAuditService(audit),
     )
     event_sink: EventSink = (
         BestEffortEventSink(JsonlEventSink(app_config.trace_path))
         if app_config.trace_enabled
         else DiscardEventSink()
     )
-    return DiagnosisApplication(
+    return FleetOpsApplication(
         runtime=runtime,
         agent=agent,
         inventory=inventory,
@@ -100,8 +104,8 @@ def build_diagnosis_application(
     )
 
 
-def new_diagnosis_context(
-    application: DiagnosisApplication,
+def new_fleetops_context(
+    application: FleetOpsApplication,
     *,
     actor_id: str,
     spec: RunSpec,
@@ -114,3 +118,4 @@ def new_diagnosis_context(
         application.event_sink,
         run_id=run_id,
     )
+

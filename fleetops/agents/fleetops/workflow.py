@@ -1,76 +1,43 @@
-"""Frozen FleetOps diagnosis workflow definitions."""
+"""The single governed FleetOps product workflow."""
 
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
 from fleetops.agent_runtime.workflow.types import END
+from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.nodes import (
-    CollectNode,
-    DiagnoseNode,
-    ReportNode,
-    ScopeNode,
+    AwaitUserInputNode,
+    InvokeCapabilityNode,
+    ReasonNode,
+    RespondNode,
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.llm.types import LLMToolSpec
 
-WORKFLOW_ID = "fleetops.diagnosis"
-FAKE_WORKFLOW_VERSION = "fake-v1"
-DIAGNOSIS_WORKFLOW_VERSION = "1.0.0"
-
-
-def build_fake_diagnosis_workflow() -> WorkflowDefinition[FleetOpsAgentState]:
-    return WorkflowDefinition(
-        workflow_id=WORKFLOW_ID,
-        version=FAKE_WORKFLOW_VERSION,
-        entry_node="scope",
-        nodes={
-            "scope": ScopeNode(),
-            "collect": CollectNode(),
-            "diagnose": DiagnoseNode(),
-            "report": ReportNode(),
-        },
-        routes={
-            ("scope", "scoped"): "collect",
-            ("scope", "invalid_scope"): "report",
-            ("collect", "collected"): "diagnose",
-            ("collect", "collection_failed"): "report",
-            ("diagnose", "diagnosed"): "report",
-            ("diagnose", "insufficient_evidence"): "report",
-            ("diagnose", "invalid_model_output"): "report",
-            ("report", "done"): END,
-        },
-    )
+WORKFLOW_ID = "fleetops.main"
+WORKFLOW_VERSION = "1.0.0"
 
 
-def build_diagnosis_workflow(
-    inventory,
-    context_assembler,
+def build_fleetops_workflow(
+    capability_specs: tuple[LLMToolSpec, ...],
+    assembler: FleetOpsContextAssembler,
 ) -> WorkflowDefinition[FleetOpsAgentState]:
-    from fleetops.agents.fleetops.nodes import ReportNode
-    from fleetops.agents.fleetops.diagnosis_nodes import (
-        CollectNode,
-        DiagnoseNode,
-        ScopeNode,
-    )
-
     return WorkflowDefinition(
         workflow_id=WORKFLOW_ID,
-        version=DIAGNOSIS_WORKFLOW_VERSION,
-        entry_node="scope",
+        version=WORKFLOW_VERSION,
+        entry_node="reason",
         nodes={
-            "scope": ScopeNode(inventory),
-            "collect": CollectNode(inventory),
-            "diagnose": DiagnoseNode(context_assembler),
-            "report": ReportNode(),
+            "reason": ReasonNode(capability_specs),
+            "invoke_capability": InvokeCapabilityNode(assembler),
+            "await_user_input": AwaitUserInputNode(),
+            "respond": RespondNode(),
         },
         routes={
-            ("scope", "scoped"): "collect",
-            ("scope", "invalid_scope"): "report",
-            ("collect", "collected"): "diagnose",
-            ("collect", "collection_failed"): "report",
-            ("collect", "no_new_evidence"): "report",
-            ("diagnose", "needs_more_evidence"): "collect",
-            ("diagnose", "diagnosed"): "report",
-            ("diagnose", "explicit_unknown"): "report",
-            ("diagnose", "insufficient_evidence"): "report",
-            ("diagnose", "invalid_model_output"): "report",
-            ("report", "done"): END,
+            ("reason", "final_answer"): "respond",
+            ("reason", "request_user_input"): "await_user_input",
+            ("reason", "capability_calls"): "invoke_capability",
+            ("reason", "invalid_response"): "respond",
+            ("invoke_capability", "more_calls"): "invoke_capability",
+            ("invoke_capability", "observed"): "reason",
+            ("await_user_input", "done"): END,
+            ("respond", "done"): END,
         },
     )

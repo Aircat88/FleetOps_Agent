@@ -37,6 +37,11 @@ class ToolRisk(StrEnum):
     HIGH = "high"
 
 
+class ToolTargetKind(StrEnum):
+    HOST_SET = "host_set"
+    ENVIRONMENT = "environment"
+
+
 class ToolErrorCategory(StrEnum):
     VALIDATION = "validation"
     PERMISSION = "permission"
@@ -226,6 +231,7 @@ class ToolDefinition:
     idempotent: bool
     risk: ToolRisk
     timeout_seconds: float
+    target_kind: ToolTargetKind = ToolTargetKind.HOST_SET
     max_attempts: int = 1
 
     def __post_init__(self) -> None:
@@ -288,4 +294,3 @@ class ToolExecutionRequest:
 class ToolRegistration:
     definition: ToolDefinition
     handler: ToolHandler
-

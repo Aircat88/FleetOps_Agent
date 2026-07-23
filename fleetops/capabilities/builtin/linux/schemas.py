@@ -1,4 +1,4 @@
-"""Pydantic schemas for the Linux read-only diagnosis tools."""
+"""Pydantic schemas for the Linux read-only capabilities."""
 
 from __future__ import annotations
 
@@ -8,19 +8,39 @@ from pydantic import BaseModel, ConfigDict, Field
 class TargetedInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    target_ids: tuple[str, ...] = Field(min_length=1, max_length=32)
+    target_ids: tuple[str, ...] = Field(
+        min_length=1,
+        max_length=32,
+        description=(
+            "Exact host IDs returned by Inventory; never use IP addresses or "
+            "invented host names"
+        ),
+    )
 
 
 class ServiceInput(TargetedInput):
-    service_id: str = Field(min_length=1, max_length=128)
+    service_id: str = Field(
+        min_length=1,
+        max_length=128,
+        description="Exact service ID returned by Inventory",
+    )
 
 
 class RecentLogsInput(ServiceInput):
-    lines: int = Field(default=100, ge=1, le=500)
+    lines: int = Field(
+        default=100,
+        ge=1,
+        le=500,
+        description="Number of most recent managed log lines to read per host",
+    )
 
 
 class ConnectivityInput(TargetedInput):
-    destination_service_id: str = Field(min_length=1, max_length=128)
+    destination_service_id: str = Field(
+        min_length=1,
+        max_length=128,
+        description="Exact destination service ID returned by Inventory",
+    )
 
 
 class HostSnapshot(BaseModel):

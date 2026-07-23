@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from fleetops.agent_runtime.events import JSONValue
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.agent_runtime.tools.types import TargetResult, ToolDefinition
-from fleetops.application.ports.audit import AuditRecord, DiagnosisAuditRecord
+from fleetops.application.ports.audit import AuditRecord, RunAuditRecord
 from fleetops.application.ports.evidence import (
     EvidenceMetadata,
     EvidenceRef,
@@ -24,10 +24,10 @@ from fleetops.application.ports.target_resolver import TargetResolutionError
 
 class MemoryAuditPort:
     def __init__(self, *, fail_on_event: str | None = None) -> None:
-        self.records: list[AuditRecord | DiagnosisAuditRecord] = []
+        self.records: list[AuditRecord | RunAuditRecord] = []
         self.fail_on_event = fail_on_event
 
-    async def append(self, record: AuditRecord | DiagnosisAuditRecord) -> None:
+    async def append(self, record: AuditRecord | RunAuditRecord) -> None:
         event = record.event.value if hasattr(record.event, "value") else record.event
         if self.fail_on_event == event:
             raise OSError("scripted audit failure")

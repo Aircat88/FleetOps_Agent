@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.agent_runtime.tools.types import ToolDefinition
+from fleetops.agent_runtime.tools.types import ToolDefinition, ToolTargetKind
 from fleetops.application.ports.target_resolver import (
     TargetResolutionError,
     TargetResolver,
@@ -84,16 +84,32 @@ class InventoryTargetResolver(TargetResolver):
         validated_input: BaseModel,
         run: RunContext,
     ) -> tuple[str, ...]:
-        del definition
         if run.spec.environment_id != self._inventory.environment_id:
             raise TargetResolutionError("Tool environment is not in inventory")
-        raw = validated_input.model_dump().get("target_ids")
+        if definition.target_kind is ToolTargetKind.ENVIRONMENT:
+            return (f"environment:{self._inventory.environment_id}",)
+        payload = validated_input.model_dump()
+        raw = payload.get("target_ids")
         if not isinstance(raw, (tuple, list)) or not raw:
             raise TargetResolutionError("Tool input has no stable target IDs")
         target_ids = tuple(str(item) for item in raw)
         try:
             for target_id in target_ids:
                 self._inventory.host(target_id)
+            service_id = payload.get("service_id")
+            if isinstance(service_id, str):
+                allowed = set(self._inventory.host_ids_for_service(service_id))
+                if not set(target_ids) <= allowed:
+                    raise TargetResolutionError(
+                        "Tool targets do not host the requested service"
+                    )
+            destination_service_id = payload.get("destination_service_id")
+            if isinstance(destination_service_id, str):
+                self._inventory.service(destination_service_id)
+        except TargetResolutionError:
+            raise
         except KeyError as exc:
-            raise TargetResolutionError("Tool target is not in inventory") from exc
+            raise TargetResolutionError(
+                "Tool target or service is not in inventory"
+            ) from exc
         return tuple(dict.fromkeys(target_ids))

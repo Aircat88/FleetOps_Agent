@@ -1,16 +1,19 @@
 # FleetOps 架构审阅与开工建议
 
 > 审阅日期：2026-07-15  
+> 方向纠偏：2026-07-23
 > 项目定位：单人、约两个月、秋招作品到小型开源项目  
-> 结论：产品方向成立，核心安全思路正确；MVP 范围与四个安全边界已经写入长期基线，Runtime 实现指南完成本轮合同勘误后可开工。
+> 结论：安全 Runtime 与专项诊断切片成立；将固定诊断工作流作为产品总范式的结论已被后续讨论修正，当前长期基线以产品纲领和 Runtime 架构文档为准。
+
+本文是一次性架构审阅记录。2026-07-23 的方向纠偏保留一个 `FleetOpsAgent`、一个 WorkflowRunner、类型化 Tool 和统一治理管线，但把产品主流程改为“LLM 决策—可选能力—状态/上下文更新—再决策”。下文涉及 `Scope → Collect → Diagnose → Report` 的内容只描述已完成诊断切片，不再约束未来产品入口。
 
 ## 1. 总体判断
 
-FleetOps 最有价值的主线不是“自研一个通用 Agent 框架”，而是完成一个可以复现和评测的运维闭环：
+FleetOps 最有价值的主线不是“自研一个通用 Agent 框架”，而是完成一个可以复现和评测、同时保留模型语义自主性的受治理运维闭环：
 
 ```text
-故障输入 → 确定目标 → 采集实时证据 → 形成可解释诊断
-        → 审批一个白名单动作 → 执行 → 独立验证 → 留下审计记录
+用户问题或事件 → LLM 决定回答、追问或调用额外能力
+              → 新信息更新状态与上下文 → LLM 再决策 → 最终响应
 ```
 
 评审前的方案已经明确了模块化单体、Agentless SSH、结构化 Inventory、类型化 Tool、证据驱动和默认只读，这些选择适合本项目。主要问题是 MVP 同时规划了自研 Runtime、多模型适配、插件加载、RAG、事故记忆、持久化 checkpoint、Web/API、完整评测和多种开发 Agent。单人两个月全部完成时，最可能得到“模块很多、闭环不深”的作品。
@@ -27,10 +30,10 @@ FleetOps 最有价值的主线不是“自研一个通用 Agent 框架”，而�
 
 修改建议：招聘版 MVP 只承诺以下内容。
 
-- 一个 `FleetOpsAgent` 产品入口；Simple 示例只做 LLM Adapter 冒烟测试，不建设 ChatAgent 产品能力。
+- 一个 `FleetOpsAgent` 产品入口和一套通用受治理主循环；不建设多套 Agent 算法或多 Agent 产品。
 - 一个配置驱动的 OpenAI-compatible Chat Completions Adapter；其他协议只保留内部接口，不在 MVP 验收。
 - YAML Inventory、四节点容器化演示环境、5～7 个 Linux 只读类型化工具。
-- 一条确定性工作流：Scope → Collect → Diagnose → Report；LLM 只参与调查建议、假设和报告，不决定权限与执行语义。
+- 三条稳定路线：直接回答、请求用户补充、调用额外能力；LLM 在合法 Edge 内选择下一步，程序控制权限与执行语义。
 - 一个测试环境白名单修复动作，完成“计划哈希绑定的审批 → 执行 → 验证 → 审计”。
 - 8～10 个可重复故障场景、CLI 演示和同模型基线。
 - SQLite/文件存储和 JSONL 即可；PostgreSQL、pgvector、Web、持久化 resume、外部插件均为增强项。
@@ -65,7 +68,7 @@ RuntimeEvent 适合 UI、Trace 和指标，但安全审计不能只是一个可�
 
 现有状态机节点较多，如果每个节点都调用模型，会增加成本、随机性和调试难度。
 
-修改建议：Scope 的实体解析结果必须由 Inventory 校验；Collect、Approval、Execute、Validate、Record 由确定性代码控制；LLM 主要用于提出有限调查计划、生成候选根因和组织报告。每次模型输出都通过 Schema 和状态机允许的动作集合校验。
+修改建议：程序预先声明 `respond | request_user_input | invoke_capabilities` 等合法路线并校验模型输出；LLM 负责选择下一条 Edge 和具体能力。Inventory、Schema、Approval、Execute、Validate、Record 由确定性代码控制。专项诊断的实体和 Evidence 仍需确定性校验，但不得用固定 Scope/Collect 阶段替代所有请求的模型判断。
 
 #### 2.7 “完整原始证据”和“脱敏后证据”语义需要统一
 
@@ -102,11 +105,11 @@ CheckpointEnvelope、完整插件 Loader、多个 Settings、Model Projection �
 | CLI、YAML Inventory、四节点 Demo | 小型 Runbook RAG | 外部第三方插件 |
 | 一个模型 Adapter | 已验证事故检索 | Kubernetes 插件 |
 | 5～7 个只读 Tool | 简单 Web 只读展示 | 多模型完整适配矩阵 |
-| 证据引用和有限状态机 | 第二个白名单动作 | 持久化 suspend/resume |
+| 通用受治理 Agent 主循环和证据引用 | 第二个白名单动作 | 持久化 suspend/resume |
 | 一个审批写操作及恢复验证 | 健康节点配置 diff | 多 Agent、热加载 |
 | JSONL Audit/Trace、8～10 个场景 | 更多消融实验 | PostgreSQL/分布式组件 |
 
-建议工期：第 1 周跑通 Fake 竖切片；第 2～3 周完成 Inventory、SSH 和只读 Tool；第 4 周完成诊断工作流；第 5 周完成审批写操作和验证；第 6 周做故障场景与测试；第 7～8 周只做评测、文档、Demo 和必要修复。
+方向纠偏后的顺序是：保留已经完成的 Fake/真实只读诊断切片，下一阶段先把通用 LLM 决策—能力—反馈循环提升为产品入口，再完成审批写操作和验证，最后做场景评测、文档、Demo 和必要修复。
 
 ## 4. 文档职责
 
@@ -120,5 +123,5 @@ CheckpointEnvelope、完整插件 Loader、多个 Settings、Model Projection �
 
 1. 招聘版 MVP 保留一个“审批后重启测试服务并验证恢复”的写操作闭环；在审批、计划哈希和恢复验证完成前，产品保持只读。
 2. 演示环境接受 Docker Compose 模拟四台逻辑主机，以保证招聘展示和评测可以复现。
-3. 真实模型通过 OpenAI-compatible Chat Completions Adapter 接入，服务地址和模型 ID 由配置提供。诊断结构化输出采用 JSON 文本加 Pydantic 校验，不依赖 Provider 原生 structured output。
+3. 真实模型通过 OpenAI-compatible Adapter 接入，服务地址和模型 ID 由配置提供。产品主循环优先使用 Provider 原生 Tool Calling 表达能力选择；专项诊断结构化输出仍可采用 JSON 文本加 Pydantic 校验。
 4. MVP 只支持仓库内受信、静态装配的 Capability，不允许用户安装不可信第三方 Python 插件；不可信插件隔离属于 MVP 后的新设计。

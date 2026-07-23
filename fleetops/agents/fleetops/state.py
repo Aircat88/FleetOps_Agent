@@ -1,16 +1,13 @@
-"""Immutable per-diagnosis product state."""
-
-from typing import Any
+"""Immutable per-session FleetOps product state."""
 
 from pydantic import BaseModel, ConfigDict
 
 from fleetops.agents.fleetops.schemas import (
-    CollectionGap,
-    DiagnosisHypothesis,
-    DiagnosisReport,
-    HostHealthAssessment,
-    InvestigationRequest,
+    CapabilityObservation,
+    FleetOpsResponse,
+    UserInputRequest,
 )
+from fleetops.llm.types import LLMMessage, LLMToolCall
 
 
 class FleetOpsAgentState(BaseModel):
@@ -18,17 +15,12 @@ class FleetOpsAgentState(BaseModel):
 
     query: str
     environment_id: str
-    candidate_services: tuple[str, ...] = ()
-    target_ids: tuple[str, ...] = ()
+    messages: tuple[LLMMessage, ...]
+    pending_capability_calls: tuple[LLMToolCall, ...] = ()
+    capability_observations: tuple[CapabilityObservation, ...] = ()
     evidence_refs: tuple[str, ...] = ()
-    observations: tuple[dict[str, Any], ...] = ()
-    hypotheses: tuple[DiagnosisHypothesis, ...] = ()
-    collection_gaps: tuple[CollectionGap, ...] = ()
-    unknowns: tuple[str, ...] = ()
-    recommendations: tuple[str, ...] = ()
-    collection_round: int = 0
-    pending_investigations: tuple[InvestigationRequest, ...] = ()
     executed_call_keys: tuple[str, ...] = ()
-    health_assessments: tuple[HostHealthAssessment, ...] = ()
-    diagnosis_error_code: str | None = None
-    report: DiagnosisReport | None = None
+    awaiting_user_input: UserInputRequest | None = None
+    final_answer: str | None = None
+    error_code: str | None = None
+    response: FleetOpsResponse | None = None

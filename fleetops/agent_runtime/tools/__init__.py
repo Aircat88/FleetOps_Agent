@@ -6,6 +6,7 @@ from fleetops.agent_runtime.tools.types import (
     ToolDefinition,
     ToolResult,
     ToolStatus,
+    ToolTargetKind,
 )
 
 __all__ = [
@@ -14,6 +15,6 @@ __all__ = [
     "ToolDefinition",
     "ToolResult",
     "ToolStatus",
+    "ToolTargetKind",
     "ToolsetSnapshot",
 ]
-

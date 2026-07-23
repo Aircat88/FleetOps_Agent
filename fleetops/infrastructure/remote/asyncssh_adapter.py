@@ -31,11 +31,6 @@ class AsyncSSHRemoteAccess:
     ) -> None:
         if max_concurrent_hosts <= 0:
             raise ValueError("max_concurrent_hosts must be positive")
-        ssh = inventory.inventory.ssh
-        if not ssh.known_hosts_file.is_file():
-            raise ValueError("managed known_hosts file does not exist")
-        if not ssh.identity_file.is_file():
-            raise ValueError("SSH identity file does not exist")
         if connector is None:
             connector = asyncssh.connect
         self._inventory = inventory
@@ -90,6 +85,12 @@ class AsyncSSHRemoteAccess:
             if existing is not None and not existing.is_closed():
                 return existing
             ssh = self._inventory.inventory.ssh
+            if not ssh.known_hosts_file.is_file() or not ssh.identity_file.is_file():
+                raise RemoteAccessError(
+                    "ssh_configuration_unavailable",
+                    "Managed SSH credentials or known-hosts data is unavailable",
+                    retryable=False,
+                )
             try:
                 connection = await self._connector(
                     host.address,

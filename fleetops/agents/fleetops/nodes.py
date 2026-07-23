@@ -1,203 +1,282 @@
-"""Independently testable nodes for the offline fake diagnosis."""
+"""Workflow nodes for the governed FleetOps decision-capability loop."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import hashlib
 import json
-import re
 
 from pydantic import ValidationError
 
-from fleetops.agent_runtime.tools.types import ToolCallIntent, ToolStatus
+from fleetops.agent_runtime.tools.types import (
+    ToolCallIntent,
+    ToolErrorCategory,
+    ToolErrorInfo,
+    ToolResult,
+    ToolStatus,
+)
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.types import NodeResult
-from fleetops.agents.fleetops.prompts import FAKE_DIAGNOSIS_SYSTEM_PROMPT
+from fleetops.agents.fleetops.context import FleetOpsContextAssembler
+from fleetops.agents.fleetops.prompts import SYSTEM_PROMPT
 from fleetops.agents.fleetops.schemas import (
-    CollectionGap,
-    DiagnosisModelOutput,
-    DiagnosisReport,
+    CapabilityObservation,
+    FleetOpsResponse,
+    FleetOpsResponseStatus,
+    UserInputRequest,
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
-from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
+from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole, LLMToolSpec
 
-_TARGET_PATTERN = re.compile(r"\b(?:app|gateway|data)-\d+\b", re.IGNORECASE)
-_SERVICE_PATTERN = re.compile(r"\b[a-z][a-z0-9-]*-service\b", re.IGNORECASE)
+REQUEST_USER_INPUT_TOOL = "fleetops.request_user_input"
 
 
-class ScopeNode:
+def request_user_input_spec() -> LLMToolSpec:
+    return LLMToolSpec(
+        name=REQUEST_USER_INPUT_TOOL,
+        description=(
+            "Request information or a choice that only the user can provide. "
+            "Use only when the task cannot safely continue with available context "
+            "or capabilities."
+        ),
+        input_schema=UserInputRequest.model_json_schema(),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ReasonNode:
+    capability_specs: tuple[LLMToolSpec, ...]
+
+    async def run(
+        self, state: FleetOpsAgentState, context: NodeContext
+    ) -> NodeResult[FleetOpsAgentState]:
+        response = await context.call_llm(
+            LLMRequest(
+                messages=(
+                    LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT),
+                    *state.messages,
+                ),
+                tools=(request_user_input_spec(), *self.capability_specs),
+                tool_choice="auto",
+                temperature=0.1,
+            )
+        )
+
+        if response.tool_calls:
+            call_ids = tuple(call.id for call in response.tool_calls)
+            if len(set(call_ids)) != len(call_ids):
+                return _invalid(state, "duplicate_tool_call_id")
+
+            control_calls = tuple(
+                call
+                for call in response.tool_calls
+                if call.name == REQUEST_USER_INPUT_TOOL
+            )
+            if control_calls:
+                if len(control_calls) != 1 or len(response.tool_calls) != 1:
+                    return _invalid(state, "mixed_control_and_capability_calls")
+                call = control_calls[0]
+                try:
+                    raw = json.loads(call.arguments_json)
+                    if not isinstance(raw, dict):
+                        raise ValueError("control arguments must be an object")
+                    request = UserInputRequest.model_validate(raw)
+                except (json.JSONDecodeError, ValidationError, TypeError, ValueError):
+                    return _invalid(state, "invalid_user_input_request")
+                messages = state.messages + (
+                    LLMMessage(
+                        role=LLMRole.ASSISTANT,
+                        content=response.text,
+                        tool_calls=response.tool_calls,
+                    ),
+                    LLMMessage(
+                        role=LLMRole.TOOL,
+                        tool_call_id=call.id,
+                        content=json.dumps(
+                            {"status": "awaiting_user_input"},
+                            separators=(",", ":"),
+                        ),
+                    ),
+                )
+                return NodeResult(
+                    state=state.model_copy(
+                        update={
+                            "messages": messages,
+                            "awaiting_user_input": request,
+                        }
+                    ),
+                    route="request_user_input",
+                )
+
+            assistant_message = LLMMessage(
+                role=LLMRole.ASSISTANT,
+                content=response.text,
+                tool_calls=response.tool_calls,
+            )
+            return NodeResult(
+                state=state.model_copy(
+                    update={
+                        "messages": state.messages + (assistant_message,),
+                        "pending_capability_calls": response.tool_calls,
+                    }
+                ),
+                route="capability_calls",
+                metadata={"tool_call_count": len(response.tool_calls)},
+            )
+
+        if response.text is not None and response.text.strip():
+            answer = response.text.strip()
+            return NodeResult(
+                state=state.model_copy(
+                    update={
+                        "messages": state.messages
+                        + (LLMMessage(role=LLMRole.ASSISTANT, content=answer),),
+                        "final_answer": answer,
+                    }
+                ),
+                route="final_answer",
+            )
+
+        return _invalid(state, "empty_model_response")
+
+
+@dataclass(frozen=True, slots=True)
+class InvokeCapabilityNode:
+    assembler: FleetOpsContextAssembler
+
+    async def run(
+        self, state: FleetOpsAgentState, context: NodeContext
+    ) -> NodeResult[FleetOpsAgentState]:
+        if not state.pending_capability_calls:
+            return NodeResult(state=state, route="observed")
+
+        call = state.pending_capability_calls[0]
+        call_key = _call_key(call.name, call.arguments_json)
+        if call_key in state.executed_call_keys:
+            result = ToolResult.denied(
+                ToolErrorInfo(
+                    code="duplicate_call",
+                    category=ToolErrorCategory.VALIDATION,
+                    safe_message="The same capability call already ran in this turn",
+                    retryable=False,
+                )
+            )
+        else:
+            result = await context.tools.invoke(
+                ToolCallIntent(
+                    call_id=call.id,
+                    tool_name=call.name,
+                    arguments_json=call.arguments_json,
+                    requested_by_model=True,
+                ),
+                context.run,
+            )
+
+        model_context, truncated = self.assembler.project_tool_result(result)
+        observation = CapabilityObservation(
+            call_id=call.id,
+            tool_name=call.name,
+            status=result.status,
+            summary=result.summary,
+            model_context=model_context,
+            error_code=result.error.code if result.error else None,
+            evidence_refs=result.evidence_refs,
+            truncated=truncated,
+        )
+        remaining = state.pending_capability_calls[1:]
+        updated = state.model_copy(
+            update={
+                "messages": state.messages
+                + (
+                    LLMMessage(
+                        role=LLMRole.TOOL,
+                        tool_call_id=call.id,
+                        content=model_context,
+                    ),
+                ),
+                "pending_capability_calls": remaining,
+                "capability_observations": state.capability_observations
+                + (observation,),
+                "evidence_refs": tuple(
+                    dict.fromkeys(state.evidence_refs + result.evidence_refs)
+                ),
+                "executed_call_keys": (
+                    state.executed_call_keys
+                    if call_key in state.executed_call_keys
+                    else state.executed_call_keys + (call_key,)
+                ),
+            }
+        )
+        return NodeResult(
+            state=updated,
+            route="more_calls" if remaining else "observed",
+            metadata={"tool_name": call.name, "status": result.status.value},
+        )
+
+
+class AwaitUserInputNode:
     async def run(
         self, state: FleetOpsAgentState, context: NodeContext
     ) -> NodeResult[FleetOpsAgentState]:
         del context
-        target_ids = tuple(
-            dict.fromkeys(item.lower() for item in _TARGET_PATTERN.findall(state.query))
+        request = state.awaiting_user_input
+        if request is None:
+            return _invalid(state, "missing_user_input_request")
+        response = FleetOpsResponse(
+            status=FleetOpsResponseStatus.NEEDS_USER_INPUT,
+            user_input_request=request,
+            evidence_refs=state.evidence_refs,
+            capability_observations=state.capability_observations,
         )
-        services = tuple(
-            dict.fromkeys(item.lower() for item in _SERVICE_PATTERN.findall(state.query))
-        )
-        if not target_ids:
-            return NodeResult(state=state, route="invalid_scope")
         return NodeResult(
-            state=state.model_copy(
-                update={
-                    "target_ids": target_ids,
-                    "candidate_services": services,
-                }
-            ),
-            route="scoped",
-            metadata={"target_count": len(target_ids)},
+            state=state.model_copy(update={"response": response}),
+            route="done",
         )
 
 
-class CollectNode:
+class RespondNode:
     async def run(
         self, state: FleetOpsAgentState, context: NodeContext
     ) -> NodeResult[FleetOpsAgentState]:
-        target_id = state.target_ids[0]
-        service_name = (
-            state.candidate_services[0]
-            if state.candidate_services
-            else "unknown-service"
-        )
-        intent = ToolCallIntent(
-            call_id=f"collect-{context.run.run_id}",
-            tool_name="linux.service_status",
-            arguments_json=json.dumps(
-                {"target_id": target_id, "service_name": service_name},
-                sort_keys=True,
-                separators=(",", ":"),
-            ),
-            requested_by_model=False,
-        )
-        result = await context.tools.invoke(intent, context.run)
-        if result.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL):
-            observation = {
-                "tool": intent.tool_name,
-                "target_ids": list(state.target_ids),
-                "status": result.status.value,
-                "data": dict(result.data),
-                "evidence_refs": list(result.evidence_refs),
-            }
-            return NodeResult(
-                state=state.model_copy(
-                    update={
-                        "evidence_refs": tuple(
-                            dict.fromkeys(state.evidence_refs + result.evidence_refs)
-                        ),
-                        "observations": state.observations + (observation,),
-                    }
-                ),
-                route="collected",
-                metadata={"evidence_count": len(result.evidence_refs)},
-            )
-
-        error = result.error
-        gap = CollectionGap(
-            target_id=target_id,
-            code=error.code if error else "collection_failed",
-            safe_message=(
-                error.safe_message if error else "Evidence collection failed"
-            ),
+        del context
+        if state.final_answer is not None:
+            status = FleetOpsResponseStatus.ANSWERED
+            answer = state.final_answer
+            error_code = None
+        else:
+            status = FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+            error_code = state.error_code or "invalid_agent_state"
+            answer = "无法可靠完成当前请求，请补充信息或稍后重试。"
+        response = FleetOpsResponse(
+            status=status,
+            answer=answer,
+            evidence_refs=state.evidence_refs,
+            capability_observations=state.capability_observations,
+            error_code=error_code,
         )
         return NodeResult(
-            state=state.model_copy(
-                update={"collection_gaps": state.collection_gaps + (gap,)}
-            ),
-            route="collection_failed",
+            state=state.model_copy(update={"response": response}),
+            route="done",
         )
 
 
-class DiagnoseNode:
-    async def run(
-        self, state: FleetOpsAgentState, context: NodeContext
-    ) -> NodeResult[FleetOpsAgentState]:
-        if not state.evidence_refs:
-            return NodeResult(state=state, route="insufficient_evidence")
+def _invalid(state: FleetOpsAgentState, code: str) -> NodeResult[FleetOpsAgentState]:
+    return NodeResult(
+        state=state.model_copy(update={"error_code": code}),
+        route="invalid_response",
+    )
 
-        projection = json.dumps(
-            {
-                "query": state.query,
-                "environment_id": state.environment_id,
-                "target_ids": state.target_ids,
-                "evidence_refs": state.evidence_refs,
-                "observations": state.observations,
-            },
+
+def _call_key(tool_name: str, arguments_json: str) -> str:
+    try:
+        arguments = json.loads(arguments_json)
+    except json.JSONDecodeError:
+        normalized = arguments_json
+    else:
+        normalized = json.dumps(
+            arguments,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
         )
-        response = await context.call_llm(
-            LLMRequest(
-                messages=(
-                    LLMMessage(
-                        role=LLMRole.SYSTEM,
-                        content=FAKE_DIAGNOSIS_SYSTEM_PROMPT,
-                    ),
-                    LLMMessage(role=LLMRole.USER, content=projection),
-                ),
-                temperature=0.0,
-            )
-        )
-        try:
-            raw = json.loads(response.text) if response.text is not None else None
-            if not isinstance(raw, dict):
-                raise ValueError("diagnosis output must be a JSON object")
-            diagnosis = DiagnosisModelOutput.model_validate(raw)
-            allowed_refs = set(state.evidence_refs)
-            for hypothesis in diagnosis.hypotheses:
-                cited_refs = set(hypothesis.supporting_evidence_refs) | set(
-                    hypothesis.opposing_evidence_refs
-                )
-                if not hypothesis.supporting_evidence_refs or not cited_refs <= allowed_refs:
-                    raise ValueError("diagnosis cites missing or insufficient evidence")
-        except (json.JSONDecodeError, ValidationError, ValueError, TypeError):
-            return NodeResult(
-                state=state.model_copy(
-                    update={"diagnosis_error_code": "invalid_model_output"}
-                ),
-                route="invalid_model_output",
-            )
-
-        return NodeResult(
-            state=state.model_copy(
-                update={
-                    "hypotheses": diagnosis.hypotheses,
-                    "unknowns": diagnosis.unknowns,
-                    "recommendations": diagnosis.recommendations,
-                }
-            ),
-            route="diagnosed",
-            metadata={"hypothesis_count": len(diagnosis.hypotheses)},
-        )
-
-
-class ReportNode:
-    async def run(
-        self, state: FleetOpsAgentState, context: NodeContext
-    ) -> NodeResult[FleetOpsAgentState]:
-        del context
-        unknowns = list(state.unknowns)
-        recommendations = list(state.recommendations)
-        if not state.target_ids:
-            unknowns.append("No valid diagnosis target was found in the request.")
-        if state.collection_gaps:
-            unknowns.extend(gap.safe_message for gap in state.collection_gaps)
-        if state.diagnosis_error_code == "invalid_model_output":
-            unknowns.append("The model returned an invalid diagnosis object.")
-        if not state.evidence_refs and state.target_ids:
-            unknowns.append("No canonical evidence was available for diagnosis.")
-        if not recommendations and not state.hypotheses:
-            recommendations.append("Collect additional evidence before remediation.")
-        report = DiagnosisReport(
-            query=state.query,
-            environment_id=state.environment_id,
-            target_ids=state.target_ids,
-            hypotheses=state.hypotheses,
-            evidence_refs=state.evidence_refs,
-            unknowns=tuple(dict.fromkeys(unknowns)),
-            recommendations=tuple(dict.fromkeys(recommendations)),
-            health_assessments=state.health_assessments,
-        )
-        return NodeResult(
-            state=state.model_copy(update={"report": report}),
-            route="done",
-        )
+    return hashlib.sha256(f"{tool_name}\n{normalized}".encode("utf-8")).hexdigest()

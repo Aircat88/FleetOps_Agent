@@ -73,6 +73,31 @@ def test_remote_command_quotes_shell_metacharacters_as_data():
 
 
 @pytest.mark.asyncio
+async def test_asyncssh_adapter_defers_missing_file_check_until_first_use(tmp_path):
+    inventory = YamlInventoryRepository(INVENTORY_PATH).load()
+    inventory = inventory.model_copy(
+        update={
+            "ssh": inventory.ssh.model_copy(
+                update={
+                    "identity_file": tmp_path / "missing-key",
+                    "known_hosts_file": tmp_path / "missing-known-hosts",
+                }
+            )
+        }
+    )
+
+    adapter = AsyncSSHRemoteAccess(
+        InventoryService(inventory), max_concurrent_hosts=1
+    )
+
+    with pytest.raises(RemoteAccessError) as caught:
+        await adapter.run("app-01", RemoteCommand("status", ("true",)))
+
+    assert caught.value.code == "ssh_configuration_unavailable"
+    assert caught.value.retryable is False
+
+
+@pytest.mark.asyncio
 async def test_asyncssh_adapter_forces_known_hosts_and_reuses_connection(tmp_path):
     key = tmp_path / "id"
     known_hosts = tmp_path / "known_hosts"

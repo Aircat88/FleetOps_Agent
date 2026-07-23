@@ -43,7 +43,7 @@ HelloAgents 适合帮助理解小型 Agent 框架的组成，但其教学型通�
 | Pydantic/JSON Schema 工具参数 | Borrow | Tool 输入输出边界 | 在进入执行前确定性校验 |
 | 异步执行、超时和限流 | Borrow | ToolExecutor | LLM、SSH 和多主机操作均为 I/O 密集 |
 | 工具链/Chain 编排 | Reject | Workflow/Application | 系统只保留一套编排语义 |
-| “万物皆 Tool” | Reject 部分语义 | 仅模型可提出的受控能力是 Tool | 风险、审批、审计和记忆写入不是模型选项 |
+| “万物皆 Tool” | Adapt | 实时观察、Inventory、RAG、记忆检索和行动执行可作为模型可选能力 | Policy、审批、审计、State 更新和 verified Writer 是治理机制，不是可旁路的普通 Tool |
 | GSSC ContextBuilder | Borrow | Context Engine | Gather/Select/Structure/Compress 边界清楚 |
 | 长观察结果截断 | Adapt | 片段/摘要 + `raw_output_ref` | 控制上下文但保留可追溯证据 |
 | Skill 渐进加载 | Defer/Adapt | Capability knowledge loading | 第二能力或上下文膨胀后再做，且必须显式启用 |
@@ -62,6 +62,7 @@ HelloAgents 适合帮助理解小型 Agent 框架的组成，但其教学型通�
 - 诊断结构化输出是 JSON 文本加 Pydantic 校验，不从参考实现复制 JSON 修复或 Provider 专有结构化输出分支。
 - Provider 协议只存在于 Adapter；切换模型仍需重跑能力测试和评测。
 - 内部只维护一套异步控制流；流式输出消费同一 RuntimeEvent，不另写 Agent 循环。
+- 产品主循环允许模型在 `respond | request_user_input | invoke_capabilities` 三条合法路线中选择；这是一个显式 Workflow，不等于复制参考实现的多套 Agent 算法和隐藏循环。
 - `LLMToolCall` 是 Provider 返回的数据形状；Runtime 只把它转换为仍未受信的 `ToolCallIntent`。只有名称、JSON/Pydantic Schema、目标和策略校验通过后，Gateway 才生成 `ToolExecutionRequest`。
 
 ### 4.2 Tool 责任拆分
@@ -86,8 +87,8 @@ GSSC 只是一套上下文构建机制，不是新的事实源。MVP 的 Canonic
 ## 5. 明确拒绝或延后的内容
 
 - 不采用带 History、Memory、Tool、Trace、Session 和子 Agent 能力的 BaseAgent。
-- 不采用多套 ReAct/Reflection/PlanAndSolve 产品循环；FleetOps 使用一个显式工作流。
-- 不把审批、审计、策略、checkpoint、任意 Shell、任意文件和未验证事故写入暴露为 Tool。
+- 不采用多套 ReAct/Reflection/PlanAndSolve 产品循环；FleetOps 使用一个由 WorkflowRunner 观察的“LLM 决策—可选能力—状态更新—再决策”主循环。
+- 不把审批、审计、策略、checkpoint、任意 Shell、任意文件和 verified Writer 暴露为可旁路的普通 Tool。模型可以调用知识/记忆检索能力，也可以提议候选事件记忆，但不能直接把未验证内容提交为长期事实。
 - 不使用全局可变 Registry、静默覆盖、未知目录自动扫描或插件热重载。
 - 当前 MVP 不实现完整 Capability Loader、持久化 checkpoint、熔断、缓存、动态 Agent Factory、多 Agent 或富 HTML Trace。
 - 熔断仅在观察到重试风暴后加入，并按 capability、tool、environment、target 隔离；validation、permission 和业务负结果不计为传输故障。

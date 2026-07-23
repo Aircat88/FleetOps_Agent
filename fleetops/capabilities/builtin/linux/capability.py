@@ -28,13 +28,48 @@ def linux_registrations(
 ) -> tuple[ToolRegistration, ...]:
     handlers = LinuxHandlers(remote, inventory)
     definitions = (
-        _definition("linux.host_snapshot", "Read load, memory, disk, and uptime", TargetedInput, HostSnapshotOutput),
-        _definition("linux.service_status", "Read the managed service process status", ServiceInput, ServiceStatusOutput),
-        _definition("linux.recent_logs", "Read the tail of an inventory-managed service log", RecentLogsInput, RecentLogsOutput),
-        _definition("linux.port_check", "Check an inventory-managed local service port", ServiceInput, PortStatusOutput),
-        _definition("linux.connectivity", "Check connectivity to an inventory-managed service", ConnectivityInput, ConnectivityOutput),
-        _definition("linux.config_summary", "Hash an inventory-managed configuration file", ServiceInput, ConfigSummaryOutput),
-        _definition("linux.compare_config", "Compare managed configuration hashes across peers", ServiceInput, ConfigComparisonOutput),
+        _definition(
+            "linux.host_snapshot",
+            "Read current load, memory, root-disk, and uptime facts from registered hosts.",
+            TargetedInput,
+            HostSnapshotOutput,
+        ),
+        _definition(
+            "linux.service_status",
+            "Check whether one registered service process is currently running on its registered host IDs.",
+            ServiceInput,
+            ServiceStatusOutput,
+        ),
+        _definition(
+            "linux.recent_logs",
+            "Read a bounded tail of the managed log for one registered service. Use when status or symptoms require log evidence.",
+            RecentLogsInput,
+            RecentLogsOutput,
+        ),
+        _definition(
+            "linux.port_check",
+            "Check whether the Inventory-declared local port for one service is listening on its registered host IDs.",
+            ServiceInput,
+            PortStatusOutput,
+        ),
+        _definition(
+            "linux.connectivity",
+            "Check network reachability from registered source hosts to every instance of a registered destination service.",
+            ConnectivityInput,
+            ConnectivityOutput,
+        ),
+        _definition(
+            "linux.config_summary",
+            "Read approved non-secret configuration keys and a fingerprint for one registered service.",
+            ServiceInput,
+            ConfigSummaryOutput,
+        ),
+        _definition(
+            "linux.compare_config",
+            "Compare managed configuration fingerprints across two or more registered instances of one service.",
+            ServiceInput,
+            ConfigComparisonOutput,
+        ),
     )
     handler_values = (
         handlers.host_snapshot,

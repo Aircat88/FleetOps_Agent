@@ -1,4 +1,4 @@
-"""Diagnosis model-context limits."""
+"""FleetOps model-context limits."""
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict

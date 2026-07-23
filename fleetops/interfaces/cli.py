@@ -1,161 +1,120 @@
-"""Single CLI for live diagnosis, offline fake, and LLM smoke."""
+"""CLI boundary for the single FleetOps product Agent."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import json
+from collections.abc import Sequence
 import sys
-from typing import Sequence
-
-from pydantic import BaseModel
 
 from fleetops.agent_runtime.run_context import RunSpec
-from fleetops.agent_runtime.tools.invoker import ToolExecutionContext, ToolHandlerOutput
-from fleetops.agent_runtime.tools.types import (
-    ToolDefinition,
-    ToolRegistration,
-    ToolRisk,
+from fleetops.agents.fleetops.agent import AGENT_ID, AGENT_VERSION
+from fleetops.agents.fleetops.prompts import PROMPT_VERSION
+from fleetops.agents.fleetops.schemas import (
+    FleetOpsRequest,
+    FleetOpsResponse,
+    FleetOpsResponseStatus,
 )
-from fleetops.agents.fleetops.agent import (
-    AGENT_ID,
-    AGENT_VERSION,
-    FAKE_AGENT_VERSION,
-    FleetOpsAgent,
+from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
+from fleetops.bootstrap.application import (
+    FleetOpsApplication,
+    build_fleetops_application,
+    new_fleetops_context,
 )
-from fleetops.agents.fleetops.prompts import (
-    DIAGNOSIS_PROMPT_VERSION,
-    FAKE_PROMPT_VERSION,
-)
-from fleetops.agents.fleetops.schemas import DiagnosisReport, FleetOpsRequest
-from fleetops.agents.fleetops.workflow import (
-    DIAGNOSIS_WORKFLOW_VERSION,
-    FAKE_WORKFLOW_VERSION,
-    WORKFLOW_ID,
-)
-from fleetops.application.ports.policy import PolicyDecision, PolicyDisposition
-from fleetops.bootstrap.runtime import (
-    build_llm_client,
-    build_runtime,
-    new_run_context,
-)
-from fleetops.bootstrap.diagnosis import (
-    build_diagnosis_application,
-    new_diagnosis_context,
-)
+from fleetops.bootstrap.runtime import build_llm_client
 from fleetops.config.llm import LLMSettings
-from fleetops.config.runtime import RuntimeSettings
-from fleetops.llm.types import (
-    FinishReason,
-    LLMMessage,
-    LLMRequest,
-    LLMResponse,
-    LLMRole,
-    TokenUsage,
-)
-from fleetops.security.redaction import SecretRedactor
-from fleetops.testing.fake_event_sink import MemoryEventSink
-from fleetops.testing.fake_llm import FakeLLM
-from fleetops.testing.fake_ports import (
-    MemoryAuditPort,
-    MemoryEvidencePort,
-    StaticPolicy,
-    StaticTargetResolver,
-)
-from fleetops.testing.fake_tool import ServiceStatusInput, ServiceStatusOutput
+from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
 
 
-async def _service_status_handler(
-    request: BaseModel, execution: ToolExecutionContext
-) -> ToolHandlerOutput:
-    del request, execution
-    return ToolHandlerOutput(
-        data={"active": False, "exit_code": 1},
-        model_text="The service is inactive and its last exit code is 1.",
-        raw_output="active=false\nexit_code=1",
+def _run_spec(application: FleetOpsApplication, environment_id: str) -> RunSpec:
+    return RunSpec(
+        agent_id=AGENT_ID,
+        agent_version=AGENT_VERSION,
+        workflow_id=WORKFLOW_ID,
+        workflow_version=WORKFLOW_VERSION,
+        environment_id=environment_id,
+        model_id=application.runtime.model_id,
+        tool_names=application.runtime.toolset.names,
+        prompt_version=PROMPT_VERSION,
+        policy_version=application.runtime.policy_version,
     )
 
 
-def _fake_llm_response() -> LLMResponse:
-    return LLMResponse(
-        text=json.dumps(
-            {
-                "hypotheses": [
-                    {
-                        "cause": "systemd service stopped",
-                        "confidence": 0.9,
-                        "supporting_evidence_refs": ["ev-1"],
-                        "opposing_evidence_refs": [],
-                    }
-                ],
-                "unknowns": ["The reason the service stopped is not yet known."],
-                "recommendations": [
-                    "Inspect the service journal before proposing remediation."
-                ],
-            },
-            ensure_ascii=False,
-        ),
-        usage=TokenUsage(input_tokens=20, output_tokens=30, total_tokens=50),
-        finish_reason=FinishReason.STOP,
-        model="fake-model",
-        latency_ms=1,
+async def _build_application() -> FleetOpsApplication:
+    settings = LLMSettings()
+    llm = build_llm_client(settings)
+    return build_fleetops_application(
+        llm,
+        redaction_secrets=(settings.api_key.get_secret_value(),),
     )
 
 
-async def run_fake_diagnosis(
+async def run_request(
     query: str,
     environment_id: str,
     *,
-    actor_id: str = "fake-cli",
-) -> DiagnosisReport:
-    definition = ToolDefinition(
-        name="linux.service_status",
-        description="Read a systemd service status from a registered target",
-        input_model=ServiceStatusInput,
-        output_model=ServiceStatusOutput,
-        read_only=True,
-        concurrency_safe=True,
-        exclusive=False,
-        idempotent=True,
-        risk=ToolRisk.LOW,
-        timeout_seconds=5.0,
+    actor_id: str = "fleetops-cli",
+) -> FleetOpsResponse:
+    application = await _build_application()
+    context = new_fleetops_context(
+        application,
+        actor_id=actor_id,
+        spec=_run_spec(application, environment_id),
     )
-    policy = StaticPolicy(
-        decision=PolicyDecision(
-            disposition=PolicyDisposition.ALLOW,
-            reason_code="offline_fake",
-            safe_reason="Offline read-only fake is allowed",
+    try:
+        outcome = await application.agent.run(
+            FleetOpsRequest(query=query, environment_id=environment_id), context
         )
-    )
-    bundle = build_runtime(
-        FakeLLM([_fake_llm_response()], model_id="fake-model"),
-        RuntimeSettings(),
-        (ToolRegistration(definition, _service_status_handler),),
-        policy,
-        StaticTargetResolver({"app-01", "app-02", "gateway-01", "data-01"}),
-        MemoryAuditPort(),
-        MemoryEvidencePort(),
-        SecretRedactor(),
-    )
-    spec = RunSpec(
-        agent_id=AGENT_ID,
-        agent_version=FAKE_AGENT_VERSION,
-        workflow_id=WORKFLOW_ID,
-        workflow_version=FAKE_WORKFLOW_VERSION,
-        environment_id=environment_id,
-        model_id=bundle.model_id,
-        tool_names=bundle.toolset.names,
-        prompt_version=FAKE_PROMPT_VERSION,
-        policy_version=bundle.policy_version,
-    )
-    context = new_run_context(bundle, actor_id, spec, MemoryEventSink())
-    outcome = await FleetOpsAgent.create_fake(bundle.runtime).run(
-        FleetOpsRequest(query=query, environment_id=environment_id),
-        context,
-    )
-    if outcome.state.report is None:
-        raise RuntimeError(outcome.error_message or "Diagnosis did not produce a report")
-    return outcome.state.report
+    finally:
+        await application.close()
+    if outcome.state.response is None:
+        raise RuntimeError(outcome.error_message or "FleetOps produced no response")
+    return outcome.state.response
+
+
+async def run_chat(
+    environment_id: str,
+    *,
+    actor_id: str = "fleetops-chat",
+) -> None:
+    application = await _build_application()
+    state: FleetOpsAgentState | None = None
+    try:
+        while True:
+            user_input = (await asyncio.to_thread(input, "You> ")).strip()
+            if user_input.lower() in {"exit", "quit"}:
+                return
+            if not user_input:
+                continue
+            context = new_fleetops_context(
+                application,
+                actor_id=actor_id,
+                spec=_run_spec(application, environment_id),
+            )
+            if state is None:
+                outcome = await application.agent.run(
+                    FleetOpsRequest(
+                        query=user_input,
+                        environment_id=environment_id,
+                    ),
+                    context,
+                )
+            else:
+                outcome = await application.agent.continue_turn(
+                    state, user_input, context
+                )
+            state = outcome.state
+            response = state.response
+            if response is None:
+                raise RuntimeError(outcome.error_message or "FleetOps produced no response")
+            if response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
+                assert response.user_input_request is not None
+                print(f"FleetOps> {response.user_input_request.question}")
+            else:
+                print(f"FleetOps> {response.answer}")
+    finally:
+        await application.close()
 
 
 async def _run_live_smoke(prompt: str) -> str:
@@ -171,50 +130,14 @@ async def _run_live_smoke(prompt: str) -> str:
     return response.text or ""
 
 
-async def run_diagnosis(
-    query: str,
-    environment_id: str,
-    *,
-    actor_id: str = "diagnosis-cli",
-) -> DiagnosisReport:
-    llm_settings = LLMSettings()
-    llm = build_llm_client(llm_settings)
-    application = build_diagnosis_application(
-        llm,
-        redaction_secrets=(llm_settings.api_key.get_secret_value(),),
-    )
-    spec = RunSpec(
-        agent_id=AGENT_ID,
-        agent_version=AGENT_VERSION,
-        workflow_id=WORKFLOW_ID,
-        workflow_version=DIAGNOSIS_WORKFLOW_VERSION,
-        environment_id=environment_id,
-        model_id=application.runtime.model_id,
-        tool_names=application.runtime.toolset.names,
-        prompt_version=DIAGNOSIS_PROMPT_VERSION,
-        policy_version=application.runtime.policy_version,
-    )
-    context = new_diagnosis_context(application, actor_id=actor_id, spec=spec)
-    try:
-        outcome = await application.agent.run(
-            FleetOpsRequest(query=query, environment_id=environment_id), context
-        )
-    finally:
-        await application.close()
-    if outcome.state.report is None:
-        raise RuntimeError(outcome.error_message or "Diagnosis did not produce a report")
-    return outcome.state.report
-
-
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fleetops")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    diagnose = subparsers.add_parser("diagnose", help="run the live read-only diagnosis")
-    diagnose.add_argument("query")
-    diagnose.add_argument("--environment", default="demo")
-    fake = subparsers.add_parser("diagnose-fake", help="run the offline fake slice")
-    fake.add_argument("query")
-    fake.add_argument("--environment", default="demo")
+    ask = subparsers.add_parser("ask", help="run one FleetOps Agent turn")
+    ask.add_argument("query")
+    ask.add_argument("--environment", default="demo")
+    chat = subparsers.add_parser("chat", help="start an interactive FleetOps session")
+    chat.add_argument("--environment", default="demo")
     smoke = subparsers.add_parser(
         "llm-smoke", help="explicitly call the configured LLM endpoint"
     )
@@ -224,13 +147,12 @@ def _parser() -> argparse.ArgumentParser:
 
 async def _async_main(args: argparse.Namespace) -> int:
     try:
-        if args.command == "diagnose":
-            report = await run_diagnosis(args.query, args.environment)
-            print(report.model_dump_json(indent=2))
+        if args.command == "ask":
+            response = await run_request(args.query, args.environment)
+            print(response.model_dump_json(indent=2))
             return 0
-        if args.command == "diagnose-fake":
-            report = await run_fake_diagnosis(args.query, args.environment)
-            print(report.model_dump_json(indent=2))
+        if args.command == "chat":
+            await run_chat(args.environment)
             return 0
         if args.command == "llm-smoke":
             print(await _run_live_smoke(args.prompt))

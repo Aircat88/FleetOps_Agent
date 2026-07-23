@@ -38,10 +38,10 @@ class AuditRecord(BaseModel):
         return value
 
 
-class DiagnosisAuditRecord(BaseModel):
+class RunAuditRecord(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    event: Literal["diagnosis_summary"] = "diagnosis_summary"
+    event: Literal["run_summary"] = "run_summary"
     occurred_at: datetime
     run_id: str = Field(min_length=1)
     actor_id: str = Field(min_length=1)
@@ -52,9 +52,9 @@ class DiagnosisAuditRecord(BaseModel):
     workflow_version: str = Field(min_length=1)
     prompt_version: str = Field(min_length=1)
     policy_version: str = Field(min_length=1)
-    target_ids: tuple[str, ...]
     evidence_refs: tuple[str, ...]
     status: str = Field(min_length=1)
+    response_status: str | None = None
     error_code: str | None = None
 
     @field_validator("occurred_at")
@@ -66,4 +66,4 @@ class DiagnosisAuditRecord(BaseModel):
 
 
 class AuditPort(Protocol):
-    async def append(self, record: AuditRecord | DiagnosisAuditRecord) -> None: ...
+    async def append(self, record: AuditRecord | RunAuditRecord) -> None: ...
