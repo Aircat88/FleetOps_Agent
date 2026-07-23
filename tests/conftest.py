@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.testing.fake_event_sink import MemoryEventSink
@@ -45,3 +47,16 @@ def make_context(
     )
     return context, actual_sink
 
+
+@pytest.fixture
+def make_run_context():
+    def factory(
+        *,
+        environment_id: str = "demo",
+        tool_names: tuple[str, ...] = (),
+    ) -> RunContext:
+        spec = make_spec(max_environment=environment_id, tool_names=tool_names)
+        context, _ = make_context(spec=spec)
+        return context
+
+    return factory

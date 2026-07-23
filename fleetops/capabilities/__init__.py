@@ -1,0 +1,1 @@
+"""Statically assembled trusted capabilities."""

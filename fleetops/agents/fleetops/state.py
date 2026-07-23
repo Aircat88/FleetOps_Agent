@@ -8,6 +8,8 @@ from fleetops.agents.fleetops.schemas import (
     CollectionGap,
     DiagnosisHypothesis,
     DiagnosisReport,
+    HostHealthAssessment,
+    InvestigationRequest,
 )
 
 
@@ -24,6 +26,9 @@ class FleetOpsAgentState(BaseModel):
     collection_gaps: tuple[CollectionGap, ...] = ()
     unknowns: tuple[str, ...] = ()
     recommendations: tuple[str, ...] = ()
+    collection_round: int = 0
+    pending_investigations: tuple[InvestigationRequest, ...] = ()
+    executed_call_keys: tuple[str, ...] = ()
+    health_assessments: tuple[HostHealthAssessment, ...] = ()
     diagnosis_error_code: str | None = None
     report: DiagnosisReport | None = None
-

@@ -28,7 +28,7 @@ class LLMSettings(BaseSettings):
     @classmethod
     def validate_model(cls, value: str) -> str:
         if value != "deepseek-v4-pro":
-            raise ValueError("Phase 0 model must be deepseek-v4-pro")
+            raise ValueError("MVP model must be deepseek-v4-pro")
         return value
 
     @field_validator("api_key")

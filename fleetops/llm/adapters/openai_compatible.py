@@ -154,7 +154,7 @@ class OpenAICompatibleAdapter:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if model != "deepseek-v4-pro":
-            raise ValueError("Phase 0 adapter model must be deepseek-v4-pro")
+            raise ValueError("MVP adapter model must be deepseek-v4-pro")
         self._client = client
         self._model = model
         self._capabilities = capabilities

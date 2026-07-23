@@ -1,5 +1,7 @@
 """Phase 0 request, model-output, and report boundaries."""
 
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -34,6 +36,22 @@ class CollectionGap(BaseModel):
     safe_message: str = Field(min_length=1)
 
 
+class InvestigationRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tool_name: str = Field(min_length=3, max_length=64)
+    arguments: dict[str, Any]
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class HostHealthAssessment(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    host_id: str = Field(min_length=1)
+    status: str = Field(pattern="^(healthy|unhealthy|unknown)$")
+    reasons: tuple[str, ...] = ()
+
+
 class DiagnosisModelOutput(BaseModel):
     """Strict JSON object expected from DiagnoseNode's one LLM call."""
 
@@ -42,6 +60,8 @@ class DiagnosisModelOutput(BaseModel):
     hypotheses: tuple[DiagnosisHypothesis, ...]
     unknowns: tuple[str, ...]
     recommendations: tuple[str, ...]
+    needs_more_evidence: bool = False
+    additional_checks: tuple[InvestigationRequest, ...] = ()
 
 
 class DiagnosisReport(BaseModel):
@@ -54,4 +74,4 @@ class DiagnosisReport(BaseModel):
     evidence_refs: tuple[str, ...]
     unknowns: tuple[str, ...]
     recommendations: tuple[str, ...]
-
+    health_assessments: tuple[HostHealthAssessment, ...] = ()

@@ -1,0 +1,109 @@
+# FleetOps Phase 1 local Docker demo
+
+
+This environment simulates four logical Linux hosts on Docker Desktop's WSL2
+backend:
+
+```text
+gateway-01 (Nginx :8080)
+       |
+       +--> app-01 (order-service :8080)
+       +--> app-02 (order-service :8080)
+                    |
+                    +--> data-01 (Redis :6379)
+```
+
+The FleetOps controller remains on Windows and reaches SSH through loopback
+ports 2221-2224. No SSH or service port is exposed to the LAN. Containers are
+unprivileged, use key-only SSH, share one image, and are each limited to 256 MB,
+0.5 CPU, and 128 processes.
+
+## Prerequisites
+
+- Docker Desktop using the WSL2 Linux engine.
+- Windows OpenSSH Client (`ssh` and `ssh-keygen`).
+- Docker context `desktop-linux`.
+
+Do not install a second Docker daemon inside Ubuntu WSL. This project uses the
+Docker Desktop engine from Windows.
+
+On a 16 GB Windows host, the recommended WSL2 ceiling is provided in
+`wslconfig.example`. Install it once and restart WSL/Docker Desktop:
+
+```powershell
+Copy-Item .\infra\demo\wslconfig.example $HOME\.wslconfig
+wsl --shutdown
+```
+
+The setting limits all WSL2 distributions together to 6 GB RAM, 6 logical
+processors, and 2 GB swap. Save any work running inside WSL before shutdown.
+
+## First initialization
+
+From PowerShell in the repository root:
+
+```powershell
+.\scripts\demo-init.ps1
+```
+
+The script creates a demo-only controller key below `.fleetops/demo`, builds
+the shared image, starts all nodes, records each host key through Docker's
+trusted control channel, writes `known_hosts`, and verifies strict SSH access.
+Private keys, host trust, evidence, audit, and trace data are local and ignored
+by Git.
+
+## Daily commands
+
+```powershell
+.\scripts\demo-up.ps1
+.\scripts\demo-status.ps1
+.\scripts\demo-down.ps1
+```
+
+The gateway is available only on <http://127.0.0.1:18080/>. Inventory is stored
+in `infra/demo/inventory/demo.yaml`.
+
+## Run the Phase 1 diagnosis
+
+Install the declared Python dependencies in the project virtual environment and
+configure the DeepSeek values from `.env.example`. Then run the live read-only
+workflow from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m fleetops.interfaces.cli diagnose "order-service 当前是否正常？" --environment demo
+```
+
+The controller resolves all targets from the YAML Inventory, enforces the managed
+`known_hosts` file, and writes sanitized Canonical Evidence, mandatory Audit, and
+optional Runtime Trace records below `evidence/`, `audit/`, and `trace/` by default.
+The offline Phase 0 regression remains available as `diagnose-fake`.
+
+To delete the demo host-key volumes and rebuild the trust state:
+
+```powershell
+.\scripts\demo-reset.ps1 -Force
+```
+
+## Resource behavior
+
+The four service limits total 1 GB RAM and 2 logical CPUs. Runtime usage is
+normally much lower because image layers are shared. Image builds can briefly
+use more CPU and memory than the running service limits. Stop the environment
+when it is not needed; exiting Docker Desktop and running `wsl --shutdown`
+releases the WSL VM as well.
+
+## systemd boundary
+
+These are Linux containers, not full virtual machines. They intentionally do
+not run privileged systemd containers. The demo exercises real SSH, processes,
+ports, logs, Nginx, application instances, Redis, and network topology.
+Systemd command rendering belongs in isolated contract tests or a real Linux
+integration host.
+
+## Troubleshooting image downloads
+
+Docker Desktop may inherit a manually configured local HTTP proxy. If a build
+reports that a `127.0.0.1` proxy port refused the connection, start the proxy
+application configured in Docker Desktop or update Docker Desktop's proxy
+settings. Do not add an insecure registry or disable TLS verification.

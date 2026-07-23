@@ -1,0 +1,1 @@
+"""Mandatory audit adapters."""

@@ -30,3 +30,10 @@ def test_phase_zero_has_no_deferred_framework_modules():
     )
     for value in forbidden_class_names:
         assert value not in product_source
+
+
+def test_application_does_not_import_product_agents_or_infrastructure():
+    root = Path("fleetops/application")
+    source = "\n".join(path.read_text(encoding="utf-8") for path in root.rglob("*.py"))
+    for value in ("fleetops.agents", "fleetops.infrastructure", "asyncssh"):
+        assert value not in source

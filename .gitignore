@@ -29,6 +29,7 @@ htmlcov/
 /evidence/
 /audit/
 /trace/
+/.fleetops/
 *.log
 
 # Local editor metadata; project VS Code settings remain tracked

@@ -20,6 +20,7 @@ class RuntimeSettings(BaseSettings):
     max_wall_seconds: float = Field(default=120.0, gt=0)
     max_tokens: int | None = Field(default=None, gt=0)
     max_concurrent_tools: int = Field(default=5, gt=0)
+    max_concurrent_hosts: int = Field(default=8, gt=0)
 
     def to_budget_limits(self) -> BudgetLimits:
         return BudgetLimits(

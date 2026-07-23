@@ -14,27 +14,58 @@ from fleetops.agent_runtime.workflow.types import (
 )
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.state import FleetOpsAgentState
-from fleetops.agents.fleetops.workflow import build_diagnosis_workflow
+from fleetops.agents.fleetops.workflow import (
+    build_diagnosis_workflow,
+    build_phase1_diagnosis_workflow,
+)
+from fleetops.application.services.diagnosis_audit import DiagnosisAuditService
 
 AGENT_ID = "fleetops"
 AGENT_VERSION = "phase0-v1"
+PHASE1_AGENT_VERSION = "phase1-v1"
 
 
 @dataclass(frozen=True, slots=True)
 class FleetOpsAgent:
     runtime: AgentRuntime
     workflow: WorkflowDefinition[FleetOpsAgentState]
+    diagnosis_audit: DiagnosisAuditService | None = None
+    version: str = AGENT_VERSION
 
     @classmethod
-    def create(cls, runtime: AgentRuntime) -> FleetOpsAgent:
-        return cls(runtime=runtime, workflow=build_diagnosis_workflow())
+    def create(
+        cls,
+        runtime: AgentRuntime,
+        diagnosis_audit: DiagnosisAuditService | None = None,
+    ) -> FleetOpsAgent:
+        return cls(
+            runtime=runtime,
+            workflow=build_diagnosis_workflow(),
+            diagnosis_audit=diagnosis_audit,
+            version=AGENT_VERSION,
+        )
+
+    @classmethod
+    def create_phase1(
+        cls,
+        runtime: AgentRuntime,
+        inventory,
+        context_assembler,
+        diagnosis_audit: DiagnosisAuditService,
+    ) -> FleetOpsAgent:
+        return cls(
+            runtime=runtime,
+            workflow=build_phase1_diagnosis_workflow(inventory, context_assembler),
+            diagnosis_audit=diagnosis_audit,
+            version=PHASE1_AGENT_VERSION,
+        )
 
     @property
     def descriptor(self) -> AgentDescriptor:
         return AgentDescriptor(
             agent_id=AGENT_ID,
             name="FleetOps Agent",
-            version=AGENT_VERSION,
+            version=self.version,
             description="Evidence-driven multi-host operations diagnostic assistant",
         )
 
@@ -55,6 +86,15 @@ class FleetOpsAgent:
             query=request.query,
             environment_id=request.environment_id,
         )
-        return await self.runtime.run_workflow(
+        outcome = await self.runtime.run_workflow(
             self.workflow, initial_state, context
         )
+        if self.diagnosis_audit is not None:
+            await self.diagnosis_audit.record(
+                context,
+                target_ids=outcome.state.target_ids,
+                evidence_refs=outcome.state.evidence_refs,
+                status=outcome.status.value,
+                error_code=outcome.error_code,
+            )
+        return outcome

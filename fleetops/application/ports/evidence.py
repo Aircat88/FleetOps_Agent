@@ -37,3 +37,7 @@ class EvidencePort(Protocol):
         sanitized_target_results: tuple[TargetResult, ...],
         metadata: EvidenceMetadata,
     ) -> EvidenceRef: ...
+
+
+class EvidenceReader(Protocol):
+    async def load(self, reference: EvidenceRef) -> dict[str, object]: ...

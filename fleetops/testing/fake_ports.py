@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from fleetops.agent_runtime.events import JSONValue
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.agent_runtime.tools.types import TargetResult, ToolDefinition
-from fleetops.application.ports.audit import AuditRecord
+from fleetops.application.ports.audit import AuditRecord, DiagnosisAuditRecord
 from fleetops.application.ports.evidence import (
     EvidenceMetadata,
     EvidenceRef,
@@ -24,11 +24,12 @@ from fleetops.application.ports.target_resolver import TargetResolutionError
 
 class MemoryAuditPort:
     def __init__(self, *, fail_on_event: str | None = None) -> None:
-        self.records: list[AuditRecord] = []
+        self.records: list[AuditRecord | DiagnosisAuditRecord] = []
         self.fail_on_event = fail_on_event
 
-    async def append(self, record: AuditRecord) -> None:
-        if self.fail_on_event == record.event.value:
+    async def append(self, record: AuditRecord | DiagnosisAuditRecord) -> None:
+        event = record.event.value if hasattr(record.event, "value") else record.event
+        if self.fail_on_event == event:
             raise OSError("scripted audit failure")
         self.records.append(record)
 
@@ -113,4 +114,3 @@ class FakeRedactor:
         for secret in self._secrets:
             result = result.replace(secret, "[REDACTED]")
         return result
-

@@ -1,4 +1,4 @@
-"""Single-file Phase 0 CLI and explicit live LLM smoke command."""
+"""Single CLI for the Phase 1 diagnosis, Phase 0 fake, and LLM smoke."""
 
 from __future__ import annotations
 
@@ -17,15 +17,28 @@ from fleetops.agent_runtime.tools.types import (
     ToolRegistration,
     ToolRisk,
 )
-from fleetops.agents.fleetops.agent import AGENT_ID, AGENT_VERSION, FleetOpsAgent
-from fleetops.agents.fleetops.prompts import PROMPT_VERSION
+from fleetops.agents.fleetops.agent import (
+    AGENT_ID,
+    AGENT_VERSION,
+    PHASE1_AGENT_VERSION,
+    FleetOpsAgent,
+)
+from fleetops.agents.fleetops.prompts import PHASE1_PROMPT_VERSION, PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import DiagnosisReport, FleetOpsRequest
-from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
+from fleetops.agents.fleetops.workflow import (
+    PHASE1_WORKFLOW_VERSION,
+    WORKFLOW_ID,
+    WORKFLOW_VERSION,
+)
 from fleetops.application.ports.policy import PolicyDecision, PolicyDisposition
 from fleetops.bootstrap.runtime import (
     build_deepseek_llm,
     build_runtime,
     new_run_context,
+)
+from fleetops.bootstrap.phase1 import (
+    build_phase1_bundle,
+    new_phase1_run_context,
 )
 from fleetops.config.llm import LLMSettings
 from fleetops.config.runtime import RuntimeSettings
@@ -155,12 +168,50 @@ async def _run_live_smoke(prompt: str) -> str:
     return response.text or ""
 
 
+async def run_phase1_diagnosis(
+    query: str,
+    environment_id: str,
+    *,
+    actor_id: str = "phase1-cli",
+) -> DiagnosisReport:
+    llm_settings = LLMSettings()
+    llm = build_deepseek_llm(llm_settings)
+    bundle = build_phase1_bundle(
+        llm,
+        redaction_secrets=(llm_settings.api_key.get_secret_value(),),
+    )
+    spec = RunSpec(
+        agent_id=AGENT_ID,
+        agent_version=PHASE1_AGENT_VERSION,
+        workflow_id=WORKFLOW_ID,
+        workflow_version=PHASE1_WORKFLOW_VERSION,
+        environment_id=environment_id,
+        model_id=bundle.runtime.model_id,
+        tool_names=bundle.runtime.toolset.names,
+        prompt_version=PHASE1_PROMPT_VERSION,
+        policy_version=bundle.runtime.policy_version,
+    )
+    context = new_phase1_run_context(bundle, actor_id=actor_id, spec=spec)
+    try:
+        outcome = await bundle.agent.run(
+            FleetOpsRequest(query=query, environment_id=environment_id), context
+        )
+    finally:
+        await bundle.close()
+    if outcome.state.report is None:
+        raise RuntimeError(outcome.error_message or "Diagnosis did not produce a report")
+    return outcome.state.report
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fleetops")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    diagnose = subparsers.add_parser("diagnose", help="run the Phase 0 fake slice")
+    diagnose = subparsers.add_parser("diagnose", help="run the Phase 1 live read-only diagnosis")
     diagnose.add_argument("query")
     diagnose.add_argument("--environment", default="demo")
+    fake = subparsers.add_parser("diagnose-fake", help="run the Phase 0 offline fake slice")
+    fake.add_argument("query")
+    fake.add_argument("--environment", default="demo")
     smoke = subparsers.add_parser(
         "llm-smoke", help="explicitly call the configured DeepSeek endpoint"
     )
@@ -171,6 +222,10 @@ def _parser() -> argparse.ArgumentParser:
 async def _async_main(args: argparse.Namespace) -> int:
     try:
         if args.command == "diagnose":
+            report = await run_phase1_diagnosis(args.query, args.environment)
+            print(report.model_dump_json(indent=2))
+            return 0
+        if args.command == "diagnose-fake":
             report = await run_fake_diagnosis(args.query, args.environment)
             print(report.model_dump_json(indent=2))
             return 0

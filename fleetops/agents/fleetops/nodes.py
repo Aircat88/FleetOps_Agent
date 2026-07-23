@@ -195,6 +195,7 @@ class ReportNode:
             evidence_refs=state.evidence_refs,
             unknowns=tuple(dict.fromkeys(unknowns)),
             recommendations=tuple(dict.fromkeys(recommendations)),
+            health_assessments=state.health_assessments,
         )
         return NodeResult(
             state=state.model_copy(update={"report": report}),

@@ -1,4 +1,4 @@
-"""The only supported Phase 0 runtime assembly path."""
+"""Shared explicit Runtime assembly for Phase 0 and Phase 1."""
 
 from __future__ import annotations
 
