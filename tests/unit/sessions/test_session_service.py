@@ -1,0 +1,339 @@
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
+from fleetops.agent_runtime.run_context import RunContext, RunSpec
+from fleetops.agent_runtime.workflow.types import RunOutcome, RunStatus
+from fleetops.agents.fleetops.schemas import (
+    FleetOpsResponse,
+    FleetOpsResponseStatus,
+    UserInputRequest,
+)
+from fleetops.agents.fleetops.session_schemas import (
+    SessionErrorCode,
+    SessionServiceError,
+)
+from fleetops.agents.fleetops.session_service import FleetOpsSessionService
+from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.application.ports.session_repository import SessionStatus
+from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
+from fleetops.llm.types import LLMMessage, LLMRole
+from fleetops.testing.fake_event_sink import MemoryEventSink
+from fleetops.testing.fake_ports import MemoryAuditPort
+
+
+class MutableClock:
+    def __init__(self, value: datetime) -> None:
+        self.value = value
+
+    def __call__(self) -> datetime:
+        return self.value
+
+
+class ScriptedAgent:
+    def __init__(
+        self,
+        plans: list[tuple[RunStatus, FleetOpsResponse | None]],
+    ) -> None:
+        self.plans = deque(plans)
+        self.run_calls = 0
+        self.continue_calls = 0
+        self.continued_states: list[FleetOpsAgentState] = []
+        self.continue_gate: asyncio.Event | None = None
+
+    async def run(self, request, context):
+        self.run_calls += 1
+        state = FleetOpsAgentState(
+            query=request.query,
+            environment_id=request.environment_id,
+            messages=(LLMMessage(role=LLMRole.USER, content=request.query),),
+            evidence_refs=("ev-1",),
+        )
+        return await self._outcome(state, context)
+
+    async def continue_turn(self, state, user_input, context):
+        self.continue_calls += 1
+        self.continued_states.append(state)
+        if self.continue_gate is not None:
+            await self.continue_gate.wait()
+        continued = state.model_copy(
+            update={
+                "query": user_input,
+                "messages": state.messages
+                + (LLMMessage(role=LLMRole.USER, content=user_input),),
+                "response": None,
+            }
+        )
+        return await self._outcome(continued, context)
+
+    async def _outcome(self, state, context):
+        context.budget.consume_llm_call()
+        context.budget.add_tokens(10)
+        status, response = self.plans.popleft()
+        completed = state.model_copy(update={"response": response})
+        return RunOutcome(
+            status=status,
+            state=completed,
+            last_node="respond",
+            error_code=None if response is not None else "workflow_failed",
+            error_message=None if response is not None else "failed",
+            budget=context.budget.snapshot(),
+        )
+
+
+def answered(text: str = "done") -> FleetOpsResponse:
+    return FleetOpsResponse(
+        status=FleetOpsResponseStatus.ANSWERED,
+        answer=text,
+    )
+
+
+def needs_input() -> FleetOpsResponse:
+    return FleetOpsResponse(
+        status=FleetOpsResponseStatus.NEEDS_USER_INPUT,
+        user_input_request=UserInputRequest(question="Which service?"),
+    )
+
+
+def spec_factory(environment_id: str) -> RunSpec:
+    return RunSpec(
+        agent_id="fleetops",
+        agent_version="v1",
+        workflow_id="fleetops.workflow",
+        workflow_version="v1",
+        environment_id=environment_id,
+        model_id="fake-model",
+        tool_names=(),
+        prompt_version="prompt-v1",
+        policy_version="policy-v1",
+    )
+
+
+def context_factory(actor_id: str, spec: RunSpec) -> RunContext:
+    return RunContext.create(
+        actor_id=actor_id,
+        spec=spec,
+        budget=BudgetTracker(BudgetLimits()),
+        event_sink=MemoryEventSink(),
+    )
+
+
+def make_service(agent, clock):
+    repository = InMemorySessionRepository[FleetOpsAgentState](clock=clock)
+    audit = MemoryAuditPort()
+    service = FleetOpsSessionService(
+        agent=agent,
+        repository=repository,
+        run_spec_factory=spec_factory,
+        context_factory=context_factory,
+        audit=audit,
+        clock=clock,
+        session_id_factory=lambda: "s-test",
+    )
+    return service, repository, audit
+
+
+@pytest.mark.asyncio
+async def test_question_then_continuation_keeps_state_and_links_runs():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    agent = ScriptedAgent(
+        [
+            (RunStatus.COMPLETED, needs_input()),
+            (RunStatus.COMPLETED, answered("order-service is healthy")),
+        ]
+    )
+    service, repository, audit = make_service(agent, clock)
+
+    first = await service.start_session(
+        query="Inspect a service",
+        environment_id="demo",
+        actor_id="actor-1",
+    )
+    second = await service.submit_message(
+        session_id=first.session_id,
+        user_input="order-service",
+        actor_id="actor-1",
+        expected_revision=first.revision,
+    )
+
+    assert first.session_status is SessionStatus.AWAITING_USER_INPUT
+    assert second.session_status is SessionStatus.OPEN
+    assert first.session_id == second.session_id
+    assert first.run_id != second.run_id
+    assert (first.revision, second.revision) == (2, 4)
+    assert agent.continued_states[0].evidence_refs == ("ev-1",)
+    stored = await repository.get(first.session_id)
+    assert stored is not None
+    assert stored.state.messages[-1].content == "order-service"
+    assert stored.run_ids == (first.run_id, second.run_id)
+    assert stored.usage.total_runs == 2
+    assert stored.usage.total_llm_calls == 2
+    assert [record.event for record in audit.records] == [
+        "session_created",
+        "session_run",
+        "session_run",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_actor_and_stale_revision_are_rejected_before_agent_call():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    agent = ScriptedAgent([(RunStatus.COMPLETED, answered())])
+    service, _, audit = make_service(agent, clock)
+    result = await service.start_session(
+        query="hello", environment_id="demo", actor_id="actor-1"
+    )
+
+    with pytest.raises(SessionServiceError) as actor_error:
+        await service.submit_message(
+            session_id=result.session_id,
+            user_input="again",
+            actor_id="actor-2",
+            expected_revision=result.revision,
+        )
+    with pytest.raises(SessionServiceError) as stale_error:
+        await service.submit_message(
+            session_id=result.session_id,
+            user_input="again",
+            actor_id="actor-1",
+            expected_revision=result.revision - 1,
+        )
+
+    assert actor_error.value.code is SessionErrorCode.ACTOR_MISMATCH
+    assert stale_error.value.code is SessionErrorCode.STALE_REVISION
+    assert agent.run_calls == 1
+    assert agent.continue_calls == 0
+    assert [record.event for record in audit.records[-2:]] == [
+        "actor_mismatch_rejected",
+        "stale_revision_rejected",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_submit_invokes_agent_only_once():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    agent = ScriptedAgent(
+        [
+            (RunStatus.COMPLETED, answered()),
+            (RunStatus.COMPLETED, answered("continued")),
+        ]
+    )
+    service, _, _ = make_service(agent, clock)
+    first = await service.start_session(
+        query="hello", environment_id="demo", actor_id="actor-1"
+    )
+    agent.continue_gate = asyncio.Event()
+    active = asyncio.create_task(
+        service.submit_message(
+            session_id=first.session_id,
+            user_input="continue",
+            actor_id="actor-1",
+            expected_revision=first.revision,
+        )
+    )
+    while agent.continue_calls == 0:
+        await asyncio.sleep(0)
+
+    running = await service.get_session(
+        session_id=first.session_id,
+        actor_id="actor-1",
+    )
+    with pytest.raises(SessionServiceError) as busy_error:
+        await service.submit_message(
+            session_id=first.session_id,
+            user_input="continue",
+            actor_id="actor-1",
+            expected_revision=running.revision,
+        )
+
+    with pytest.raises(SessionServiceError) as duplicate_error:
+        await service.submit_message(
+            session_id=first.session_id,
+            user_input="continue",
+            actor_id="actor-1",
+            expected_revision=first.revision,
+        )
+    agent.continue_gate.set()
+    await active
+
+    assert busy_error.value.code is SessionErrorCode.BUSY
+    assert duplicate_error.value.code is SessionErrorCode.STALE_REVISION
+    assert agent.continue_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_close_expiry_and_failed_sessions_cannot_continue():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    closed_agent = ScriptedAgent([(RunStatus.COMPLETED, answered())])
+    service, _, _ = make_service(closed_agent, clock)
+    result = await service.start_session(
+        query="hello", environment_id="demo", actor_id="actor-1"
+    )
+    await service.close_session(
+        session_id=result.session_id,
+        actor_id="actor-1",
+        expected_revision=result.revision,
+    )
+    with pytest.raises(SessionServiceError) as closed_error:
+        await service.submit_message(
+            session_id=result.session_id,
+            user_input="again",
+            actor_id="actor-1",
+            expected_revision=result.revision + 1,
+        )
+    assert closed_error.value.code is SessionErrorCode.CLOSED
+
+    expiring_agent = ScriptedAgent([(RunStatus.COMPLETED, answered())])
+    expiring_service, _, expiring_audit = make_service(expiring_agent, clock)
+    expiring = await expiring_service.start_session(
+        query="hello", environment_id="demo", actor_id="actor-1"
+    )
+    clock.value += timedelta(minutes=31)
+    with pytest.raises(SessionServiceError) as expired_error:
+        await expiring_service.submit_message(
+            session_id=expiring.session_id,
+            user_input="again",
+            actor_id="actor-1",
+            expected_revision=expiring.revision,
+        )
+    metadata = await expiring_service.get_session(
+        session_id=expiring.session_id,
+        actor_id="actor-1",
+    )
+    assert expired_error.value.code is SessionErrorCode.EXPIRED
+    assert metadata.status is SessionStatus.EXPIRED
+    assert metadata.persistence == "in_memory"
+    assert metadata.recoverable_after_restart is False
+    assert [record.event for record in expiring_audit.records].count(
+        "session_expired"
+    ) == 1
+
+    failed_agent = ScriptedAgent([(RunStatus.FAILED, None)])
+    failed_service, _, _ = make_service(failed_agent, clock)
+    with pytest.raises(SessionServiceError) as run_error:
+        await failed_service.start_session(
+            query="fail", environment_id="demo", actor_id="actor-1"
+        )
+    failed_metadata = await failed_service.get_session(
+        session_id="s-test", actor_id="actor-1"
+    )
+    assert run_error.value.code is SessionErrorCode.RUN_FAILED
+    assert failed_metadata.status is SessionStatus.FAILED
+    with pytest.raises(SessionServiceError) as failed_submit:
+        await failed_service.submit_message(
+            session_id="s-test",
+            user_input="retry",
+            actor_id="actor-1",
+            expected_revision=failed_metadata.revision,
+        )
+    assert failed_submit.value.code is SessionErrorCode.RUN_FAILED
+    await failed_service.close_session(
+        session_id="s-test",
+        actor_id="actor-1",
+        expected_revision=failed_metadata.revision,
+    )

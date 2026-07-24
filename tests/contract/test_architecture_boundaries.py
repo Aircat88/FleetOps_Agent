@@ -37,3 +37,28 @@ def test_application_does_not_import_product_agents_or_infrastructure():
     source = "\n".join(path.read_text(encoding="utf-8") for path in root.rglob("*.py"))
     for value in ("fleetops.agents", "fleetops.infrastructure", "asyncssh"):
         assert value not in source
+
+
+def test_session_boundaries_keep_runtime_agent_and_cli_responsibilities_separate():
+    runtime_source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in Path("fleetops/agent_runtime").rglob("*.py")
+    )
+    service_source = Path(
+        "fleetops/agents/fleetops/session_service.py"
+    ).read_text(encoding="utf-8")
+    cli_source = Path("fleetops/interfaces/cli.py").read_text(encoding="utf-8")
+
+    assert "SessionService" not in runtime_source
+    assert "asyncssh" not in service_source
+    assert "ToolHandler" not in service_source
+    assert "FleetOpsAgentState" not in cli_source
+
+    from fleetops.agents.fleetops.agent import FleetOpsAgent
+
+    assert {field.name for field in FleetOpsAgent.__dataclass_fields__.values()} == {
+        "runtime",
+        "workflow",
+        "tool_names",
+        "run_audit",
+    }

@@ -65,5 +65,59 @@ class RunAuditRecord(BaseModel):
         return value
 
 
+class SessionRunAuditRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    event: Literal["session_run"] = "session_run"
+    occurred_at: datetime
+    session_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    actor_id: str = Field(min_length=1)
+    environment_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+    session_status: str = Field(min_length=1)
+    response_status: str | None = None
+    error_code: str | None = None
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_aware_time(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise ValueError("audit timestamp must be UTC aware")
+        return value
+
+
+class SessionLifecycleAuditRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    event: Literal[
+        "session_created",
+        "session_closed",
+        "session_expired",
+        "stale_revision_rejected",
+        "actor_mismatch_rejected",
+    ]
+    occurred_at: datetime
+    session_id: str = Field(min_length=1)
+    actor_id: str = Field(min_length=1)
+    environment_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+    session_status: str = Field(min_length=1)
+    error_code: str | None = None
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_aware_time(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise ValueError("audit timestamp must be UTC aware")
+        return value
+
+
 class AuditPort(Protocol):
-    async def append(self, record: AuditRecord | RunAuditRecord) -> None: ...
+    async def append(
+        self,
+        record: AuditRecord
+        | RunAuditRecord
+        | SessionRunAuditRecord
+        | SessionLifecycleAuditRecord,
+    ) -> None: ...

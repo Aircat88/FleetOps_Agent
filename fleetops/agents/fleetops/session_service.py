@@ -1,0 +1,524 @@
+"""Process-local Session coordination above the stateless FleetOpsAgent."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from secrets import token_urlsafe
+from typing import Awaitable, Protocol
+
+from fleetops.agent_runtime.run_context import RunContext, RunSpec
+from fleetops.agent_runtime.workflow.types import RunOutcome, RunStatus
+from fleetops.agents.fleetops.agent import FleetOpsAgent
+from fleetops.agents.fleetops.schemas import (
+    FleetOpsRequest,
+    FleetOpsResponse,
+    FleetOpsResponseStatus,
+)
+from fleetops.agents.fleetops.session_schemas import (
+    SessionErrorCode,
+    SessionMetadata,
+    SessionServiceError,
+    SessionTurnResult,
+)
+from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.application.ports.audit import (
+    AuditPort,
+    SessionLifecycleAuditRecord,
+    SessionRunAuditRecord,
+)
+from fleetops.application.ports.session_repository import (
+    SessionRecord,
+    SessionRepository,
+    SessionStatus,
+    SessionUsage,
+)
+
+
+DEFAULT_SESSION_IDLE_TTL = timedelta(minutes=30)
+
+
+class RunContextFactory(Protocol):
+    def __call__(self, actor_id: str, spec: RunSpec) -> RunContext: ...
+
+
+class FleetOpsSessionService:
+    def __init__(
+        self,
+        *,
+        agent: FleetOpsAgent,
+        repository: SessionRepository[FleetOpsAgentState],
+        run_spec_factory: Callable[[str], RunSpec],
+        context_factory: RunContextFactory,
+        audit: AuditPort,
+        idle_ttl: timedelta = DEFAULT_SESSION_IDLE_TTL,
+        clock: Callable[[], datetime] | None = None,
+        session_id_factory: Callable[[], str] | None = None,
+    ) -> None:
+        if idle_ttl <= timedelta(0):
+            raise ValueError("session idle TTL must be positive")
+        self._agent = agent
+        self._repository = repository
+        self._run_spec_factory = run_spec_factory
+        self._context_factory = context_factory
+        self._audit = audit
+        self._idle_ttl = idle_ttl
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._session_id_factory = session_id_factory or (
+            lambda: f"s-{token_urlsafe(24)}"
+        )
+        self._expired_audited: set[str] = set()
+
+    async def start_session(
+        self,
+        *,
+        query: str,
+        environment_id: str,
+        actor_id: str,
+    ) -> SessionTurnResult:
+        self._require_nonblank(query, "query")
+        self._require_nonblank(environment_id, "environment_id")
+        self._require_nonblank(actor_id, "actor_id")
+        spec = self._run_spec_factory(environment_id)
+        now = self._now()
+        record = SessionRecord[FleetOpsAgentState](
+            session_id=self._new_session_id(),
+            actor_id=actor_id,
+            environment_id=environment_id,
+            agent_id=spec.agent_id,
+            agent_version=spec.agent_version,
+            workflow_id=spec.workflow_id,
+            workflow_version=spec.workflow_version,
+            prompt_version=spec.prompt_version,
+            model_id=spec.model_id,
+            tool_names=spec.tool_names,
+            policy_version=spec.policy_version,
+            state=None,
+            status=SessionStatus.RUNNING,
+            revision=1,
+            run_ids=(),
+            created_at=now,
+            updated_at=now,
+            expires_at=now + self._idle_ttl,
+            usage=SessionUsage(),
+        )
+        await self._repository.create(record)
+        try:
+            await self._audit_lifecycle("session_created", record)
+        except Exception as exc:
+            await self._mark_claim_failed(record)
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
+
+        try:
+            context = self._context_factory(actor_id, spec)
+        except Exception as exc:
+            await self._mark_claim_failed(record)
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
+        return await self._execute_claimed(
+            record,
+            context,
+            self._agent.run(
+                FleetOpsRequest(query=query, environment_id=environment_id),
+                context,
+            ),
+        )
+
+    async def submit_message(
+        self,
+        *,
+        session_id: str,
+        user_input: str,
+        actor_id: str,
+        expected_revision: int,
+    ) -> SessionTurnResult:
+        self._require_nonblank(session_id, "session_id")
+        self._require_nonblank(user_input, "user_input")
+        self._require_nonblank(actor_id, "actor_id")
+        record = await self._require_record(session_id)
+        await self._require_actor(record, actor_id)
+        await self._require_submittable(record, expected_revision)
+        if record.state is None:
+            raise SessionServiceError(SessionErrorCode.STATE_MISSING)
+
+        now = self._now()
+        claimed = replace(
+            record,
+            status=SessionStatus.RUNNING,
+            revision=record.revision + 1,
+            updated_at=now,
+            expires_at=now + self._idle_ttl,
+        )
+        claimed_ok = await self._repository.compare_and_set(
+            claimed,
+            expected_revision=record.revision,
+        )
+        if not claimed_ok:
+            current = await self._require_record(session_id)
+            await self._reject_stale(current, actor_id)
+
+        spec = self._spec_from_record(claimed)
+        try:
+            context = self._context_factory(actor_id, spec)
+        except Exception as exc:
+            await self._mark_claim_failed(claimed)
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
+        return await self._execute_claimed(
+            claimed,
+            context,
+            self._agent.continue_turn(record.state, user_input, context),
+        )
+
+    async def get_session(
+        self,
+        *,
+        session_id: str,
+        actor_id: str,
+    ) -> SessionMetadata:
+        self._require_nonblank(session_id, "session_id")
+        self._require_nonblank(actor_id, "actor_id")
+        record = await self._require_record(session_id)
+        await self._require_actor(record, actor_id)
+        await self._audit_expired_once(record)
+        return self._metadata(record)
+
+    async def close_session(
+        self,
+        *,
+        session_id: str,
+        actor_id: str,
+        expected_revision: int,
+    ) -> None:
+        self._require_nonblank(session_id, "session_id")
+        self._require_nonblank(actor_id, "actor_id")
+        record = await self._require_record(session_id)
+        await self._require_actor(record, actor_id)
+        if record.status is SessionStatus.EXPIRED:
+            await self._audit_expired_once(record)
+            raise SessionServiceError(SessionErrorCode.EXPIRED)
+        if record.revision != expected_revision:
+            await self._audit_lifecycle(
+                "stale_revision_rejected",
+                record,
+                error_code=SessionErrorCode.STALE_REVISION.value,
+            )
+            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        if record.status is SessionStatus.RUNNING:
+            raise SessionServiceError(SessionErrorCode.BUSY)
+        if record.status is SessionStatus.CLOSED:
+            raise SessionServiceError(SessionErrorCode.CLOSED)
+
+        now = self._now()
+        closed = replace(
+            record,
+            status=SessionStatus.CLOSED,
+            revision=record.revision + 1,
+            updated_at=now,
+            expires_at=max(record.expires_at, now),
+        )
+        if not await self._repository.compare_and_set(
+            closed,
+            expected_revision=record.revision,
+        ):
+            current = await self._require_record(session_id)
+            await self._reject_stale(current, actor_id)
+        await self._audit_lifecycle("session_closed", closed)
+
+    async def _execute_claimed(
+        self,
+        claimed: SessionRecord[FleetOpsAgentState],
+        context: RunContext,
+        operation: Awaitable[RunOutcome[FleetOpsAgentState]],
+    ) -> SessionTurnResult:
+        try:
+            outcome = await operation
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(
+                    self._record_failed_run(
+                        claimed, context, "session_run_cancelled"
+                    )
+                )
+            except Exception:
+                pass
+            raise
+        except Exception as exc:
+            await self._record_failed_run(
+                claimed, context, SessionErrorCode.RUN_FAILED.value
+            )
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
+
+        final = self._completed_record(claimed, context.run_id, outcome)
+        if not await self._repository.compare_and_set(
+            final,
+            expected_revision=claimed.revision,
+        ):
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED)
+        response = outcome.state.response
+        try:
+            await self._append_audit(
+                SessionRunAuditRecord(
+                    occurred_at=self._now(),
+                    session_id=final.session_id,
+                    run_id=context.run_id,
+                    actor_id=final.actor_id,
+                    environment_id=final.environment_id,
+                    revision=final.revision,
+                    session_status=final.status.value,
+                    response_status=response.status.value if response else None,
+                    error_code=outcome.error_code
+                    or (response.error_code if response else None),
+                )
+            )
+        except SessionServiceError:
+            await self._mark_claim_failed(final)
+            raise
+        if response is None:
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED)
+        return SessionTurnResult(
+            session_id=final.session_id,
+            revision=final.revision,
+            run_id=context.run_id,
+            session_status=final.status,
+            response=response,
+        )
+
+    def _completed_record(
+        self,
+        claimed: SessionRecord[FleetOpsAgentState],
+        run_id: str,
+        outcome: RunOutcome[FleetOpsAgentState],
+    ) -> SessionRecord[FleetOpsAgentState]:
+        response = outcome.state.response
+        status = self._status_for(outcome.status, response)
+        budget = outcome.budget
+        usage = claimed.usage
+        now = self._now()
+        return replace(
+            claimed,
+            state=outcome.state,
+            status=status,
+            revision=claimed.revision + 1,
+            run_ids=claimed.run_ids + (run_id,),
+            updated_at=now,
+            expires_at=now + self._idle_ttl,
+            usage=SessionUsage(
+                total_runs=usage.total_runs + 1,
+                total_llm_calls=usage.total_llm_calls + budget.llm_calls,
+                total_tool_calls=usage.total_tool_calls + budget.tool_calls,
+                total_tokens=usage.total_tokens + budget.tokens,
+            ),
+        )
+
+    async def _record_failed_run(
+        self,
+        claimed: SessionRecord[FleetOpsAgentState],
+        context: RunContext,
+        error_code: str,
+    ) -> None:
+        now = self._now()
+        failed = replace(
+            claimed,
+            status=SessionStatus.FAILED,
+            revision=claimed.revision + 1,
+            run_ids=claimed.run_ids + (context.run_id,),
+            updated_at=now,
+            expires_at=now + self._idle_ttl,
+        )
+        if await self._repository.compare_and_set(
+            failed,
+            expected_revision=claimed.revision,
+        ):
+            await self._append_audit(
+                SessionRunAuditRecord(
+                    occurred_at=now,
+                    session_id=failed.session_id,
+                    run_id=context.run_id,
+                    actor_id=failed.actor_id,
+                    environment_id=failed.environment_id,
+                    revision=failed.revision,
+                    session_status=failed.status.value,
+                    response_status=None,
+                    error_code=error_code,
+                )
+            )
+
+    async def _mark_claim_failed(
+        self, record: SessionRecord[FleetOpsAgentState]
+    ) -> None:
+        now = self._now()
+        await self._repository.compare_and_set(
+            replace(
+                record,
+                status=SessionStatus.FAILED,
+                revision=record.revision + 1,
+                updated_at=now,
+                expires_at=now + self._idle_ttl,
+            ),
+            expected_revision=record.revision,
+        )
+
+    async def _require_record(
+        self, session_id: str
+    ) -> SessionRecord[FleetOpsAgentState]:
+        record = await self._repository.get(session_id)
+        if record is None:
+            raise SessionServiceError(SessionErrorCode.NOT_FOUND)
+        return record
+
+    async def _require_actor(
+        self,
+        record: SessionRecord[FleetOpsAgentState],
+        actor_id: str,
+    ) -> None:
+        if record.actor_id == actor_id:
+            return
+        await self._audit_lifecycle(
+            "actor_mismatch_rejected",
+            record,
+            actor_id=actor_id,
+            error_code=SessionErrorCode.ACTOR_MISMATCH.value,
+        )
+        raise SessionServiceError(SessionErrorCode.ACTOR_MISMATCH)
+
+    async def _require_submittable(
+        self,
+        record: SessionRecord[FleetOpsAgentState],
+        expected_revision: int,
+    ) -> None:
+        if record.status is SessionStatus.EXPIRED:
+            await self._audit_expired_once(record)
+            raise SessionServiceError(SessionErrorCode.EXPIRED)
+        if record.status is SessionStatus.CLOSED:
+            raise SessionServiceError(SessionErrorCode.CLOSED)
+        if record.status is SessionStatus.FAILED:
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED)
+        if record.revision != expected_revision:
+            await self._audit_lifecycle(
+                "stale_revision_rejected",
+                record,
+                error_code=SessionErrorCode.STALE_REVISION.value,
+            )
+            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        if record.status is SessionStatus.RUNNING:
+            raise SessionServiceError(SessionErrorCode.BUSY)
+
+    async def _reject_stale(
+        self,
+        record: SessionRecord[FleetOpsAgentState],
+        actor_id: str,
+    ) -> None:
+        await self._require_actor(record, actor_id)
+        await self._audit_lifecycle(
+            "stale_revision_rejected",
+            record,
+            error_code=SessionErrorCode.STALE_REVISION.value,
+        )
+        raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+
+    async def _audit_expired_once(
+        self, record: SessionRecord[FleetOpsAgentState]
+    ) -> None:
+        if (
+            record.status is not SessionStatus.EXPIRED
+            or record.session_id in self._expired_audited
+        ):
+            return
+        await self._audit_lifecycle("session_expired", record)
+        self._expired_audited.add(record.session_id)
+
+    async def _audit_lifecycle(
+        self,
+        event: str,
+        record: SessionRecord[FleetOpsAgentState],
+        *,
+        actor_id: str | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        await self._append_audit(
+            SessionLifecycleAuditRecord(
+                event=event,
+                occurred_at=self._now(),
+                session_id=record.session_id,
+                actor_id=actor_id or record.actor_id,
+                environment_id=record.environment_id,
+                revision=record.revision,
+                session_status=record.status.value,
+                error_code=error_code,
+            )
+        )
+
+    async def _append_audit(
+        self,
+        record: SessionRunAuditRecord | SessionLifecycleAuditRecord,
+    ) -> None:
+        try:
+            await self._audit.append(record)
+        except Exception as exc:
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
+
+    @staticmethod
+    def _status_for(
+        run_status: RunStatus,
+        response: FleetOpsResponse | None,
+    ) -> SessionStatus:
+        if run_status is RunStatus.BUDGET_EXCEEDED or response is None:
+            return SessionStatus.FAILED
+        if response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
+            return SessionStatus.AWAITING_USER_INPUT
+        return SessionStatus.OPEN
+
+    @staticmethod
+    def _spec_from_record(record: SessionRecord[FleetOpsAgentState]) -> RunSpec:
+        return RunSpec(
+            agent_id=record.agent_id,
+            agent_version=record.agent_version,
+            workflow_id=record.workflow_id,
+            workflow_version=record.workflow_version,
+            environment_id=record.environment_id,
+            model_id=record.model_id,
+            tool_names=record.tool_names,
+            prompt_version=record.prompt_version,
+            policy_version=record.policy_version,
+        )
+
+    @staticmethod
+    def _metadata(record: SessionRecord[FleetOpsAgentState]) -> SessionMetadata:
+        return SessionMetadata(
+            session_id=record.session_id,
+            actor_id=record.actor_id,
+            environment_id=record.environment_id,
+            agent_id=record.agent_id,
+            agent_version=record.agent_version,
+            workflow_id=record.workflow_id,
+            workflow_version=record.workflow_version,
+            prompt_version=record.prompt_version,
+            model_id=record.model_id,
+            tool_names=record.tool_names,
+            policy_version=record.policy_version,
+            status=record.status,
+            revision=record.revision,
+            run_ids=record.run_ids,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+            expires_at=record.expires_at,
+            usage=record.usage,
+        )
+
+    def _now(self) -> datetime:
+        value = self._clock()
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("session clock must return an aware datetime")
+        return value.astimezone(timezone.utc)
+
+    def _new_session_id(self) -> str:
+        value = self._session_id_factory()
+        if not value or not value.strip():
+            raise ValueError("session id factory returned a blank value")
+        return value
+
+    @staticmethod
+    def _require_nonblank(value: str, field_name: str) -> None:
+        if not value or not value.strip():
+            raise ValueError(f"{field_name} must not be blank")

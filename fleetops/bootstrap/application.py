@@ -8,6 +8,9 @@ from fleetops.agent_runtime.events import EventSink
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agents.fleetops.agent import FleetOpsAgent
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
+from fleetops.agents.fleetops.prompts import PROMPT_VERSION
+from fleetops.agents.fleetops.session_service import FleetOpsSessionService
+from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
 from fleetops.application.services.inventory_service import (
     InventoryService,
     InventoryTargetResolver,
@@ -29,6 +32,7 @@ from fleetops.infrastructure.observability.event_sinks import (
 )
 from fleetops.infrastructure.persistence.file_evidence import FileEvidencePort
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
+from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
 from fleetops.llm.client import LLMClient
 from fleetops.security.redaction import SecretRedactor
 
@@ -37,6 +41,7 @@ from fleetops.security.redaction import SecretRedactor
 class FleetOpsApplication:
     runtime: RuntimeBundle
     agent: FleetOpsAgent
+    sessions: FleetOpsSessionService
     inventory: InventoryService
     remote: AsyncSSHRemoteAccess
     evidence: FileEvidencePort
@@ -93,9 +98,36 @@ def build_fleetops_application(
         if app_config.trace_enabled
         else DiscardEventSink()
     )
+    repository = InMemorySessionRepository()
+
+    def run_spec_factory(environment_id: str) -> RunSpec:
+        descriptor = agent.descriptor
+        return RunSpec(
+            agent_id=descriptor.agent_id,
+            agent_version=descriptor.version,
+            workflow_id=WORKFLOW_ID,
+            workflow_version=WORKFLOW_VERSION,
+            environment_id=environment_id,
+            model_id=runtime.model_id,
+            tool_names=runtime.toolset.names,
+            prompt_version=PROMPT_VERSION,
+            policy_version=runtime.policy_version,
+        )
+
+    def context_factory(actor_id: str, spec: RunSpec) -> RunContext:
+        return new_run_context(runtime, actor_id, spec, event_sink)
+
+    sessions = FleetOpsSessionService(
+        agent=agent,
+        repository=repository,
+        run_spec_factory=run_spec_factory,
+        context_factory=context_factory,
+        audit=audit,
+    )
     return FleetOpsApplication(
         runtime=runtime,
         agent=agent,
+        sessions=sessions,
         inventory=inventory,
         remote=remote,
         evidence=evidence,
@@ -118,4 +150,3 @@ def new_fleetops_context(
         application.event_sink,
         run_id=run_id,
     )
-

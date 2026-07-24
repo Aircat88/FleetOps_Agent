@@ -7,7 +7,12 @@ import json
 import os
 from pathlib import Path
 
-from fleetops.application.ports.audit import AuditRecord, RunAuditRecord
+from fleetops.application.ports.audit import (
+    AuditRecord,
+    RunAuditRecord,
+    SessionLifecycleAuditRecord,
+    SessionRunAuditRecord,
+)
 
 
 class JsonlAuditPort:
@@ -15,7 +20,13 @@ class JsonlAuditPort:
         self._path = path.resolve()
         self._lock = asyncio.Lock()
 
-    async def append(self, record: AuditRecord | RunAuditRecord) -> None:
+    async def append(
+        self,
+        record: AuditRecord
+        | RunAuditRecord
+        | SessionRunAuditRecord
+        | SessionLifecycleAuditRecord,
+    ) -> None:
         line = record.model_dump_json() + "\n"
         async with self._lock:
             await asyncio.to_thread(self._append_sync, line)

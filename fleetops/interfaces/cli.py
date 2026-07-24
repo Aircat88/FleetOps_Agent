@@ -15,7 +15,10 @@ from fleetops.agents.fleetops.schemas import (
     FleetOpsResponse,
     FleetOpsResponseStatus,
 )
-from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.agents.fleetops.session_schemas import (
+    SessionServiceError,
+    SessionTurnResult,
+)
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
 from fleetops.bootstrap.application import (
     FleetOpsApplication,
@@ -73,13 +76,32 @@ async def run_request(
     return outcome.state.response
 
 
+async def run_session_request(
+    query: str,
+    environment_id: str,
+    *,
+    actor_id: str = "fleetops-cli",
+) -> SessionTurnResult:
+    """Formal ask boundary; the returned Session lives only in this application."""
+    application = await _build_application()
+    try:
+        return await application.sessions.start_session(
+            query=query,
+            environment_id=environment_id,
+            actor_id=actor_id,
+        )
+    finally:
+        await application.close()
+
+
 async def run_chat(
     environment_id: str,
     *,
     actor_id: str = "fleetops-chat",
 ) -> None:
     application = await _build_application()
-    state: FleetOpsAgentState | None = None
+    session_id: str | None = None
+    revision: int | None = None
     try:
         while True:
             user_input = (await asyncio.to_thread(input, "You> ")).strip()
@@ -87,33 +109,42 @@ async def run_chat(
                 return
             if not user_input:
                 continue
-            context = new_fleetops_context(
-                application,
-                actor_id=actor_id,
-                spec=_run_spec(application, environment_id),
-            )
-            if state is None:
-                outcome = await application.agent.run(
-                    FleetOpsRequest(
-                        query=user_input,
-                        environment_id=environment_id,
-                    ),
-                    context,
+            if session_id is None:
+                result = await application.sessions.start_session(
+                    query=user_input,
+                    environment_id=environment_id,
+                    actor_id=actor_id,
                 )
             else:
-                outcome = await application.agent.continue_turn(
-                    state, user_input, context
+                assert revision is not None
+                result = await application.sessions.submit_message(
+                    session_id=session_id,
+                    user_input=user_input,
+                    actor_id=actor_id,
+                    expected_revision=revision,
                 )
-            state = outcome.state
-            response = state.response
-            if response is None:
-                raise RuntimeError(outcome.error_message or "FleetOps produced no response")
+            session_id = result.session_id
+            revision = result.revision
+            response = result.response
             if response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
                 assert response.user_input_request is not None
                 print(f"FleetOps> {response.user_input_request.question}")
             else:
                 print(f"FleetOps> {response.answer}")
     finally:
+        if session_id is not None:
+            try:
+                metadata = await application.sessions.get_session(
+                    session_id=session_id,
+                    actor_id=actor_id,
+                )
+                await application.sessions.close_session(
+                    session_id=session_id,
+                    actor_id=actor_id,
+                    expected_revision=metadata.revision,
+                )
+            except SessionServiceError:
+                pass
         await application.close()
 
 
@@ -148,8 +179,12 @@ def _parser() -> argparse.ArgumentParser:
 async def _async_main(args: argparse.Namespace) -> int:
     try:
         if args.command == "ask":
-            response = await run_request(args.query, args.environment)
-            print(response.model_dump_json(indent=2))
+            result = await run_session_request(args.query, args.environment)
+            print(result.model_dump_json(indent=2))
+            print(
+                "Note: this Session is in-memory only and is lost when the command exits.",
+                file=sys.stderr,
+            )
             return 0
         if args.command == "chat":
             await run_chat(args.environment)

@@ -6,10 +6,20 @@ from fleetops.agents.fleetops.schemas import (
     FleetOpsResponse,
     FleetOpsResponseStatus,
 )
+from fleetops.agents.fleetops.session_schemas import (
+    SessionMetadata,
+    SessionServiceError,
+    SessionTurnResult,
+)
+from fleetops.agents.fleetops.session_service import FleetOpsSessionService
 
 __all__ = [
     "FleetOpsAgent",
     "FleetOpsRequest",
     "FleetOpsResponse",
     "FleetOpsResponseStatus",
+    "FleetOpsSessionService",
+    "SessionMetadata",
+    "SessionServiceError",
+    "SessionTurnResult",
 ]

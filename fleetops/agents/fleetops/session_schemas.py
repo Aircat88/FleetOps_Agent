@@ -1,0 +1,78 @@
+"""FleetOps Session client contracts and stable errors."""
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from fleetops.agents.fleetops.schemas import FleetOpsResponse
+from fleetops.application.ports.session_repository import SessionStatus, SessionUsage
+
+
+class SessionErrorCode(StrEnum):
+    NOT_FOUND = "session_not_found"
+    ACTOR_MISMATCH = "session_actor_mismatch"
+    ENVIRONMENT_MISMATCH = "session_environment_mismatch"
+    STALE_REVISION = "stale_session_revision"
+    BUSY = "session_busy"
+    CLOSED = "session_closed"
+    EXPIRED = "session_expired"
+    STATE_MISSING = "session_state_missing"
+    RUN_FAILED = "session_run_failed"
+
+
+_SAFE_ERROR_MESSAGES = {
+    SessionErrorCode.NOT_FOUND: "Session was not found",
+    SessionErrorCode.ACTOR_MISMATCH: "Session actor does not match",
+    SessionErrorCode.ENVIRONMENT_MISMATCH: "Session environment does not match",
+    SessionErrorCode.STALE_REVISION: "Session revision is stale",
+    SessionErrorCode.BUSY: "Session already has an active run",
+    SessionErrorCode.CLOSED: "Session is closed",
+    SessionErrorCode.EXPIRED: "Session has expired",
+    SessionErrorCode.STATE_MISSING: "Session state is unavailable",
+    SessionErrorCode.RUN_FAILED: "Session run failed",
+}
+
+
+class SessionServiceError(RuntimeError):
+    def __init__(self, code: SessionErrorCode) -> None:
+        self.code = code
+        super().__init__(_SAFE_ERROR_MESSAGES[code])
+
+
+class SessionTurnResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    session_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+    run_id: str = Field(min_length=1)
+    session_status: SessionStatus
+    response: FleetOpsResponse
+
+
+class SessionMetadata(BaseModel):
+    """Safe client view; the FleetOpsAgentState is intentionally absent."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    session_id: str = Field(min_length=1)
+    actor_id: str = Field(min_length=1)
+    environment_id: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    agent_version: str = Field(min_length=1)
+    workflow_id: str = Field(min_length=1)
+    workflow_version: str = Field(min_length=1)
+    prompt_version: str = Field(min_length=1)
+    model_id: str = Field(min_length=1)
+    tool_names: tuple[str, ...]
+    policy_version: str = Field(min_length=1)
+    status: SessionStatus
+    revision: int = Field(ge=1)
+    run_ids: tuple[str, ...]
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime
+    usage: SessionUsage
+    persistence: Literal["in_memory"] = "in_memory"
+    recoverable_after_restart: Literal[False] = False

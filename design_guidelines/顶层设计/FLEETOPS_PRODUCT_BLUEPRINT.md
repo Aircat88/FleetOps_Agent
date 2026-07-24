@@ -4,9 +4,9 @@
 >
 > 产品阶段：面向秋招作品的两个月 MVP
 >
-> 当前里程碑：通用受治理 Agent 主循环已替换固定诊断入口，下一步进入受控写操作
+> 当前里程碑：Phase 2 已完成代码替换，当前进入 Phase 2.5 内存 Session 与跨 Run 续接闭环；完成后进入受控写操作
 >
-> 最近更新：2026-07-23
+> 最近更新：2026-07-24
 >
 > 文档作用：统一产品定位、Agent 范式、系统边界、开发优先级和验收标准。实现如与本文冲突，应先更新本文并说明原因。
 
@@ -17,6 +17,8 @@
 - [ARCHITECTURE_REVIEW.md](ARCHITECTURE_REVIEW.md)：阶段性架构评审记录，不作为持续追加需求的长期基线。
 - [HELLOAGENTS_REFERENCE_GUIDE.md](../HELLOAGENTS_REFERENCE_GUIDE.md)：参考实现的借鉴、改造、拒绝和延后决策。
 - [RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](../具体设计文档/RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)：当前单一 Agent 主循环、Capability 治理与装配的实施基线。
+- [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)：Phase 2.5 内存 Session、跨 Run 续接、并发控制和审计关联的实施基线。
+- [NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md)：按 Phase 2.5 收口、阶段间硬化、Phase 3、Phase 4 和 MVP 后增强组织的 nanobot 工程经验吸收计划、模板代码与安全改造边界。
 
 ---
 
@@ -179,6 +181,23 @@ flowchart TD
 
 用户补充、能力成功结果、拒绝、失败、部分成功和验证结果都必须先进入 State，再由 Context Engine 生成下一轮模型输入。不得把临时文本直接拼入 Prompt，形成不可追踪的隐式状态。
 
+### 4.3 Session 与跨 Run 续接
+
+`FleetOpsAgent` 保持无会话状态；Session 是位于接口层与 Agent 之间的独立应用服务。Session 不推理、不选择能力、不直接调用 Handler，只负责保存当前 State、绑定用户和环境、接收后续消息、创建新的 RunContext，并把多个 run_id 组织为同一段连续聊天交互。
+
+MVP 的用户等待采用 turn 边界暂停：Agent 请求用户补充时，当前 Run 返回 `needs_user_input` 并结束；Session 保存 State。用户补充后，Session 创建新的 RunContext，调用 `continue_turn(previous_state, user_input, new_context)`，用户补充先进入 State，再回到 LLM。用户等待期间不占用 Runtime wall-clock 预算。
+
+Phase 2.5 的 Session 是单进程、仅内存的聊天交互容器：
+
+- 分配稳定 `session_id`，每次 Runtime 执行继续使用独立 `run_id`；
+- 同一时刻只允许一个活动 Run，通过 revision 和原子更新拒绝过期或重复提交；
+- Agent 给出最终答案后 Session 保持开放，允许用户继续追问；
+- 默认空闲 30 分钟后过期；进程、CLI 或应用退出后 Session 丢失；
+- 必须建立 `session_id → run_id` 审计关联；
+- v1 不建立独立 `task_id`，不支持同一 Session 内并行多任务。
+
+持久化 SessionStore、Checkpoint、Run Journal、审批恢复、跨进程 resume 和长期 Session 继续属于 MVP 后增强。不得把内存 State 托管描述为持久化恢复。
+
 ## 5. 系统上下文与职责边界
 
 本章只描述静态系统边界，不重复第 4 章的行为流程，也不展开面向开发的节点和数据对象：
@@ -186,7 +205,9 @@ flowchart TD
 ```mermaid
 flowchart TB
     Input["运维人员 / 告警与健康事件"] --> Interfaces["CLI / API / 事件入口"]
-    Interfaces --> Agent["FleetOpsAgent"]
+    Interfaces --> Session["Session 应用服务<br/>连续性、身份、revision、跨 Run 关联"]
+    Session --> Agent["无会话状态 FleetOpsAgent"]
+    Session <--> State["任务 State 与 Context"]
 
     Agent <--> LLM["LLM 子系统"]
     Agent <--> State["任务 State 与 Context"]
@@ -205,7 +226,8 @@ flowchart TB
 | 部分 | 责任 |
 |---|---|
 | 入口层 | 把用户问题、用户补充和外部事件转换为统一输入，不承载运维决策 |
-| FleetOpsAgent | 拥有产品状态、合法路线、模型决策循环和最终输出 |
+| Session 应用服务 | 托管当前 State 实例，绑定用户、环境和版本快照，处理 revision、过期和跨 Run 续接，不承载运维决策 |
+| FleetOpsAgent | 定义产品 State 形状、合法路线、模型决策循环和最终输出；自身不保存任何 Session 的 State |
 | LLM 子系统 | 提供 Provider 中立的消息、Tool Calling、结构化响应和使用量语义 |
 | State / Context | 保存可追踪任务事实，并按预算和权限构造模型投影 |
 | Capability 目录 | 暴露本次运行允许模型选择的工具、知识和复合能力 |
@@ -216,7 +238,7 @@ flowchart TB
 ### 5.2 依赖方向
 
 ```text
-入口层 → FleetOpsAgent → Agent Runtime / Application Services → Domain 与抽象接口
+入口层 → Session 应用服务 → FleetOpsAgent → Agent Runtime / Application Services → Domain 与抽象接口
 LLM Adapter、Capability、Infrastructure Adapter ───────────────→ 各自实现的公开合同
 Bootstrap ───────────────────────────────────────────────────→ 只负责装配
 ```
@@ -224,6 +246,7 @@ Bootstrap ───────────────────────�
 - `domain` 不依赖 Agent Runtime、SSH、数据库、Web 框架或模型 SDK。
 - `agent_runtime` 不理解主机、Linux、事故、RAG 或 Kubernetes。
 - `agents` 拥有具体 State 和 Workflow，不直接创建模型、SSH 或数据库客户端。
+- SessionService 可以持有某个 Session 的 State，但不得进入 AgentRuntime、Workflow Node 或 `FleetOpsAgent` 实例字段；SessionRepository 通过 Application Port 与基础设施实现隔离。
 - `application` 实现能力治理和领域用例；Runtime 不反向依赖 Application。
 - Provider SDK 对象不得离开 `llm/adapters`。
 - 外部插件只依赖核心公开合同，核心不得反向导入具体插件。
@@ -238,8 +261,8 @@ Bootstrap ───────────────────────�
 |---|---|
 | `fleetops/llm` | 模型内部协议、能力声明、Fake 与 Provider Adapter |
 | `fleetops/agent_runtime` | Workflow、RunContext、Budget、Tool 协议和 RuntimeEvent |
-| `fleetops/agents/fleetops` | 产品门面、State、节点、提示词和输出 Schema |
-| `fleetops/application` | ToolGateway、Executor、领域用例和 Application Ports |
+| `fleetops/agents/fleetops` | 产品门面、产品特定 Session 协调服务、State、节点、提示词和输出 Schema；Agent 对象本身保持无会话状态 |
+| `fleetops/application` | ToolGateway、Executor、领域用例、通用 SessionRepository 合同和 Application Ports |
 | `fleetops/capabilities` | 受信领域能力的工具、解析器、策略建议和 Playbook |
 | `fleetops/context` | ContextPacket、选择、压缩和 Model Projection |
 | `fleetops/domain` | Host、Service、Evidence、Action 和 Incident 等领域语义 |
@@ -395,7 +418,30 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图
 
-Phase 0～1 已完成的是安全 Runtime 与真实只读诊断基础，不代表产品顶层范式已经完成。后续先纠偏通用主循环，再开放受控写操作。
+Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完成通用主循环代码替换。正式开放受控写操作前，先用 Phase 2.5 补齐内存 Session、追问续接、并发控制和跨 Run 审计关联。
+
+### 阶段文档索引与新任务阅读规则
+
+本文是 FleetOps 产品与开发工作的统一入口。新建开发对话、切换阶段或恢复中断任务时，不依赖此前对话记忆，必须按以下顺序重新建立上下文：
+
+1. 先阅读本文，确认当前里程碑、目标阶段、产品与安全不变量；
+2. 所有阶段共同阅读 [DESIGN.md](DESIGN.md) 和 [AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md) 中与改动相关的合同；
+3. 再按照下表阅读目标阶段的实施文档和参考路线图章节；
+4. 编码前核对该阶段的“现在实现”和“现在不实现”，不得把后续增强提前混入当前完成定义；
+5. 若详细文档与本文冲突，以本文为准；应先更新本文并说明原因，再修改实现；
+6. 新增阶段实施指南时，必须同时把它登记到本节索引和文首“相关文档职责”。
+
+| 目标阶段 | 阶段必读文档 | 读取重点 |
+|---|---|---|
+| Phase 0～1 历史能力维护 | [AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md)、本文 Phase 0～1 | Runtime、Gateway、Evidence、Audit、SSH 与只读多主机能力的既有合同；不得恢复已删除的固定诊断产品流程 |
+| Phase 2 主循环维护 | [RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](../具体设计文档/RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)、[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md) | 单一 Agent、三条稳定路线、State/Context、Capability 和统一治理入口 |
+| Phase 2.5 Session v1 | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 5 节 | 内存 Session、revision/CAS、跨 Run 续接、actor/environment 绑定、审计关联；不引入持久化和消息队列 |
+| Phase 2.5 完成后的短硬化窗口 | [NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 6、12 节 | Context 协议自愈、LLM 有界重试、类型化产品事件，以及 nanobot 模板的 FleetOps 改造要求 |
+| Phase 3 受控执行 | 本文 Phase 3、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 25 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 7 节 | ActionPlan、审批、canary、执行、恢复验证、不可自动重放边界和审批/执行事件；后续如新增 Phase 3 实施指南，应补充到本表 |
+| Phase 4 评测与作品化 | 本文 Phase 4、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 8 节 | 故障注入矩阵、质量门槛、CLI 状态反馈、威胁模型和可重复评测 |
+| MVP 后持久化与产品化 | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 26 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 9～12 节 | CheckpointEnvelope、Run Journal、恢复兼容校验、原子持久化、消息总线、Web/API、受控 fallback 和插件合同 |
+
+该索引只负责告诉开发者“下一步必须读什么”。具体数据结构、流程、模板和验收场景继续由被引用的实施文档维护，避免在本文重复复制后产生两套不一致要求。
 
 ### Phase 0：Fake 垂直切片（已完成）
 
@@ -418,12 +464,27 @@ Phase 0～1 已完成的是安全 Runtime 与真实只读诊断基础，不代�
 - 删除固定诊断产品入口与独立 Fake Workflow；统一使用同一主循环和可替换依赖。
 - 以直接问答、用户追问、资产查询、多轮诊断和无效 Tool Call 恢复作为验收场景。
 
-### Phase 3：一个受控执行闭环
+### Phase 2.5：内存 Session 与跨 Run 续接闭环（当前阶段）
+
+- 保持 `FleetOpsAgent` 无会话状态，在 Agent 上方增加独立 `FleetOpsSessionService`。
+- Session v1 作为聊天交互容器，托管当前 State；正式接口返回 `session_id`、revision、`run_id`、Session 状态和产品响应。
+- `needs_user_input` 结束当前 Run 但不结束 Session；用户补充通过 `continue_turn(previous_state, user_input, new_context)` 回到主循环。
+- Agent 给出最终答案后 Session 保持开放，允许追问；同一 Session 同一时刻只允许一个活动 Run。
+- 使用 revision 与原子 compare-and-set 拒绝过期、重复和并发覆盖，避免重复调用模型或 Tool。
+- Session 绑定 actor、environment、Agent/Workflow/Prompt/模型/Tool/Policy 快照，不允许客户端上传或替换内部 State。
+- 默认空闲 30 分钟过期；接受 CLI、应用或进程退出后会话丢失，不实现持久化恢复。
+- 建立 `session_id → run_id → RunAudit/ToolAudit/Evidence` 的审计关联。
+- CLI `chat` 不再自行持有 FleetOpsAgentState；正式 `ask` 返回可续接包装响应。旧 one-shot convenience API 可暂时兼容，但不作为正式产品接口。
+- 不引入独立 task_id、并行多任务、Checkpoint、Run Journal、跨进程 resume 或长期 Session。
+- 以直接回答后的追问、请求用户补充后继续、两个并发 Session 隔离、重复提交拒绝、Session 过期和审计关联作为验收场景。
+
+### Phase 3：一个受控执行闭环（Phase 2.5 完成后开始）
 
 - 只开放测试环境白名单中的服务重启，生产概念保持只读。
 - ActionPlan 绑定环境、目标、参数、工具版本、验证方法、哈希和 TTL。
 - 完成审批、canary、执行、恢复验证和写前/写后审计。
-- MVP 可在当前会话中等待审批，不把持久化 suspend/resume 作为完成门槛。
+- 复用 Phase 2.5 的 SessionService 承载 `awaiting_approval`、用户批准或拒绝以及审批后的新 Run，不建立第二套审批会话循环。
+- MVP 可在当前内存 Session 中等待审批，不把持久化 suspend/resume 作为完成门槛；进程退出后未完成审批不恢复。
 
 ### Phase 4：评测与作品化
 
@@ -451,6 +512,8 @@ Phase 0～1 已完成的是安全 Runtime 与真实只读诊断基础，不代�
 - 一个实际模型 Adapter 和 Fake 实现通过同一最小合同；业务代码不依赖 Provider SDK 对象。
 - `linux-base` 静态装配 5～7 个类型化只读能力；模型没有任意 Shell，SSH 默认校验 host key。
 - 通用 Agent 主循环可以直接回答、追问用户或自主选择能力；结果更新 State/Context 后可继续多轮决策。
+- 正式 SessionService 可以把直接回答、用户追问和后续补充组织为同一聊天交互；不同 Run 共享 session_id 但保持独立 run_id、预算和事件。
+- 同一 Session 的重复或过期 revision 不会重复调用模型或 Tool；不同 Session 不串 State，且可由 session_id 追踪全部 RunAudit、ToolAudit 和 Evidence。
 - 非诊断问题不会因为缺少主机或服务而失败。
 - 诊断任务可由模型按需组合 Inventory 与 Linux 能力，回答保留 Evidence 引用并明确未知项。
 - 同一 FleetOpsAgent 的并发运行不串状态；系统只有一套 async 控制流和 RuntimeEvent。
