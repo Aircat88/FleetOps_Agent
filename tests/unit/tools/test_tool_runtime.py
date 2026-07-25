@@ -15,6 +15,7 @@ from fleetops.testing.fake_ports import (
     MemoryEvidencePort,
     StaticPolicy,
 )
+from fleetops.tools.builtin.calculator_calculate_expression import CalculatorTool
 from fleetops.tools.builtin.fleetops_get_environment_context import GetEnvironmentContextTool
 from fleetops.tools.builtin.fleetops_request_user_input import RequestUserInputTool
 from fleetops.tools.builtin.linux_execute_readonly_commands import ExecuteReadOnlyCommandsTool
@@ -82,6 +83,55 @@ async def test_environment_tool_uses_same_runtime_without_remote_or_evidence():
     assert outcome.directive is ToolDirective.CONTINUE_REASONING
     assert outcome.result.data["environment"]["id"] == "demo"
     assert evidence.entries == []
+
+
+@pytest.mark.asyncio
+async def test_calculator_uses_same_runtime_without_remote_access():
+    source = inventory()
+    remote = RecordingRemote()
+    registry = build_tools(CalculatorTool())
+    outcome = (
+        await runtime(registry, source).invoke_many(
+            (
+                ToolCallIntent(
+                    "calculate",
+                    "calculator_calculate_expression",
+                    json.dumps({"expression": "sqrt(81) + 2 ^ 3"}),
+                ),
+            ),
+            context(registry.snapshot().names),
+        )
+    )[0]
+
+    assert outcome.result.status is ToolStatus.SUCCESS
+    assert outcome.directive is ToolDirective.CONTINUE_REASONING
+    assert outcome.result.data == {
+        "expression": "sqrt(81) + 2 ^ 3",
+        "result": "17",
+    }
+    assert remote.calls == []
+
+
+@pytest.mark.asyncio
+async def test_calculator_invalid_expression_returns_governed_failure():
+    source = inventory()
+    registry = build_tools(CalculatorTool())
+    outcome = (
+        await runtime(registry, source).invoke_many(
+            (
+                ToolCallIntent(
+                    "calculate",
+                    "calculator_calculate_expression",
+                    json.dumps({"expression": "1 / 0"}),
+                ),
+            ),
+            context(registry.snapshot().names),
+        )
+    )[0]
+
+    assert outcome.result.status is ToolStatus.FAILED
+    assert outcome.result.error.code == "invalid_arguments"
+    assert outcome.directive is ToolDirective.CONTINUE_REASONING
 
 
 def command_arguments(argv=("uname", "-a")):

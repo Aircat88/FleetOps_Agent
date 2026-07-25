@@ -4,3 +4,4 @@ tools:
   - fleetops_request_user_input
   - fleetops_get_environment_context
   - linux_execute_readonly_commands
+  - calculator_calculate_expression

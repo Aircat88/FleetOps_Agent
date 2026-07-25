@@ -19,11 +19,17 @@ def dependencies() -> ToolDependencies:
     return ToolDependencies(inventory=inventory, remote_access=object())  # type: ignore[arg-type]
 
 
-def test_real_allowlist_loads_exactly_three_frozen_tools():
+def test_real_allowlist_loads_exactly_four_frozen_tools():
     config = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
     registry = ToolLoader().load(config.tools, dependencies())
 
     assert registry.frozen is True
+    assert set(config.tools) == {
+        "fleetops_request_user_input",
+        "fleetops_get_environment_context",
+        "linux_execute_readonly_commands",
+        "calculator_calculate_expression",
+    }
     assert registry.snapshot().names == tuple(sorted(config.tools))
     assert {item.name for item in registry.get_llm_specs(registry.snapshot().names)} == set(config.tools)
     for name in config.tools:

@@ -4,7 +4,7 @@
 >
 > 产品阶段：面向秋招作品的两个月 MVP
 >
-> 当前里程碑：Phase 2 基础主循环与 Phase 2.5 Session 已形成；当前先完成统一 ToolRuntime、三个默认 Tool 和 Directive 收口，再进入受控写操作
+> 当前里程碑：Phase 2 基础主循环与 Phase 2.5 Session 已形成；统一 ToolRuntime、四个默认 Tool 和 Directive 已收口，计算器 Tool 用于持续验证插件调用闭环，再进入受控写操作
 >
 > 最近更新：2026-07-25
 >
@@ -309,7 +309,7 @@ SSH 与观察能力遵守以下边界：
 - 支持连接/命令超时、取消、并发限制和逐目标 partial 结果。
 - 动态命令能力允许模型根据任务与目标生成不同的结构化 `argv`；模型只提出命令计划，Tool 负责解析、二次校验和执行。
 - Tool Description 和 JSON Schema 是第一层行为约束；命令/参数规则、敏感路径拦截、Inventory 目标解析、Policy、最小权限和隔离是独立的确定性防线。提示词不是安全边界，正则或黑名单也不能证明任意二进制绝对无副作用。
-- 默认模型可见集合只包含用户输入、环境背景和动态只读命令三个 Tool；后续 Tool 必须由真实场景和独立验收驱动。
+- 默认模型可见集合包含用户输入、环境背景、动态只读命令和本地计算器四个 Tool；后续 Tool 必须由真实场景和独立验收驱动。
 - 只读查询可受限并发；写操作默认串行或小批次。
 - 典型能力包括进程、日志、资源、端口、连通性、配置摘要和多节点差异。
 
@@ -435,7 +435,7 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 | 目标阶段 | 阶段必读文档 | 读取重点 |
 |---|---|---|
 | Phase 0～1 基础能力维护 | [AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md)、本文 Phase 0～1 | Runtime、ToolRuntime、Evidence、Audit、SSH 与只读多主机能力合同；不得形成固定诊断产品流程 |
-| Phase 2 主循环与只读调查维护 | [RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](../具体设计文档/RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)、[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](../具体设计文档/DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)、[TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](../具体设计文档/TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md)、[REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)、[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md) | 单一 Agent、ToolRuntime、ToolOutcome/Directive、三个默认 Tool、State/Context、动态结构化命令和历史回写 |
+| Phase 2 主循环与只读调查维护 | [RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](../具体设计文档/RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)、[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](../具体设计文档/DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)、[TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](../具体设计文档/TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md)、[REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)、[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md) | 单一 Agent、ToolRuntime、ToolOutcome/Directive、四个默认 Tool、State/Context、动态结构化命令、计算器验证和历史回写 |
 | Phase 2.5 Session v1 | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 5 节 | 内存 Session、revision/CAS、跨 Run 续接、actor/environment 绑定、审计关联；不引入持久化和消息队列 |
 | Phase 2.5 完成后的短硬化窗口 | [NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 6、12 节 | Context 协议自愈、LLM 有界重试、类型化产品事件，以及 nanobot 模板的 FleetOps 改造要求 |
 | Phase 3 受控执行 | 本文 Phase 3、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 25 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 7 节 | ActionPlan、审批、canary、执行、恢复验证、不可自动重放边界和审批/执行事件；后续如新增 Phase 3 实施指南，应补充到本表 |
@@ -468,7 +468,7 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 ### Phase 2.5：内存 Session 与跨 Run 续接闭环（当前阶段）
 
 - 以 `ReasonNode → InvokeToolNode → ToolRuntime → ToolOutcome` 替换所有模型 Tool 调用入口；不保留其他执行路径。
-- 默认只暴露 `fleetops_request_user_input`、`fleetops_get_environment_context` 和 `linux_execute_readonly_commands`，通过显式 allowlist 按名称加载。
+- 默认只暴露 `fleetops_request_user_input`、`fleetops_get_environment_context`、`linux_execute_readonly_commands` 和 `calculator_calculate_expression`，通过显式 allowlist 按名称加载。
 - 实现 `ToolDirective` 与暂停 Tool 独占批次规则；ReasonNode 不识别具体 Tool 名称。
 - 保持 `FleetOpsAgent` 无会话状态，在 Agent 上方增加独立 `FleetOpsSessionService`。
 - Session v1 作为聊天交互容器，托管当前 State；正式接口返回 `session_id`、revision、`run_id`、Session 状态和产品响应。

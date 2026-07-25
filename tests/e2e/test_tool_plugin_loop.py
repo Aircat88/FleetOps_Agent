@@ -135,6 +135,115 @@ async def test_environment_command_answer_and_continuation_history():
 
 
 @pytest.mark.asyncio
+async def test_calculator_tool_call_result_and_answer_form_complete_history_loop():
+    agent, llm, remote, spec = build_agent(
+        [
+            response(
+                calls=(
+                    LLMToolCall(
+                        id="calculate",
+                        name="calculator_calculate_expression",
+                        arguments_json=json.dumps({"expression": "2 + 3 * 4"}),
+                    ),
+                )
+            ),
+            response(text="使用计算器计算的结果是 14。"),
+        ]
+    )
+    run, _ = make_context(spec=spec, run_id="e2e-calculator")
+    outcome = await agent.run(
+        FleetOpsRequest(
+            query="使用计算器为我计算 2 + 3 * 4。",
+            environment_id="demo",
+        ),
+        run,
+    )
+
+    assert [message.role.value for message in outcome.state.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert outcome.state.messages[1].tool_calls[0].name == (
+        "calculator_calculate_expression"
+    )
+    tool_payload = json.loads(outcome.state.messages[2].content)
+    assert tool_payload["status"] == "success"
+    assert tool_payload["data"]["result"] == "14"
+    assert {
+        item.name for item in llm.requests[0].tools
+    } >= {"calculator_calculate_expression"}
+    assert llm.requests[1].messages[-1].role.value == "tool"
+    assert json.loads(llm.requests[1].messages[-1].content)["data"]["result"] == "14"
+    assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
+    assert outcome.state.response.answer == "使用计算器计算的结果是 14。"
+    assert remote.calls == []
+
+
+@pytest.mark.asyncio
+async def test_multiple_expressions_use_one_llm_response_and_many_atomic_tool_calls():
+    expressions = (
+        "2 + 3 * 4",
+        "(2 + 3) * 4",
+        "2 ^ 8",
+        "2 ** 8",
+        "sqrt(81)",
+        "√(16)",
+        "-5 + 2",
+    )
+    expected = ("14", "20", "256", "256", "9", "4", "-3")
+    calls = tuple(
+        LLMToolCall(
+            id=f"calculate-{index}",
+            name="calculator_calculate_expression",
+            arguments_json=json.dumps({"expression": expression}, ensure_ascii=False),
+        )
+        for index, expression in enumerate(expressions, start=1)
+    )
+    agent, llm, remote, spec = build_agent(
+        [
+            response(calls=calls),
+            response(text="各表达式结果依次为：14、20、256、256、9、4、-3。"),
+        ]
+    )
+    run, _ = make_context(spec=spec, run_id="e2e-calculator-many")
+    outcome = await agent.run(
+        FleetOpsRequest(
+            query="使用计算器计算下面每一个表达式。",
+            environment_id="demo",
+        ),
+        run,
+    )
+
+    assert len(llm.requests) == 2
+    assert outcome.state.messages[1].tool_calls == calls
+    assert [message.role.value for message in outcome.state.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "tool",
+        "tool",
+        "tool",
+        "tool",
+        "tool",
+        "assistant",
+    ]
+    tool_messages = outcome.state.messages[2:-1]
+    assert tuple(
+        json.loads(message.content)["data"]["result"] for message in tool_messages
+    ) == expected
+    assert tuple(message.tool_call_id for message in tool_messages) == tuple(
+        call.id for call in calls
+    )
+    assert llm.requests[1].messages[-7:] == tool_messages
+    assert outcome.state.response.answer == (
+        "各表达式结果依次为：14、20、256、256、9、4、-3。"
+    )
+    assert remote.calls == []
+
+@pytest.mark.asyncio
 async def test_dangerous_rejection_enters_history_before_final_answer():
     agent, llm, remote, spec = build_agent(
         [

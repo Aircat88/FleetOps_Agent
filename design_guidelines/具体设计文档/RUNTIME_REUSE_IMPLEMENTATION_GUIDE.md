@@ -421,7 +421,7 @@ LLM 提出 ActionPlan
 - 仓库只有一个正式 `FleetOpsAgent` 和一个产品 Workflow；
 - LLM 可以直接回答、请求用户输入或自主选择可见能力；
 - 能力结果更新 State 后回到 LLM，支持有限多轮闭环；
-- 默认只暴露用户输入、环境背景和动态只读命令三个 Tool；
+- 默认只暴露用户输入、环境背景、动态只读命令和本地计算器四个 Tool；
 - 所有 Tool 经过 Registry、ToolRuntime、Outcome 校验和历史协议，外部 Tool 再经过 Policy、TargetResolver、Audit 和 Evidence；
 - 直接回答与环境背景查询不依赖 SSH 凭据，Linux 首次调用仍 fail closed；
 - 旧诊断入口、专用节点、独立 Fake/ReAct Workflow 及对应孤儿测试已删除；

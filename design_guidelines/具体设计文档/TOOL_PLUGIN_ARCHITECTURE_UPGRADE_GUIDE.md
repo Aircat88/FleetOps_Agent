@@ -30,12 +30,13 @@
 
 ## 2. 最终模型可见 Tool 集合
 
-升级完成后，FleetOps Agent 默认只允许看到以下三个 Tool：
+升级完成后，FleetOps Agent 默认只允许看到以下四个 Tool：
 
 ```text
 fleetops_request_user_input
 fleetops_get_environment_context
 linux_execute_readonly_commands
+calculator_calculate_expression
 ```
 
 职责边界如下。
@@ -45,8 +46,9 @@ linux_execute_readonly_commands
 | `fleetops_request_user_input` | 只有用户才能补充必要信息或作出选择时，暂停当前 turn 并向用户提问 | 否 | 否 |
 | `fleetops_get_environment_context` | 返回当前受治理环境的可信背景、主机目标和服务拓扑 | 否 | 否 |
 | `linux_execute_readonly_commands` | 校验并在精确 host ID 上执行模型生成的结构化只读命令计划 | 是 | 是 |
+| `calculator_calculate_expression` | 安全解析并计算模型提交的基础算术表达式，用于验证本地 Tool 的完整调用闭环 | 否 | 否 |
 
-除上述三个名称外，默认不注册其他模型 Tool。Inventory、InventoryService、TargetResolver 和 SSH 是受信任基础设施，由环境背景 Tool 和动态命令 Tool 通过公开 Port 使用，不直接暴露给模型。
+除上述四个名称外，默认不注册其他模型 Tool。Inventory、InventoryService、TargetResolver 和 SSH 是受信任基础设施，由环境背景 Tool 和动态命令 Tool 通过公开 Port 使用，不直接暴露给模型。
 
 ## 3. 显式 Tool 允许列表
 
@@ -67,6 +69,7 @@ tools:
   - fleetops_request_user_input
   - fleetops_get_environment_context
   - linux_execute_readonly_commands
+  - calculator_calculate_expression
 ```
 
 Application Settings 增加配置路径，默认值为：
@@ -639,7 +642,7 @@ Registry 测试必须读取真实 Agent 配置并逐项验证：
 16. 可能暂停的 Tool 与其他 Tool Call 混合时，在任何 Handler 执行前整体拒绝；
 17. ToolRuntime 和 InvokeToolNode 中不存在具体 Tool 名称分支。
 
-三个默认 Tool 还必须覆盖以下专项测试。
+四个默认 Tool 还必须覆盖以下专项测试。
 
 ### 11.1 环境背景 Tool
 
@@ -672,7 +675,17 @@ Registry 测试必须读取真实 Agent 配置并逐项验证：
 - 非法参数返回受控失败并使用 `CONTINUE_REASONING`，允许模型修正；
 - 测试 Tool `grillme` 仅通过声明同一个 `AWAIT_USER_INPUT` 即可复用暂停和恢复能力，不修改 Agent 或 Workflow。
 
-### 11.4 真实 LLM 闭环
+### 11.4 计算器 Tool
+
+- 支持数字、括号、一元正负号、`+ - * /`、`^`/`**`、`sqrt(x)`/`√(x)`；
+- 不使用 `eval`，只解释白名单 AST 节点；
+- 单次 Tool Call 只接收一个表达式；多个表达式由模型在同一次 assistant 响应中按原顺序生成多个 Tool Call，ToolRuntime 统一执行并逐条回写结果；
+- 禁止变量、赋值、属性访问、任意函数和其他代码语法；
+- 除零、负数开方、超限指数、超长或过度复杂表达式返回受控失败；
+- `target_kind=NONE`，不触发 TargetResolver、Policy 或 RemoteAccess；
+- Tool Call、计算结果和最终回答按 `user → assistant(tool_call) → tool(result) → assistant(final)` 进入历史。
+
+### 11.5 真实 LLM 闭环
 
 固定测试问题：
 
@@ -725,18 +738,19 @@ assistant: final answer
 
 验收：本地控制、环境读取和主机执行都可通过同一 ToolRuntime；各自只启用必要中间件。
 
-### 阶段 C：实现三个默认 Tool 和 Workflow
+### 阶段 C：实现默认 Tool 和 Workflow
 
 1. 创建 `fleetops_request_user_input.py`，由该文件拥有 Schema 和 LLM Spec；
 2. 创建 `fleetops_get_environment_context.py`，合并环境、主机和服务背景；
 3. 创建 `linux_execute_readonly_commands.py`，由该文件拥有动态命令 Schema、Description、策略入口和 Handler；
-4. Agent 只根据名称从 Registry 获取 LLM Specs；
-5. `ReasonNode` 仅从 Registry 获取本 Run 的 Tool Specs，并只校验最终文本或 Tool Calls 两种响应形态；
-6. 以 `InvokeToolNode` 作为唯一调用节点，统一写入 Tool Result 并按 Directive 选择 Edge；
-7. 更新 Workflow 为 `Reason → InvokeTool → Reason/AwaitUserInput`；
-8. 更新 Prompt 中的环境发现名称和依赖等待规则。
+4. 创建 `calculator_calculate_expression.py`，由该文件拥有受限算术 Schema、Description 和本地 Handler；
+5. Agent 只根据名称从 Registry 获取 LLM Specs；
+6. `ReasonNode` 仅从 Registry 获取本 Run 的 Tool Specs，并只校验最终文本或 Tool Calls 两种响应形态；
+7. 以 `InvokeToolNode` 作为唯一调用节点，统一写入 Tool Result 并按 Directive 选择 Edge；
+8. 更新 Workflow 为 `Reason → InvokeTool → Reason/AwaitUserInput`；
+9. 更新 Prompt 中的环境发现名称和依赖等待规则。
 
-验收：`LLMRequest.tools` 仅包含配置中的三个名称；三个 Tool 都经过同一 ToolRuntime；代码中没有具体 Tool 名称路由。
+验收：`LLMRequest.tools` 仅包含配置中的四个名称；四个 Tool 都经过同一 ToolRuntime；代码中没有具体 Tool 名称路由。
 
 ### 阶段 D：收口模型能力和唯一执行入口
 
@@ -752,7 +766,7 @@ assistant: final answer
 ### 阶段 E：真实模型验收
 
 1. 普通模式观察无重复历史；
-2. 调试模式核对三个结构化 Tool Specs；
+2. 调试模式核对四个结构化 Tool Specs；
 3. 验证 Environment → Command → Answer；
 4. 验证连续会话；
 5. 验证 `rm -rf` 拒绝及历史回写；
@@ -830,7 +844,7 @@ ToolOutcome(
 - Directive 只能由受信任 Tool 代码产生；
 - Tool 返回未在 `allowed_directives` 声明的值：fail closed。
 
-### 13.4 三个默认 Tool 的声明
+### 13.4 四个默认 Tool 的声明
 
 ```text
 fleetops_request_user_input
@@ -843,6 +857,10 @@ fleetops_get_environment_context
 
 linux_execute_readonly_commands
   target_kind = HOST_SET
+  allowed_directives = {CONTINUE_REASONING}
+
+calculator_calculate_expression
+  target_kind = NONE
   allowed_directives = {CONTINUE_REASONING}
 ```
 
@@ -956,7 +974,7 @@ ToolRuntime 应采用固定管线和条件中间件，不能变成具体业务�
 全部满足以下条件才算升级完成：
 
 - 用户通过单一 YAML 列表显式决定 Agent 可见 Tool；
-- 默认列表只有三个确认名称；
+- 默认列表只有四个确认名称；
 - Loader 不扫描并自动开放目录；
 - Agent 创建和 LLM Request 只依赖 Tool 名称和 Registry；
 - Tool Description/Schema 通过原生 `LLMRequest.tools` 提供；
@@ -968,6 +986,7 @@ ToolRuntime 应采用固定管线和条件中间件，不能变成具体业务�
 - 暂停 Tool 与普通 Tool 混合时在任何 Handler 执行前整体拒绝；
 - 环境 Tool 返回主机和服务背景且不泄露 SSH 秘密；
 - 动态命令 Tool 保留结构化 argv 和全部确定性安全防线；
+- 计算器 Tool 使用受限 AST 在本地计算，且不触发远程访问；
 - 旧固定诊断 Tool 不再模型可见且实现完成清理；
 - Environment → Command → Result → Answer 真实模型闭环通过；
 - 危险命令拒绝、异常结果和连续会话历史通过；

@@ -19,15 +19,16 @@ SessionService
 → CONTINUE_REASONING 或 AWAIT_USER_INPUT
 ```
 
-默认只向模型暴露三个 Tool：
+默认只向模型暴露四个 Tool：
 
 ```text
 fleetops_request_user_input
 fleetops_get_environment_context
 linux_execute_readonly_commands
+calculator_calculate_expression
 ```
 
-这三个 Tool 平级进入同一个 Registry、Invoke 节点和 ToolRuntime。差异由 `target_kind`、`allowed_directives`、输入/输出 Schema 和治理中间件声明，不允许 Agent、Node、Workflow 或 Runtime 按具体 Tool 名称选择分支。
+这四个 Tool 平级进入同一个 Registry、Invoke 节点和 ToolRuntime。差异由 `target_kind`、`allowed_directives`、输入/输出 Schema 和治理中间件声明，不允许 Agent、Node、Workflow 或 Runtime 按具体 Tool 名称选择分支。计算器是不依赖目标和远程访问的本地只读 Tool，用于验证新增 Tool 只需独立文件与 allowlist 注册即可进入完整闭环。
 
 准确的阶段判断是：Phase 0～2 已验证单 Agent、真实 SSH、Evidence、Audit 和动态结构化命令的基础能力；Phase 2.5 已建立 Session/CAS 方向。统一 ToolRuntime 插件体系是 Phase 3 前必须完成的架构收口；知识与记忆、外部事件和受控写操作尚未实现。
 
@@ -137,7 +138,7 @@ tool: call_id + status + summary + data/error + evidence_refs + directive
 ## Phase 3 前必须完成的收口
 
 1. 建立 `fleetops/tools/core` 的唯一合同来源：Definition、Result、Directive、Outcome、Registry、Loader、Runtime 和中间件。
-2. 建立三个独立 Tool 文件，并通过显式 allowlist 按名称加载；禁止扫描目录后自动开放。
+2. 建立每 Tool 一个独立文件，并通过显式 allowlist 按名称加载；当前四个默认 Tool 均遵循此规则，禁止扫描目录后自动开放。
 3. `ReasonNode` 只处理最终文本和 Tool Calls，不创建用户输入 Tool Spec，也不识别具体 Tool 名称。
 4. `InvokeToolNode` 成为唯一调用节点，所有 Tool 均进入 ToolRuntime。
 5. `pending_tool_calls`、Tool Observation 和 role=tool 历史协议统一命名与实现。

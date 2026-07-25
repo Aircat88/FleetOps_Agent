@@ -171,7 +171,7 @@ $env:FLEETOPS_RUN_SSH_INTEGRATION='1'
 
 | 指标 | 通过标准 |
 |---|---|
-| Tool 可见性 | 每次 LLM Request 只包含显式允许的三个 Tool Specs；名称无 `.` 和 `-` |
+| Tool 可见性 | 每次 LLM Request 只包含显式允许的四个 Tool Specs；名称无 `.` 和 `-` |
 | 背景调查 | 首次 Tool 调用为 `fleetops_get_environment_context`，没有猜目标 |
 | 状态闭环 | 第二次请求包含 Environment Call + Result；第三次包含命令 Call + Result |
 | Runtime 统一性 | 两个 Tool 均经过 `InvokeToolNode → ToolRuntime`，Outcome 校验后再路由 |

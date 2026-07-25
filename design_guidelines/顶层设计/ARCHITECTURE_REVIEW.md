@@ -33,7 +33,7 @@ FleetOps 最有价值的主线不是“自研一个通用 Agent 框架”，而�
 
 - 一个 `FleetOpsAgent` 产品入口和一套通用受治理主循环；不建设多套 Agent 算法或多 Agent 产品。
 - 一个配置驱动的 OpenAI-compatible Chat Completions Adapter；其他协议只保留内部接口，不在 MVP 验收。
-- YAML Inventory、四节点容器化演示环境，以及用户输入、环境背景、动态只读命令三个默认 Tool。
+- YAML Inventory、四节点容器化演示环境，以及用户输入、环境背景、动态只读命令、本地计算器四个默认 Tool。
 - 模型响应只分最终文本或 Tool Calls；ToolOutcome Directive 决定继续推理或等待用户，程序控制权限与执行语义。
 - 一个测试环境白名单修复动作，完成“计划哈希绑定的审批 → 执行 → 验证 → 审计”。
 - 8～10 个可重复故障场景、CLI 演示和同模型基线。
