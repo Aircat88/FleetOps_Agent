@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TypeVar
 
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.agent_runtime.tools.invoker import ToolInvoker
+from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.runner import WorkflowRunner
@@ -26,7 +26,7 @@ StateT = TypeVar("StateT")
 class AgentRuntime:
     runner: WorkflowRunner
     llm: LLMClient
-    tools: ToolInvoker
+    tools: ToolRuntime
     llm_retry: LLMRetryPolicy = LLMRetryPolicy()
 
     def _validate_admission(

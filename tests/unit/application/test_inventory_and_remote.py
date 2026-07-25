@@ -7,7 +7,7 @@ import asyncssh
 import pytest
 from pydantic import BaseModel
 
-from fleetops.agent_runtime.tools.types import ToolDefinition, ToolRisk
+from fleetops.tools.core.types import ToolDefinition, ToolRisk
 from fleetops.application.ports.remote_access import RemoteAccessError, RemoteCommand
 from fleetops.application.ports.target_resolver import TargetResolutionError
 from fleetops.application.services.inventory_service import (

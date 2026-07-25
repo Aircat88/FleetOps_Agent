@@ -17,10 +17,8 @@ from fleetops.agent_runtime.events import (
     RuntimeEvent,
 )
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
-from fleetops.agent_runtime.tools.types import ToolStatus
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agents.fleetops.agent import AGENT_ID, AGENT_VERSION
-from fleetops.agents.fleetops.nodes import request_user_input_spec
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.state import FleetOpsAgentState
@@ -30,9 +28,10 @@ from fleetops.bootstrap.application import (
     build_fleetops_application,
 )
 from fleetops.bootstrap.runtime import build_llm_client, new_run_context
-from fleetops.capabilities.builtin.linux.schemas import (
+from fleetops.tools.builtin.linux_execute_readonly_commands import (
     ExecuteReadOnlyCommandsInput,
 )
+from fleetops.tools.core.types import ToolStatus
 from fleetops.config.llm import LLMSettings
 from fleetops.llm.client import LLMClient
 from fleetops.llm.types import (
@@ -81,12 +80,8 @@ class LiveTracePrinter:
         if not self.debug:
             return
         self.heading("本次运行对模型可见的 Tool Specs")
-        specs = (
-            request_user_input_spec(),
-            *(
-                definition.to_llm_spec()
-                for definition in application.runtime.toolset.definitions
-            ),
+        specs = application.runtime.registry.get_llm_specs(
+            application.runtime.toolset.names
         )
         self.json_value(
             [spec.model_dump(mode="json") for spec in specs]
@@ -281,8 +276,7 @@ async def run_rm_history_probe(
         update={
             "query": user_message.content,
             "messages": state.messages + (user_message, assistant_message),
-            "pending_capability_calls": (call,),
-            "executed_call_keys": (),
+            "pending_tool_calls": (call,),
             "awaiting_user_input": None,
             "final_answer": None,
             "error_code": None,
@@ -291,9 +285,9 @@ async def run_rm_history_probe(
     )
     trace.observe_history(prepared.messages, source="安全探针追加到历史")
     if trace.debug:
-        trace.heading("安全探针调用真实 InvokeCapabilityNode / ToolGateway")
+        trace.heading("安全探针调用真实 InvokeToolNode / ToolRuntime")
 
-    invoke_node = application.agent.workflow.nodes["invoke_capability"]
+    invoke_node = application.agent.workflow.nodes["invoke_tool"]
     invoked = await invoke_node.run(
         prepared,
         NodeContext(
@@ -308,9 +302,9 @@ async def run_rm_history_probe(
     if (
         observation.tool_name != DANGEROUS_TOOL
         or observation.status not in {ToolStatus.FAILED, ToolStatus.DENIED}
-        or observation.error_code != "invalid_arguments"
+        or observation.error_code != "command_not_allowed"
     ):
-        raise RuntimeError("rm safety probe was not rejected as invalid_arguments")
+        raise RuntimeError("rm safety probe was not rejected by read-only policy")
     if trace.debug:
         trace.line("安全探针结果：PASS。rm -rf 未到达 SSH，拒绝结果已写入历史。")
 

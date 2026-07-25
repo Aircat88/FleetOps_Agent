@@ -91,7 +91,7 @@ def fake_client(completions: FakeCompletions):
 
 
 def provider_response():
-    function = SimpleNamespace(name="linux_service_status", arguments='{"bad":')
+    function = SimpleNamespace(name="test_status", arguments='{"bad":')
     tool_call = SimpleNamespace(id="call-1", function=function)
     message = SimpleNamespace(content="text too", tool_calls=[tool_call])
     choice = SimpleNamespace(message=message, finish_reason="tool_calls")
@@ -114,7 +114,7 @@ async def test_adapter_maps_chat_completions_without_repairing_arguments():
         clock=iter([1.0, 1.025]).__next__,
     )
     tool = LLMToolSpec(
-        name="linux_service_status",
+        name="test_status",
         description="status",
         input_schema={"type": "object"},
     )

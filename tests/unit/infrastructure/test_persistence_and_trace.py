@@ -7,7 +7,7 @@ import json
 import pytest
 
 from fleetops.agent_runtime.events import RuntimeEvent, RuntimeEventType
-from fleetops.agent_runtime.tools.types import TargetResult, ToolStatus
+from fleetops.tools.core.types import TargetResult, ToolStatus
 from fleetops.application.ports.audit import AuditEvent, AuditRecord
 from fleetops.application.ports.evidence import EvidenceMetadata
 from fleetops.infrastructure.audit.jsonl import JsonlAuditPort

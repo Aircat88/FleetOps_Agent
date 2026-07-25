@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from fleetops.agent_runtime.tools.types import ToolStatus
+from fleetops.tools.core.types import ToolDirective, ToolStatus, UserInputRequest
 
 
 class ChatTurn(BaseModel):
@@ -38,22 +38,6 @@ class FleetOpsRequest(BaseModel):
     def reject_whitespace(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("value must not be blank")
-        return value
-
-
-class UserInputRequest(BaseModel):
-    """Structured payload for the request-user-input control route."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    question: str = Field(min_length=1, max_length=1000)
-    missing_fields: tuple[str, ...] = ()
-
-    @field_validator("question")
-    @classmethod
-    def reject_blank_question(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("question must not be blank")
         return value
 
 
@@ -109,6 +93,7 @@ class CapabilityResultPayload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     status: ToolStatus
+    directive: ToolDirective
     summary: str
     data: dict[str, Any] = Field(default_factory=dict)
     error_code: str | None = None

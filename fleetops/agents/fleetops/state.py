@@ -16,10 +16,9 @@ class FleetOpsAgentState(BaseModel):
     query: str
     environment_id: str
     messages: tuple[LLMMessage, ...]
-    pending_capability_calls: tuple[LLMToolCall, ...] = ()
+    pending_tool_calls: tuple[LLMToolCall, ...] = ()
     capability_observations: tuple[CapabilityObservation, ...] = ()
     evidence_refs: tuple[str, ...] = ()
-    executed_call_keys: tuple[str, ...] = ()
     awaiting_user_input: UserInputRequest | None = None
     final_answer: str | None = None
     error_code: str | None = None

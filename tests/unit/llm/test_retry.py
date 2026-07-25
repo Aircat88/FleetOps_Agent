@@ -9,7 +9,7 @@ from fleetops.llm.errors import LLMCallError, LLMErrorCategory, LLMErrorInfo
 from fleetops.llm.retry import LLMRetryPolicy
 from fleetops.llm.types import FinishReason, LLMMessage, LLMRequest, LLMResponse, LLMRole
 from fleetops.testing.fake_llm import FakeLLM
-from fleetops.testing.fake_tool import FakeToolInvoker
+from fleetops.testing.fake_tool import FakeToolRuntime
 from tests.conftest import make_context
 
 
@@ -52,7 +52,7 @@ async def test_retryable_failure_succeeds_within_bound(category):
     run, sink = make_context()
     node = NodeContext(
         run=run,
-        tools=FakeToolInvoker([]),
+        tools=FakeToolRuntime([]),
         _llm=llm,
         _llm_retry=LLMRetryPolicy((0.0, 0.0)),
     )
@@ -71,7 +71,7 @@ async def test_non_retryable_failure_fails_immediately():
     failure = error(LLMErrorCategory.AUTHENTICATION, retryable=False)
     llm = FakeLLM([failure])
     run, _ = make_context()
-    node = NodeContext(run=run, tools=FakeToolInvoker([]), _llm=llm)
+    node = NodeContext(run=run, tools=FakeToolRuntime([]), _llm=llm)
 
     with pytest.raises(LLMCallError) as caught:
         await node.call_llm(request())
@@ -87,7 +87,7 @@ async def test_retry_exhaustion_stops_after_two_retries():
     run, _ = make_context()
     node = NodeContext(
         run=run,
-        tools=FakeToolInvoker([]),
+        tools=FakeToolRuntime([]),
         _llm=llm,
         _llm_retry=LLMRetryPolicy((0.0, 0.0)),
     )
@@ -116,7 +116,7 @@ async def test_cancellation_interrupts_retry_wait():
     run, sink = make_context()
     node = NodeContext(
         run=run,
-        tools=FakeToolInvoker([]),
+        tools=FakeToolRuntime([]),
         _llm=llm,
         _llm_retry=LLMRetryPolicy((30.0,), max_retry_delay=30.0),
     )

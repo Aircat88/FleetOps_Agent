@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from fleetops.agent_runtime.tools.types import ToolDefinition
+from fleetops.tools.core.types import ToolDefinition
 from fleetops.application.ports.policy import (
     PolicyDecision,
     PolicyDisposition,

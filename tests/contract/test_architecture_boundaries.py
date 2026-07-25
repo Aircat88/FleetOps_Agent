@@ -62,3 +62,34 @@ def test_session_boundaries_keep_runtime_agent_and_cli_responsibilities_separate
         "tool_names",
         "run_audit",
     }
+
+
+def test_tool_runtime_nodes_and_workflow_never_route_by_concrete_tool_name():
+    paths = (
+        Path("fleetops/tools/core/runtime.py"),
+        Path("fleetops/agents/fleetops/nodes.py"),
+        Path("fleetops/agents/fleetops/workflow.py"),
+    )
+    source = "\n".join(path.read_text(encoding="utf-8") for path in paths)
+    for name in (
+        "fleetops_request_user_input",
+        "fleetops_get_environment_context",
+        "linux_execute_readonly_commands",
+    ):
+        assert name not in source
+
+
+def test_concrete_tools_do_not_import_each_other_and_have_one_factory_each():
+    builtin = Path("fleetops/tools/builtin")
+    modules = tuple(
+        path for path in builtin.glob("*.py") if path.name != "__init__.py"
+    )
+    assert {path.stem for path in modules} == {
+        "fleetops_request_user_input",
+        "fleetops_get_environment_context",
+        "linux_execute_readonly_commands",
+    }
+    for path in modules:
+        source = path.read_text(encoding="utf-8")
+        assert "fleetops.tools.builtin." not in source
+        assert source.count("def create_tool(") == 1

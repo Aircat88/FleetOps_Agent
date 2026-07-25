@@ -83,8 +83,8 @@ class ScriptedFleetOpsLLM:
                 response(
                     tool_calls=(
                         LLMToolCall(
-                            id="inventory-1",
-                            name="inventory_list_hosts",
+                            id="environment-1",
+                            name="fleetops_get_environment_context",
                             arguments_json="{}",
                         ),
                     )
@@ -140,10 +140,10 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
     try:
         outcome = await application.agent.run(
             FleetOpsRequest(
-                query=(
-                    "请实际调查当前 demo 环境中每台受管理容器的基础信息。"
-                    "先查询 Inventory，再生成必要的只读诊断命令执行。"
-                ),
+                    query=(
+                        "请实际调查当前 demo 环境中每台受管理容器的基础信息。"
+                        "先获取可信环境背景，再生成必要的只读诊断命令执行。"
+                    ),
                 environment_id="demo",
             ),
             context,
@@ -154,13 +154,13 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
     assert outcome.status is RunStatus.COMPLETED
     assert outcome.state.response is not None
     assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
-    assert len(outcome.state.evidence_refs) == 2
+    assert len(outcome.state.evidence_refs) == 1
     assert [item.tool_name for item in outcome.state.capability_observations] == [
-        "inventory_list_hosts",
+        "fleetops_get_environment_context",
         "linux_execute_readonly_commands",
     ]
-    assert llm.requests[1].messages[-2].tool_calls[0].name == "inventory_list_hosts"
-    assert llm.requests[1].messages[-1].tool_call_id == "inventory-1"
+    assert llm.requests[1].messages[-2].tool_calls[0].name == "fleetops_get_environment_context"
+    assert llm.requests[1].messages[-1].tool_call_id == "environment-1"
     assert (
         llm.requests[2].messages[-2].tool_calls[0].name
         == "linux_execute_readonly_commands"

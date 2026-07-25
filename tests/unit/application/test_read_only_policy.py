@@ -1,7 +1,7 @@
 import pytest
 from pydantic import BaseModel
 
-from fleetops.agent_runtime.tools.types import ToolDefinition, ToolRisk
+from fleetops.tools.core.types import ToolDefinition, ToolRisk
 from fleetops.application.ports.policy import PolicyDisposition
 from fleetops.application.services.read_only_policy import ReadOnlyFleetOpsPolicy
 

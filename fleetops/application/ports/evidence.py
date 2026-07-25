@@ -6,7 +6,7 @@ from typing import NewType, Protocol
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from fleetops.agent_runtime.events import JSONValue
-from fleetops.agent_runtime.tools.types import TargetResult
+from fleetops.tools.core.types import TargetResult
 
 EvidenceRef = NewType("EvidenceRef", str)
 

@@ -26,7 +26,7 @@ from fleetops.llm.types import (
     TokenUsage,
 )
 from fleetops.testing.fake_llm import FakeLLM
-from fleetops.testing.fake_tool import FakeToolInvoker
+from fleetops.testing.fake_tool import FakeToolRuntime
 from tests.conftest import make_context, make_spec
 
 
@@ -63,7 +63,7 @@ def context_for(definition, *, limits=None, fake_llm=None):
     context, sink = make_context(spec=spec, limits=limits)
     node_context = NodeContext(
         run=context,
-        tools=FakeToolInvoker([]),
+        tools=FakeToolRuntime([]),
         _llm=fake_llm or llm(),
     )
     return context, sink, node_context
@@ -211,7 +211,7 @@ async def test_cancellation_token_cancels_running_workflow_and_propagates():
         "test.workflow", "v1", "block", {"block": node}, {("block", "done"): END}
     )
     context, sink, _ = context_for(definition)
-    runtime = AgentRuntime(WorkflowRunner(), llm(), FakeToolInvoker([]))
+    runtime = AgentRuntime(WorkflowRunner(), llm(), FakeToolRuntime([]))
     task = asyncio.create_task(runtime.run_workflow(definition, State(), context))
     await started.wait()
     context.cancellation.cancel()
@@ -229,7 +229,7 @@ async def test_external_task_cancel_has_same_semantics():
         "test.workflow", "v1", "block", {"block": node}, {("block", "done"): END}
     )
     context, sink, _ = context_for(definition)
-    runtime = AgentRuntime(WorkflowRunner(), llm(), FakeToolInvoker([]))
+    runtime = AgentRuntime(WorkflowRunner(), llm(), FakeToolRuntime([]))
     task = asyncio.create_task(runtime.run_workflow(definition, State(), context))
     await started.wait()
     task.cancel()
@@ -249,7 +249,7 @@ async def test_runtime_rejects_snapshot_mismatch_before_run_started():
         {("node", "done"): END},
     )
     context, sink = make_context()
-    runtime = AgentRuntime(WorkflowRunner(), llm(), FakeToolInvoker([]))
+    runtime = AgentRuntime(WorkflowRunner(), llm(), FakeToolRuntime([]))
     with pytest.raises(RuntimeConfigurationError):
         await runtime.run_workflow(definition, State(), context)
     assert sink.events == []

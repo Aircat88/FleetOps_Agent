@@ -9,7 +9,7 @@ from typing import Generic, Protocol, TypeVar
 from fleetops.agent_runtime.budgets import BudgetExceeded
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.agent_runtime.tools.invoker import ToolInvoker
+from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.agent_runtime.workflow.types import NodeResult
 from fleetops.context.protocol_sanitizer import sanitize_tool_protocol
 from fleetops.llm.client import LLMClient
@@ -29,7 +29,7 @@ class WorkflowNode(Protocol, Generic[StateT]):
 @dataclass(slots=True)
 class NodeContext:
     run: RunContext
-    tools: ToolInvoker
+    tools: ToolRuntime
     _llm: LLMClient
     _llm_retry: LLMRetryPolicy = LLMRetryPolicy()
 

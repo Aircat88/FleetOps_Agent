@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 from fleetops.agent_runtime.agent import AgentDescriptor
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.agent_runtime.runtime import AgentRuntime
-from fleetops.agent_runtime.tools.types import ToolDefinition
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
 from fleetops.agent_runtime.workflow.types import RunOutcome, RuntimeConfigurationError
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
@@ -18,9 +16,10 @@ from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.agents.fleetops.workflow import build_fleetops_workflow
 from fleetops.application.services.run_audit import RunAuditService
 from fleetops.llm.types import LLMMessage, LLMRole
+from fleetops.tools.core.registry import ToolRegistry
 
 AGENT_ID = "fleetops"
-AGENT_VERSION = "2.0.0"
+AGENT_VERSION = "3.0.0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,18 +33,17 @@ class FleetOpsAgent:
     def create(
         cls,
         runtime: AgentRuntime,
-        tool_definitions: Iterable[ToolDefinition],
+        tool_names: tuple[str, ...],
+        tool_registry: ToolRegistry,
         assembler: FleetOpsContextAssembler,
         run_audit: RunAuditService | None = None,
     ) -> FleetOpsAgent:
-        definitions = tuple(sorted(tool_definitions, key=lambda item: item.name))
-        names = tuple(item.name for item in definitions)
-        if len(set(names)) != len(names):
-            raise ValueError("FleetOpsAgent tool definitions must be unique")
-        specs = tuple(item.to_llm_spec() for item in definitions)
+        names = tuple(sorted(tool_names))
+        if names != tool_registry.snapshot().names:
+            raise ValueError("Agent Tool names must match the frozen Registry")
         return cls(
             runtime=runtime,
-            workflow=build_fleetops_workflow(specs, assembler),
+            workflow=build_fleetops_workflow(tool_registry, names, assembler),
             tool_names=names,
             run_audit=run_audit,
         )
@@ -112,8 +110,7 @@ class FleetOpsAgent:
                 "query": user_input,
                 "messages": state.messages
                 + (LLMMessage(role=LLMRole.USER, content=user_input),),
-                "pending_capability_calls": (),
-                "executed_call_keys": (),
+                "pending_tool_calls": (),
                 "awaiting_user_input": None,
                 "final_answer": None,
                 "error_code": None,

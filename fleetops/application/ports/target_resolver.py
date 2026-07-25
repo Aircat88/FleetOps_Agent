@@ -5,7 +5,7 @@ from typing import Protocol
 from pydantic import BaseModel
 
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.agent_runtime.tools.types import ToolDefinition
+from fleetops.tools.core.types import ToolDefinition
 
 
 class TargetResolutionError(Exception):
@@ -21,4 +21,3 @@ class TargetResolver(Protocol):
         validated_input: BaseModel,
         run: RunContext,
     ) -> tuple[str, ...]: ...
-

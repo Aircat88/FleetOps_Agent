@@ -17,7 +17,7 @@ from fleetops.context.types import (
     Sensitivity,
     TrustLevel,
 )
-from fleetops.agent_runtime.tools.types import ToolResult
+from fleetops.tools.core.types import ToolDirective, ToolOutcome, ToolResult
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.config.context import ContextSettings
 
@@ -120,12 +120,12 @@ def test_truncated_tool_result_remains_valid_json():
             max_packet_chars=500,
         )
     )
-    content, truncated = assembler.project_tool_result(
-        ToolResult.success(
+    content, truncated = assembler.project_tool_outcome(
+        ToolOutcome(ToolResult.success(
             "large result",
             data={"stdout": "0123456789" * 1000},
             evidence_refs=("ev-large",),
-        )
+        ), ToolDirective.CONTINUE_REASONING)
     )
 
     payload = json.loads(content)

@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from fleetops.agent_runtime.events import JSONValue
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.agent_runtime.tools.types import TargetResult, ToolDefinition
+from fleetops.tools.core.types import TargetResult, ToolDefinition
 from fleetops.application.ports.audit import (
     AuditRecord,
     RunAuditRecord,

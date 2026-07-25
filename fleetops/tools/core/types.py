@@ -1,10 +1,4 @@
-"""Typed Tool definitions, intents, execution requests, and results.
-
-Adapted from internal reference:
-design_guidelines/参考代码/hello_agents/tools/response.py and errors.py.
-FleetOps changes: complete status invariants, typed schemas, target-level results,
-evidence references, and a strict separation between intent and execution.
-"""
+"""Authoritative contracts shared by every FleetOps Tool."""
 
 from __future__ import annotations
 
@@ -12,15 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from fleetops.agent_runtime.events import JSONValue
 from fleetops.llm.types import LLMToolSpec
-
-if TYPE_CHECKING:
-    from fleetops.agent_runtime.tools.invoker import ToolHandler
 
 
 class ToolStatus(StrEnum):
@@ -38,8 +29,14 @@ class ToolRisk(StrEnum):
 
 
 class ToolTargetKind(StrEnum):
-    HOST_SET = "host_set"
+    NONE = "none"
     ENVIRONMENT = "environment"
+    HOST_SET = "host_set"
+
+
+class ToolDirective(StrEnum):
+    CONTINUE_REASONING = "continue_reasoning"
+    AWAIT_USER_INPUT = "await_user_input"
 
 
 class ToolErrorCategory(StrEnum):
@@ -50,6 +47,20 @@ class ToolErrorCategory(StrEnum):
     REMOTE_EXECUTION = "remote_execution"
     INTERNAL = "internal"
     CANCELLED = "cancelled"
+
+
+class UserInputRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    question: str = Field(min_length=1, max_length=1000)
+    missing_fields: tuple[str, ...] = ()
+
+    @field_validator("question")
+    @classmethod
+    def reject_blank_question(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question must not be blank")
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,12 +195,7 @@ class ToolResult:
         )
 
     @classmethod
-    def denied(
-        cls,
-        error: ToolErrorInfo,
-        *,
-        summary: str | None = None,
-    ) -> ToolResult:
+    def denied(cls, error: ToolErrorInfo, *, summary: str | None = None) -> ToolResult:
         return cls(
             ToolStatus.DENIED,
             summary or error.safe_message,
@@ -219,6 +225,12 @@ class ToolResult:
 _TOOL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 
 
+def validate_tool_name(name: str) -> str:
+    if not _TOOL_NAME_PATTERN.fullmatch(name):
+        raise ValueError(f"invalid tool name: {name}")
+    return name
+
+
 @dataclass(frozen=True, slots=True)
 class ToolDefinition:
     name: str
@@ -232,12 +244,14 @@ class ToolDefinition:
     risk: ToolRisk
     timeout_seconds: float
     target_kind: ToolTargetKind = ToolTargetKind.HOST_SET
+    allowed_directives: frozenset[ToolDirective] = frozenset(
+        {ToolDirective.CONTINUE_REASONING}
+    )
     max_attempts: int = 1
 
     def __post_init__(self) -> None:
-        if not _TOOL_NAME_PATTERN.fullmatch(self.name):
-            raise ValueError("invalid tool name")
-        if not self.description:
+        validate_tool_name(self.name)
+        if not self.description.strip():
             raise ValueError("tool description must not be empty")
         if not issubclass(self.input_model, BaseModel) or not issubclass(
             self.output_model, BaseModel
@@ -245,6 +259,8 @@ class ToolDefinition:
             raise TypeError("tool schemas must be Pydantic BaseModel classes")
         if self.timeout_seconds <= 0:
             raise ValueError("tool timeout must be positive")
+        if not self.allowed_directives:
+            raise ValueError("allowed_directives must not be empty")
         if not 1 <= self.max_attempts <= 3:
             raise ValueError("max_attempts must be between 1 and 3")
         if not self.read_only and (
@@ -255,6 +271,13 @@ class ToolDefinition:
             )
         if self.max_attempts > 1 and not (self.read_only and self.idempotent):
             raise ValueError("retries require a read-only idempotent tool")
+
+    @property
+    def may_suspend(self) -> bool:
+        return any(
+            directive is not ToolDirective.CONTINUE_REASONING
+            for directive in self.allowed_directives
+        )
 
     def to_llm_spec(self) -> LLMToolSpec:
         return LLMToolSpec(
@@ -277,20 +300,37 @@ class ToolCallIntent:
 
 
 @dataclass(frozen=True, slots=True)
-class ToolExecutionRequest:
-    intent: ToolCallIntent
-    definition: ToolDefinition
-    input: BaseModel
+class ToolExecutionContext:
+    run_id: str
+    actor_id: str
+    environment_id: str
     target_ids: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        if self.intent.tool_name != self.definition.name:
-            raise ValueError("intent and definition names do not match")
-        if not self.target_ids:
-            raise ValueError("execution request requires at least one target")
+    attempt: int
 
 
 @dataclass(frozen=True, slots=True)
-class ToolRegistration:
-    definition: ToolDefinition
-    handler: ToolHandler
+class ToolHandlerOutput:
+    data: Mapping[str, Any]
+    model_text: str = field(repr=False)
+    raw_output: str | None = field(default=None, repr=False)
+    target_results: tuple[TargetResult, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ToolHandlerOutcome:
+    output: ToolHandlerOutput
+    directive: ToolDirective
+    directive_payload: BaseModel | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolOutcome:
+    result: ToolResult
+    directive: ToolDirective
+    directive_payload: BaseModel | None = None
+
+
+class TransportError(Exception):
+    def __init__(self, safe_message: str = "Tool transport failed") -> None:
+        self.safe_message = safe_message
+        super().__init__(safe_message)

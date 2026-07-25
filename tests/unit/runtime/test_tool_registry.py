@@ -1,0 +1,62 @@
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from fleetops.application.services.inventory_service import InventoryService
+from fleetops.config.agent_tools import AgentToolConfig, load_agent_tool_config
+from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
+from fleetops.tools.core.dependencies import ToolDependencies
+from fleetops.tools.core.loader import ToolLoadError, ToolLoader
+from fleetops.tools.core.registry import DuplicateToolError, ToolRegistry
+from fleetops.tools.builtin.fleetops_request_user_input import RequestUserInputTool
+
+
+def dependencies() -> ToolDependencies:
+    inventory = InventoryService(
+        YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
+    )
+    return ToolDependencies(inventory=inventory, remote_access=object())  # type: ignore[arg-type]
+
+
+def test_real_allowlist_loads_exactly_three_frozen_tools():
+    config = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
+    registry = ToolLoader().load(config.tools, dependencies())
+
+    assert registry.frozen is True
+    assert registry.snapshot().names == tuple(sorted(config.tools))
+    assert {item.name for item in registry.get_llm_specs(registry.snapshot().names)} == set(config.tools)
+    for name in config.tools:
+        registration = registry.resolve(name)
+        assert registration is not None
+        assert registration.definition.name == registration.tool.name == name
+        assert registration.definition.input_model.model_json_schema()["type"] == "object"
+
+
+def test_registry_rejects_duplicate_and_mutation_after_freeze():
+    registry = ToolRegistry()
+    registry.register(RequestUserInputTool())
+    with pytest.raises(DuplicateToolError):
+        registry.register(RequestUserInputTool())
+    registry.freeze()
+    with pytest.raises(RuntimeError):
+        registry.register(RequestUserInputTool())
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"schema_version": 2, "agent_id": "fleetops", "tools": ["valid_tool"]},
+        {"schema_version": 1, "agent_id": "other", "tools": ["valid_tool"]},
+        {"schema_version": 1, "agent_id": "fleetops", "tools": ["valid_tool", "valid_tool"]},
+        {"schema_version": 1, "agent_id": "fleetops", "tools": ["Invalid.Tool"]},
+    ],
+)
+def test_agent_tool_config_fails_closed(payload):
+    with pytest.raises(ValidationError):
+        AgentToolConfig.model_validate(payload)
+
+
+def test_loader_does_not_scan_or_load_unknown_names():
+    with pytest.raises(ToolLoadError):
+        ToolLoader().load(("unknown_tool",), dependencies())

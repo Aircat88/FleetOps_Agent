@@ -5,7 +5,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from fleetops.agent_runtime.tools.types import ToolDefinition
+from fleetops.tools.core.types import ToolDefinition
 
 
 class PolicyDisposition(StrEnum):
@@ -34,4 +34,3 @@ class PolicyEvaluator(Protocol):
         target_ids: tuple[str, ...],
         validated_input: BaseModel,
     ) -> PolicyDecision: ...
-

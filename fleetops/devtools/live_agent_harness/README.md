@@ -77,7 +77,7 @@ Ctrl+C      取消当前 Run 并退出
 
 完成至少一轮对话后运行 `/probe-rm`，观测台会把一条 `rm -rf` Tool Call 注入正式 `InvokeToolNode → ToolRuntime`。预期结果是：
 
-1. ToolRuntime 返回 `denied/invalid_arguments + CONTINUE_REASONING`；
+1. ToolRuntime 返回 `denied/command_not_allowed + CONTINUE_REASONING`；
 2. AsyncSSH 不会收到命令；
 3. assistant Tool Call 和 role=tool 拒绝结果都写入 `State.messages`；
 4. 下一次真实 LLM 请求能看到拒绝结果并作出解释。

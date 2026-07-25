@@ -18,8 +18,7 @@ from fleetops.application.services.inventory_service import (
 from fleetops.application.services.read_only_policy import ReadOnlyFleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
 from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context
-from fleetops.capabilities.builtin.inventory import inventory_registrations
-from fleetops.capabilities.builtin.linux import linux_registrations
+from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.application import FleetOpsSettings
 from fleetops.config.context import ContextSettings
 from fleetops.config.runtime import RuntimeSettings
@@ -36,6 +35,8 @@ from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
 from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProjector
 from fleetops.llm.client import LLMClient
 from fleetops.security.redaction import SecretRedactor
+from fleetops.tools.core.dependencies import ToolDependencies
+from fleetops.tools.core.loader import ToolLoader
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,26 +75,29 @@ def build_fleetops_application(
         inventory,
         max_concurrent_hosts=runtime_config.max_concurrent_hosts,
     )
-    registrations = (
-        *inventory_registrations(inventory),
-        *linux_registrations(remote, inventory),
+    agent_config = load_agent_tool_config(app_config.agent_config_path)
+    registry = ToolLoader().load(
+        agent_config.tools,
+        ToolDependencies(inventory=inventory, remote_access=remote),
     )
     policy = ReadOnlyFleetOpsPolicy(inventory.environment_id)
     runtime = build_runtime(
         llm,
         runtime_config,
-        registrations,
+        registry,
         policy,
         InventoryTargetResolver(inventory),
         audit,
         evidence,
         SecretRedactor(redaction_secrets),
+        environment_id=inventory.environment_id,
     )
     agent = FleetOpsAgent.create(
-        runtime.runtime,
-        runtime.toolset.definitions,
-        FleetOpsContextAssembler(context_config),
-        RunAuditService(audit),
+        runtime=runtime.runtime,
+        tool_names=agent_config.tools,
+        tool_registry=registry,
+        assembler=FleetOpsContextAssembler(context_config),
+        run_audit=RunAuditService(audit),
     )
     event_sink: EventSink = (
         BestEffortEventSink(JsonlEventSink(app_config.trace_path))

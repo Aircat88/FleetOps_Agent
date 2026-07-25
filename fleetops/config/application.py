@@ -14,8 +14,8 @@ class FleetOpsSettings(BaseSettings):
     )
 
     inventory_path: Path = Path("infra/demo/inventory/demo.yaml")
+    agent_config_path: Path = Path("config/agents/fleetops.yaml")
     evidence_root: Path = Path("evidence")
     audit_path: Path = Path("audit/audit.jsonl")
     trace_path: Path = Path("trace/runtime.jsonl")
     trace_enabled: bool = True
-

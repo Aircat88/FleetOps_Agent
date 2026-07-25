@@ -11,7 +11,7 @@ import re
 from uuid import uuid4
 
 from fleetops.agent_runtime.events import JSONValue
-from fleetops.agent_runtime.tools.types import TargetResult
+from fleetops.tools.core.types import TargetResult
 from fleetops.application.ports.evidence import EvidenceMetadata, EvidenceRef
 
 

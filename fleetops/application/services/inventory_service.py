@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.agent_runtime.tools.types import ToolDefinition, ToolTargetKind
+from fleetops.tools.core.types import ToolDefinition
 from fleetops.application.ports.target_resolver import (
     TargetResolutionError,
     TargetResolver,
@@ -86,8 +86,6 @@ class InventoryTargetResolver(TargetResolver):
     ) -> tuple[str, ...]:
         if run.spec.environment_id != self._inventory.environment_id:
             raise TargetResolutionError("Tool environment is not in inventory")
-        if definition.target_kind is ToolTargetKind.ENVIRONMENT:
-            return (f"environment:{self._inventory.environment_id}",)
         payload = validated_input.model_dump()
         raw = payload.get("target_ids")
         if not isinstance(raw, (tuple, list)) or not raw:

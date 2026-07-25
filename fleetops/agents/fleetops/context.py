@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from fleetops.agent_runtime.tools.types import ToolResult
+from fleetops.tools.core.types import ToolOutcome
 from fleetops.agents.fleetops.schemas import CapabilityResultPayload
 from fleetops.config.context import ContextSettings
 from fleetops.context.token_counter import HeuristicTokenEstimator
@@ -15,9 +15,11 @@ class FleetOpsContextAssembler:
         self._settings = settings
         self._estimator = HeuristicTokenEstimator()
 
-    def project_tool_result(self, result: ToolResult) -> tuple[str, bool]:
+    def project_tool_outcome(self, outcome: ToolOutcome) -> tuple[str, bool]:
+        result = outcome.result
         payload = CapabilityResultPayload(
             status=result.status,
+            directive=outcome.directive,
             summary=result.summary,
             data=dict(result.data),
             error_code=result.error.code if result.error else None,
@@ -45,6 +47,7 @@ class FleetOpsContextAssembler:
                 excerpt = ""
             preview = {
                 "status": payload["status"],
+                "directive": payload["directive"],
                 "summary": "Tool result was truncated; use evidence_refs for the canonical result.",
                 "data": {
                     "truncated": True,
