@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
+from contextlib import suppress
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import re
 import time
 from typing import Any
 
@@ -79,15 +83,42 @@ def _retry_after(exc: Exception) -> float | None:
     headers = getattr(response, "headers", None)
     if headers is None and isinstance(response, Mapping):
         headers = response.get("headers")
-    if headers:
-        value = headers.get("retry-after") or headers.get("Retry-After")
-        if value is not None:
-            try:
-                parsed = float(value)
-                return parsed if parsed >= 0 else None
-            except (TypeError, ValueError):
-                return None
-    return None
+    if not headers:
+        return None
+
+    def header_value(name: str) -> Any:
+        if hasattr(headers, "get"):
+            value = headers.get(name) or headers.get(name.title())
+            if value is not None:
+                return value
+        if isinstance(headers, Mapping):
+            for key, value in headers.items():
+                if isinstance(key, str) and key.lower() == name.lower():
+                    return value
+        return None
+
+    with suppress(TypeError, ValueError):
+        retry_ms = header_value("retry-after-ms")
+        if retry_ms is not None:
+            seconds = float(retry_ms) / 1000.0
+            return seconds if seconds >= 0 else None
+
+    retry_after = header_value("retry-after")
+    if retry_after is None:
+        return None
+    text = str(retry_after).strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return float(text)
+    try:
+        retry_at = parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=timezone.utc)
+    remaining = (retry_at - datetime.now(retry_at.tzinfo)).total_seconds()
+    return max(0.0, remaining)
 
 
 def _map_error(exc: Exception) -> LLMCallError:

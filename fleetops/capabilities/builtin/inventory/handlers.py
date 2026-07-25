@@ -26,8 +26,17 @@ class InventoryHandlers:
         del request, execution
         output = ListHostsOutput(
             environment_id=self._inventory.environment_id,
+            environment_name=self._inventory.inventory.environment.name,
+            environment_kind=self._inventory.inventory.environment.kind,
             hosts=tuple(
-                InventoryHost(id=host.id, role=host.role, labels=host.labels)
+                InventoryHost(
+                    id=host.id,
+                    address=host.address,
+                    port=host.port,
+                    network_address=host.network_address,
+                    role=host.role,
+                    labels=host.labels,
+                )
                 for host in self._inventory.inventory.hosts
             ),
         )
@@ -76,4 +85,3 @@ class InventoryHandlers:
             host_ids=tuple(instance.host_id for instance in service.instances),
             depends_on=service.depends_on,
         )
-

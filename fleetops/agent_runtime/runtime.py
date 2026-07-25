@@ -17,6 +17,7 @@ from fleetops.agent_runtime.workflow.types import (
     RuntimeConfigurationError,
 )
 from fleetops.llm.client import LLMClient
+from fleetops.llm.retry import LLMRetryPolicy
 
 StateT = TypeVar("StateT")
 
@@ -26,6 +27,7 @@ class AgentRuntime:
     runner: WorkflowRunner
     llm: LLMClient
     tools: ToolInvoker
+    llm_retry: LLMRetryPolicy = LLMRetryPolicy()
 
     def _validate_admission(
         self, definition: WorkflowDefinition[StateT], context: RunContext
@@ -46,7 +48,12 @@ class AgentRuntime:
         context: RunContext,
     ) -> RunOutcome[StateT]:
         self._validate_admission(definition, context)
-        node_context = NodeContext(run=context, tools=self.tools, _llm=self.llm)
+        node_context = NodeContext(
+            run=context,
+            tools=self.tools,
+            _llm=self.llm,
+            _llm_retry=self.llm_retry,
+        )
         workflow_task = asyncio.create_task(
             self.runner.run(definition, initial_state, node_context)
         )

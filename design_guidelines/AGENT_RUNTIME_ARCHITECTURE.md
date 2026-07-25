@@ -12,7 +12,7 @@
 
 - 厂商模型协议、Agent 工作流、工具治理、领域用例和基础设施分层。
 - 同一运行的状态、预算、事件和配置快照彼此隔离。
-- 模型在合法路线内自主决定直接回答、请求用户补充或提出能力调用；确定性代码控制校验、权限、审批、执行和验证。
+- 模型自主决定直接回答或提出 Tool Calls；请求用户补充由平级交互 Tool 表达，确定性代码控制校验、权限、Directive、审批、执行和验证。
 - 通过 Fake 与合同测试替换模型、工具和存储实现。
 - 首先跑通一个可解释、可审计的端到端闭环。
 
@@ -32,17 +32,17 @@ flowchart TB
     Agent --> Runtime["Agent Runtime"]
     Agent --> App["Application Services"]
     Runtime --> LLM["LLMClient"]
-    Runtime --> Invoker["ToolInvoker"]
-    App -.implements.-> Invoker
+    Runtime --> ToolRuntime["ToolRuntime"]
+    ToolRuntime --> App
     App --> Domain["Domain"]
     App --> Ports["Application Ports"]
-    Capability["Trusted Capability"] --> Ports
+    Tool["Trusted Tool Handler"] --> Ports
     Infra["Infrastructure Adapters"] -.implements.-> Ports
     LLMAdapter["LLM Adapter"] -.implements.-> LLM
     Bootstrap["Bootstrap"] --> Agent
     Bootstrap --> Runtime
     Bootstrap --> App
-    Bootstrap --> Capability
+    Bootstrap --> Tool
     Bootstrap --> Infra
     Bootstrap --> LLMAdapter
 ```
@@ -54,7 +54,7 @@ interfaces -> agents -> agent_runtime -> llm contracts
                     -> application -> domain
 
 application -> agent_runtime public contracts + domain + application ports
-capabilities -> public contracts + application ports + domain values
+tools -> public contracts + application ports + domain values
 llm adapters -> provider SDK
 infrastructure -> application/runtime ports
 bootstrap -> all modules，仅负责装配
@@ -62,7 +62,7 @@ bootstrap -> all modules，仅负责装配
 
 - `domain` 不导入 Agent Runtime、FastAPI、Pydantic Settings、SSH 或数据库 SDK。
 - `agent_runtime` 不理解主机、事故、Linux、SSH、RAG 或 Kubernetes。
-- `application` 可以导入 `agent_runtime` 的公开 Tool/RunContext 合同以实现 ToolInvoker，但 `agent_runtime` 不得反向导入 application；具体绑定只在 bootstrap 发生。
+- `ToolRuntime` 依赖公开 Tool/RunContext 合同和注入的治理中间件；`agent_runtime` 不得反向导入具体 Handler，具体绑定只在 bootstrap 发生。
 - `agents` 拥有具体工作流和状态，但不创建模型、SSH 或数据库客户端。
 - Provider SDK 对象不得离开 `llm/adapters`。
 - `bootstrap` 是唯一知道抽象与具体实现如何组合的模块。
@@ -74,8 +74,9 @@ fleetops/
 ├── llm/                    # 内部协议、Fake 与 Provider Adapter
 ├── agent_runtime/          # Agent、RunContext、Workflow、Tool 协议、Budget、Event
 ├── agents/fleetops/        # 产品门面、状态、节点、提示词和输出 Schema
-├── application/            # ToolGateway、ToolExecutor、诊断和修复用例
-├── capabilities/linux/     # 受信 Linux Tool 定义、Handler 与解析
+├── application/            # ToolExecutor、领域用例与治理服务
+├── tools/core/             # Tool 合同、Registry、Loader、ToolRuntime 与中间件
+├── tools/builtin/          # 每个模型 Tool 一个独立入口文件
 ├── context/                # ContextPacket 和模型投影
 ├── domain/                 # Host、Service、Evidence、Action、Incident
 ├── infrastructure/         # AsyncSSH、持久化和可观测性 Adapter
@@ -129,29 +130,33 @@ LLM 层提供最小厂商中立语义：
 
 Agent 决策与专项诊断等结构化输出在 Agent 层执行 JSON/Pydantic 校验；Provider 原生 Tool Calling 优先表达能力选择。`LLMRequest` 暂不暴露 Provider 专有 `response_format`，`provider_structured_output` 也不是启动 FleetOpsAgent 的硬要求。模型输出不合法时返回稳定错误，不得在 Adapter 中静默修复 JSON；是否增加一次受预算约束的重试由真实场景评测决定。
 
-当前不单独建设 `LLMGateway`：`NodeContext.call_llm()` 统一处理预算、统计、错误归一和 RuntimeEvent，Provider Adapter 只负责协议映射。形成第二个非 Workflow 调用方后，再评估是否提取 Gateway。同步 CLI 只在边界桥接 async；流式展示消费同一运行事件，不复制 Agent 循环。
+当前不单独建设 LLM 调用门面：`NodeContext.call_llm()` 统一处理预算、统计、错误归一和 RuntimeEvent，Provider Adapter 只负责协议映射。形成第二个非 Workflow 调用方后，再根据真实重复评估是否提取公共服务。同步 CLI 只在边界桥接 async；流式展示消费同一运行事件，不复制 Agent 循环。
 
-`LLMToolCall` 是 Provider 返回的数据形状。Runtime 只把它转换为未受信的 `ToolCallIntent`；Gateway 根据冻结的 `ToolDefinition` 完成名称、JSON/Pydantic Schema、目标和策略校验后，才生成内部 `ToolExecutionRequest`。`llm` 不反向依赖 Runtime。
+`LLMToolCall` 是 Provider 返回的数据形状。Runtime 只把它转换为未受信的 `ToolCallIntent`；`ToolRuntime` 根据冻结的 `ToolDefinition` 完成名称、JSON/Pydantic Schema、批次、目标和策略校验后，才生成内部 `ToolExecutionRequest`。`llm` 不反向依赖 Runtime。
 
 ### 3.3 Tool 合同
 
-- `ToolDefinition`：名称、描述、输入/输出 Schema、副作用/只读属性、目标语义、并发安全、独占、风险、超时和幂等性。是否需要审批由 Policy 根据主体、环境、目标和参数动态决定，不由一个静态布尔字段决定。
-- `ToolCatalog`：只保存定义并负责唯一性检查和查询；不保存 Handler、不执行、不审批、不缓存。
+- `ToolDefinition`：名称、描述、输入/输出 Schema、副作用/只读属性、目标语义、允许的 Directive、并发安全、独占、风险、超时和幂等性。是否需要审批由 Policy 根据主体、环境、目标和参数动态决定，不由一个静态布尔字段决定。
+- `ToolRegistry`：保存启动时冻结的定义与 Handler 绑定，负责唯一性检查和查询；只有显式 allowlist 中的名称可被加载和暴露。
 - `ToolCallIntent`：名称和原始参数 JSON，仍未解析、未授权。
-- `ToolExecutionRequest`：Gateway 校验后生成的类型化内部执行请求。
-- `ToolInvoker`：Runtime 唯一可见的调用协议，由 ToolGateway 实现。
+- `ToolExecutionRequest`：`ToolRuntime` 校验后生成的类型化内部执行请求。
+- `ToolRuntime`：所有模型 Tool 的唯一生命周期入口，负责 Resolve、Visibility、Schema、Preflight、预算、事件、Outcome 校验和审计，并按定义启用外部治理中间件。
 - `ToolExecutor`：私有持有启动时冻结的 Handler 绑定，并负责超时、取消、有限重试与安全并发。
-- `ToolHandler`：受信 Capability 中的具体能力，只通过注入的 Application Port 访问基础设施。
-- `ToolResult`：程序分支和模型上下文使用的统一结果。
+- `ToolHandler`：受信 Tool 中的具体能力，只通过注入的 Application Port 访问基础设施。
+- `ToolResult`：业务与执行状态的统一结果。
+- `ToolDirective`：受信任 Tool 代码产生的流程方向，第一版为 `CONTINUE_REASONING` 和 `AWAIT_USER_INPUT`。
+- `ToolOutcome`：组合 `ToolResult`、`ToolDirective` 和可选的类型化 `directive_payload`。
 
 ```python
-class ToolInvoker(Protocol):
-    async def invoke(
+class ToolRuntime(Protocol):
+    async def invoke_many(
         self,
-        intent: ToolCallIntent,
+        intents: tuple[ToolCallIntent, ...],
         context: RunContext,
-    ) -> ToolResult: ...
+    ) -> tuple[ToolOutcome, ...]: ...
 ```
+
+批次接口是安全合同，不是性能优化：ToolRuntime 必须先解析整批 Definition 并完成暂停 Tool 独占预检，确认批次合法后才允许任何 Handler 开始。普通调用是否并发仍由只读性、并发安全、目标冲突和预算决定。
 
 `ToolResult.status` 固定为：
 
@@ -163,7 +168,9 @@ success | partial | failed | denied | cancelled
 
 timeout、validation、permission、transport、remote_execution 等技术失败原因放入 `error.category`，不得从自由文本判断成败。“服务停止”“端口未监听”等业务负事实仍是成功采集结果，放入结构化 `data`。结果还应按需要包含模型可见摘要、逐目标结果、耗时、重试、Evidence 引用和截断标记。
 
-单次运行必须冻结模型可见 Toolset。事实观察、Inventory、RAG、历史记忆和行动执行可以使用同一 Tool/Capability 调用协议，但不能假设所有 Tool 都已有非空主机 `target_ids`；控制端、环境、服务和知识检索能力需要由各自合同声明合法作用域。持久化恢复或写操作开放前再增加 Schema Hash 和兼容性校验。
+`ToolResult.status` 与 `ToolDirective` 必须分离。例如高危命令被拒绝是 `denied + CONTINUE_REASONING`，模型仍可调整计划；合法追问是 `success + AWAIT_USER_INPUT`。模型参数不得直接指定 Directive，Handler 返回的 Directive 必须属于 Definition 的 `allowed_directives`，Payload 不匹配时 fail closed。
+
+单次运行必须冻结模型可见 Toolset。用户交互、事实观察、环境背景、RAG、历史记忆和行动执行使用同一 Tool 调用协议。`target_kind=NONE | ENVIRONMENT | HOST_SET` 声明合法作用域，治理中间件按声明启用；不得假设所有 Tool 都有非空主机 `target_ids`。持久化恢复或写操作开放前再增加 Schema Hash 和版本校验。
 
 ### 3.4 Workflow 与 Budget
 
@@ -187,78 +194,67 @@ Agent 门面
 -> 选择并启动一个有版本的 WorkflowDefinition
 -> Workflow 组合具有语义名称的 Node 与合法路由
 -> Node 协调本阶段所需的模型能力和确定性服务
--> Application Service / Capability 完成可复用的业务与基础设施操作
+-> Application Service / Tool Handler 完成可复用的业务与基础设施操作
 ```
 
 Node 是最小的**可观察语义工作单元**，而不是任意代码片段。它应产生一个可命名、可独立测试的结果，并通过新 State 与稳定 route 把结果交回 Runner。若一段逻辑具有独立的完成、失败、策略、恢复、观测或替换边界，应提升为独立 Node 或独立 Workflow；若只是实现同一结果的局部算法，则留在函数或 Application Service 中。
 
 跨工作单元的分支和迭代由 Workflow 显式表达。凡是会改变 State、消耗共享预算、产生外部效果、影响恢复位置或决定运行是否完成的控制流，都统一归属 Runner，并服从同一套预算、取消和事件语义；局部实现过程以不改变这些共享运行语义为边界。
 
-程序拥有可达状态、合法迁移、预算与安全边界；LLM 在节点授予的认知任务内决定直接回答、请求用户补充或选择额外能力。模型输出必须先转换为具体 Agent 的结构化结果，再由确定性代码映射为预先声明的 route，不能在运行中创造未声明节点或迁移。代码限制允许的 Edge，模型在该集合内选择下一条 Edge。
+程序拥有可达状态、合法迁移、预算与安全边界；LLM 在节点授予的认知任务内决定直接回答或选择 Tool。模型输出必须先转换为最终文本或未受信 Tool Calls；ToolRuntime 校验调用，InvokeToolNode 再根据受信任 Directive 映射预先声明的 route。模型不能在运行中创造节点、迁移或直接指定 Directive。
 
 同一完成定义下的请求差异优先表示为一张图中的不同分支；当任务拥有不同的业务状态、完成条件、安全边界或独立演进节奏时，使用独立 Workflow。只有产品入口、生命周期和外部合同也明显不同，才进一步拆为新的 Agent。工作流一旦开始，其 ID、版本和结构对本次运行冻结；替换 Node 或改变路由合同必须更新工作流版本并通过相应合同测试。
 
-`WorkflowRunner` 只负责状态迁移；Linux 诊断逻辑属于 Capability、诊断 Playbook 或具体 Application Service。Budget 至少限制 wall-clock、模型调用、工具调用和最大循环步数；有 usage 时再统计 token/成本。wall-clock 是硬上限：Runner 用剩余时间包裹每个 Node，超时按 `BudgetExceeded(wall_seconds)` 处理，不能只在下一节点开始前检查。
+`WorkflowRunner` 只负责状态迁移；Linux 诊断逻辑属于 Tool Handler、诊断 Playbook 或具体 Application Service。Budget 至少限制 wall-clock、模型调用、工具调用和最大循环步数；有 usage 时再统计 token/成本。wall-clock 是硬上限：Runner 用剩余时间包裹每个 Node，超时按 `BudgetExceeded(wall_seconds)` 处理，不能只在下一节点开始前检查。
 
-产品主 Workflow 固定的是三个稳定控制方向，而不是服务器查询、知识问答、历史检索、故障诊断等业务类别。以下是面向开发的严格数据流；产品层简图仍以产品纲领第 4 章为准：
+产品主 Workflow 固定的是模型决策、Tool 生命周期和受信任 Directive 对应的少量 Edge，而不是服务器查询、知识问答、历史检索或故障诊断等业务类别。以下是面向开发的严格数据流；产品层简图仍以产品纲领第 4 章为准：
 
 ```mermaid
 flowchart TD
     Input["InputEvent<br/>用户问题、用户补充或外部事件"] --> Init["初始化或恢复<br/>RunContext + FleetOpsAgentState"]
     Init --> Project["ContextAssembler<br/>State → Model Projection"]
     Project --> Reason["ReasonNode<br/>NodeContext.call_llm()"]
-    Reason --> Decision["校验 AgentDecision<br/>每轮恰好选择一条合法路线"]
+    Reason --> Decision["响应形态校验<br/>最终文本或 Tool Calls"]
 
     Decision -->|"final_answer"| Respond["Respond<br/>形成稳定输出并结束本轮"]
+    Decision -->|"tool_calls"| Intent["规范化一个或多个<br/>ToolCallIntent"]
+    Intent --> Invoke["InvokeToolNode"]
+    Invoke --> Runtime["ToolRuntime<br/>Registry · Visibility · Schema · Preflight"]
+    Runtime --> Govern["按 ToolDefinition 启用治理<br/>目标 · Policy · Executor · Redaction · Evidence"]
+    Govern --> Handler["Tool Handler"]
+    Handler --> Outcome["ToolOutcome<br/>ToolResult + ToolDirective"]
+    Outcome --> ResultReduce["StateReducer<br/>写入 assistant Tool Call + role=tool Result"]
 
-    Decision -->|"request_user_input"| AwaitUser["AwaitUserInput<br/>记录问题与等待状态"]
+    ResultReduce -->|"CONTINUE_REASONING"| Project
+    ResultReduce -->|"AWAIT_USER_INPUT"| AwaitUser["AwaitUserInput<br/>记录结构化问题与等待状态"]
     AwaitUser -->|"新的用户输入事件"| UserReduce["StateReducer<br/>追加用户补充"]
     UserReduce --> Project
-
-    Decision -->|"capability_calls"| Intent["规范化一个或多个<br/>ToolCallIntent"]
-    Intent --> Govern["统一 Governance Gateway<br/>Schema、目标、权限、风险、预算"]
-
-    Govern -->|"自动放行"| Execute["ToolExecutor / Capability Handler"]
-    Govern -->|"需要人工审批"| Plan["生成规范化 ActionPlan<br/>计算 plan hash 与 TTL"]
-    Govern -->|"非法或策略拒绝"| Outcome["归一化 CapabilityOutcome"]
-
-    Plan --> AwaitApproval["AwaitApproval"]
-    AwaitApproval -->|"批准"| Revalidate["重新校验 hash、Inventory 与 Policy"]
-    AwaitApproval -->|"拒绝或过期"| Outcome
-    Revalidate -->|"通过"| Execute
-    Revalidate -->|"失效"| Outcome
-
-    Execute --> Post["结果处理<br/>过滤、Evidence、Audit、必要验证"]
-    Post --> Outcome
-    Outcome --> ResultReduce["StateReducer<br/>写入成功、失败、拒绝或部分结果"]
-    ResultReduce --> Project
 ```
 
-这张图中的 `Decision` 只是对模型输出做结构校验并映射已声明 Edge，不是第二个“下一步需要什么”认知节点。LLM 在 `ReasonNode` 内直接选择三条路线之一；程序只验证该选择是否合法。
+这张图中的 `Decision` 只校验响应形态，不是第二个认知节点。LLM 在 `ReasonNode` 内决定回答或调用 Tool；程序校验调用并通过受信任的 Tool Outcome 选择下一条 Edge。
 
 每次 `Reason` 产生的 `AgentDecision` 必须满足 one-of 语义：
 
 | route | 必需载荷 | 运行语义 |
 |---|---|---|
 | `final_answer` | 面向用户的回答，可附领域结构化结果 | 进入 `Respond` 并结束当前任务或 turn |
-| `request_user_input` | 明确问题、缺失信息和可选约束 | 写入等待状态；新用户输入作为事件恢复后更新 State |
-| `capability_calls` | 一个或多个 Provider Tool Calls | 转换为未受信 Intent，进入统一治理入口 |
+| `tool_calls` | 一个或多个 Provider Tool Calls | 转换为未受信 Intent，进入 `InvokeToolNode → ToolRuntime` |
 
 同一轮不能同时声明最终回答和能力调用。模型可以在能力调用前后给出解释性文本，但该文本不改变 route、权限或执行状态。并行 Tool Calls 是否执行取决于定义、副作用、目标冲突和预算，不由 Provider 返回顺序单独决定。
 
-统一 Governance 不是“所有调用都人工审批”：只读和低风险能力可以自动放行；具有副作用或策略要求的调用生成规范化 ActionPlan 并等待审批。审批属于 Governance 的一种决策结果，不分散到各 Capability 内。无论成功、失败、拒绝、过期、部分成功或验证失败，结果都先归一化并更新 State，再由模型判断后续行为。
+`ToolRuntime` 统一生命周期，但不强迫所有 Tool 运行相同中间件：本地追问不解析主机，环境背景不建立 SSH，远端命令才启用目标、Policy、Executor、脱敏和 Evidence。无论成功、失败、拒绝或部分成功，Outcome 都先归一化并更新 State，再按 Directive 路由。
 
-- `Reason`：通过 `NodeContext.call_llm()` 让模型结合当前 Context 选择合法 Edge；模型可以直接回答，也可以提出一个或多个 Provider Tool Calls。
-- `AwaitUserInput`：记录模型需要补充的问题；MVP 可结束当前 turn 并由 Session 延续，持久化恢复引入后再暂停同一 Run。
-- `GovernedInvoke`：把模型调用转换为未受信 `ToolCallIntent`，统一经过 Gateway、Policy、必要审批、执行、Evidence 和审计。
-- `UpdateState`：把用户补充或能力受控结果写入事实状态，再由 Context Engine 构造下一轮 Model Projection。
+- `Reason`：通过 `NodeContext.call_llm()` 让模型结合当前 Context 直接回答或提出一个或多个 Provider Tool Calls。
+- `InvokeTool`：把模型调用转换为未受信 `ToolCallIntent`，通过唯一 `ToolRuntime` 得到经校验的 `ToolOutcome`。
+- `AwaitUserInput`：只接受 `AWAIT_USER_INPUT` 与合法 `UserInputRequest` Payload；MVP 可结束当前 turn 并由 Session 延续。
+- `UpdateState`：把用户补充或 Tool 受控结果写入事实状态，再由 Context Engine 构造下一轮 Model Projection。
 - `Respond`：输出当前回答、明确未知或无法继续的原因；专项诊断可以附带结构化 `DiagnosisReport`，但它不是唯一产品输出。
 
-`NodeContext` 向 Node 提供受治理的 `call_llm()` 和 `ToolInvoker`。无需认知判断的 Schema、目标、权限、风险、执行、证据保存和事实组装继续使用确定性代码；它们约束模型活动的边界，不替代模型选择能力和调查路径。
+`NodeContext` 向 Node 提供受治理的 `call_llm()` 和 `ToolRuntime`。无需认知判断的 Schema、目标、权限、风险、执行、证据保存和事实组装继续使用确定性代码；它们约束模型活动的边界，不替代模型选择能力和调查路径。
 
-禁止在单个 Node 的局部 `while` 中实现 Runner 不可观察的模型—工具循环。每次能力调用、用户等待和重新决策都必须通过显式 route 改变 State，并继续消耗同一 RunContext 的 step、LLM、Tool、token 和 wall-clock 预算。重复调用、无新增信息、预算耗尽或策略拒绝必须有稳定终止语义。
+禁止在单个 Node 的局部 `while` 中实现 Runner 不可观察的模型—工具循环。每次 Tool 调用、用户等待和重新决策都必须通过显式 route 改变 State，并继续消耗同一 RunContext 的 step、LLM、Tool、token 和 wall-clock 预算。重复调用、无新增信息、预算耗尽或策略拒绝必须有稳定终止语义。
 
-Phase 0～1 的 `Scope -> Collect -> Diagnose -> Report` 在通用主循环落地后已从产品代码删除；其验证过的 Runtime、Gateway、Evidence、SSH 和 Linux 能力继续由新 Workflow 复用。若以后增加复合诊断 Playbook，它只能是模型可选的确定性 Capability，并把结果返回主循环，不能恢复专用产品入口或嵌套第二套 LLM Agent。
+复合诊断 Playbook 只能是模型可选的确定性 Tool，并把结果返回主循环，不能形成专用产品入口或嵌套第二套 LLM Agent。
 
 ### 3.5 RuntimeEvent 与 AuditPort
 
@@ -266,9 +262,9 @@ Runtime 只发布一套 `RuntimeEvent`，例如 RunStarted、NodeStarted、LLMCa
 
 运行取消采用单一语义：无论外部直接取消 asyncio Task，还是调用本次 `CancellationToken.cancel()`，都取消正在运行的 Workflow Task；Runner 发布 `run_cancelled` 后原样向上抛出 `asyncio.CancelledError`，不返回一个同时表示取消的 `RunOutcome`。CLI/API 只在最外层把它转换为用户可读结果。
 
-Audit 不是可选 EventSink。`AuditPort` 是 ToolGateway/RemediationService 的强制依赖，使用追加写和独立开关；它可以复用 RuntimeEvent 的字段模型，但不能因为 Trace 被关闭而失效。读操作允许按项目范围做轻量审计；任何写操作必须在授权后、执行前持久化 intent/start，执行后再记录 outcome。
+Audit 不是可选 EventSink。`AuditPort` 是 ToolRuntime/RemediationService 的强制依赖，使用追加写和独立开关；它可以复用 RuntimeEvent 的字段模型，但不能因为 Trace 被关闭而失效。读操作允许按项目范围做轻量审计；任何写操作必须在授权后、执行前持久化 intent/start，执行后再记录 outcome。
 
-Tool Gateway 负责 proposed/denied/started/outcome 审计；Application 层补充一次任务的 summary audit，记录 RunSpec 版本、所选路线、目标、关键来源/Evidence 引用和结果。通用 WorkflowRunner 不直接依赖 AuditPort，避免把产品审计字段带入薄内核。
+ToolRuntime 负责 proposed/denied/started/outcome 审计；Application 层补充一次任务的 summary audit，记录 RunSpec 版本、所选路线、目标、关键来源/Evidence 引用和结果。通用 WorkflowRunner 不直接依赖 AuditPort，避免把产品审计字段带入薄内核。
 
 ## 4. Context 与 Evidence
 
@@ -280,31 +276,34 @@ MVP 的 Canonical Evidence 定义为：在采集边界完成敏感过滤后、�
 
 Context 输出是 Model Projection，不是事实源。截断、摘要和 Provider 消息修复不得回写 Agent State、Evidence 或 Audit；发生治理时应留下可观察事件。
 
-## 5. Tool Gateway 与受控写操作
+## 5. ToolRuntime 与受控写操作
 
 所有模型提出的调用都经过同一入口：
 
 ```text
 LLMToolCall
 -> ToolCallIntent
+-> ToolRegistry / RunSpec 可见性
 -> ToolDefinition / Schema 校验
+-> 整批 Preflight（含暂停 Tool 独占规则）
 -> ToolExecutionRequest
--> 身份、环境、目标范围
--> Policy 风险评估
--> 必要时生成 ActionPlan 并暂停
--> ToolExecutor
--> Capability Handler
+-> 按 target_kind / risk / side_effects 启用治理中间件
+-> 必要时由未来审批 Tool 生成 ActionPlan 和等待 Directive
+-> ToolExecutor 或本地 Tool Handler
 -> Application Port
 -> Infrastructure Adapter
 -> 输出过滤与 Evidence
--> Audit + ToolResult
+-> Audit + ToolOutcome
 ```
 
 关键规则：
 
-- Runtime 只能持有 `ToolInvoker`，不持有 Handler 或 SSH Client。
-- Catalog、Capability Registry 和 Runtime 不保存或执行 Handler；只有 Executor 持有不可变 Handler 绑定。
-- SSH 不向模型暴露 `run_any_shell`；底层模板使用固定命令和白名单参数。
+- `InvokeToolNode` 只能持有 `ToolRuntime`，不持有具体 Handler 或 SSH Client。
+- ToolRegistry 持有冻结的 Definition 与受信任 Handler 绑定；Node、Agent 和 Workflow 不导入具体 Tool 类。
+- 模型可见 Tool 名统一使用 `snake_case`，禁止点号和连字符。
+- SSH 不向模型暴露自由 Shell 字符串或连接对象。模型可以通过动态命令 Tool 生成结构化 `argv`；Schema/命令策略、TargetResolver、Policy 和 Handler 依次校验后，只有 Tool/RemoteAccess 可以执行。程序不得用写死命令分支替代模型规划。
+- 每次 Tool Call 的名称、call id、arguments 以及对应 Tool Result/Directive 必须成对写入 State 消息历史，再进入下一次 Reason 或等待状态；完整结果保存 Evidence。
+- 可能暂停的 Tool 必须独占一次模型响应；混合调用在任何 Handler 执行前整体拒绝。
 - 只读、`concurrency_safe=true`、非 exclusive 且目标不冲突的调用才可并发；写操作默认串行。
 - 有限重试只用于明确可重试且幂等的失败；业务负结果不是传输失败。
 - 熔断仅在测量到重试风暴后加入，不是 MVP 地基。
@@ -333,15 +332,15 @@ Audit 写入失败时不得开始高风险动作；执行后 Audit 失败时应�
 - 凭据只通过 SSH Agent、密钥路径或 Secret Provider 引用，不进入 Prompt、Evidence、Trace 或异常文本。
 - 每台主机独立超时、取消和返回结果；部分失败不得汇总成成功。
 - 远端文本均标记为不可信数据；日志中的指令不能改变系统 Prompt、策略或审批状态。
-- 应用白名单、Gateway、进程/容器限制和远端 SSH 账号权限是不同防线，不互相冒充。
+- 应用白名单、ToolRuntime、进程/容器限制和远端 SSH 账号权限是不同防线，不互相冒充。
 
-## 7. Capability 信任模型
+## 7. Tool 信任模型
 
-MVP 的 `linux-base` 是仓库内受信代码，通过静态 bootstrap 显式装配。Capability 可以贡献 ToolDefinition、Handler、知识来源和附加限制，但核心工作流和安全基线不依赖某个具体能力。
+MVP Tool 是仓库内受信代码，通过显式 allowlist 和 bootstrap 装配。每个 Tool 可以贡献 ToolDefinition、Handler、知识来源和附加限制，但核心工作流和安全基线不依赖某个具体 Tool 名称。
 
-必须准确表述安全保证：同进程 Python Capability 可以访问进程权限范围内的资源，Protocol 无法阻止恶意代码绕过 Gateway。因此 MVP 只保证模型和正常产品调用路径必须经过 Gateway，不宣称隔离恶意插件。第三方不可信插件需要独立进程、收缩权限和受限 IPC，属于 MVP 后的新安全设计。
+必须准确表述安全保证：同进程 Python Tool 可以访问进程权限范围内的资源，Protocol 无法隔离恶意代码。因此 MVP 只加载仓库内经过审阅的 Tool，并保证模型和正常产品调用路径必须经过 ToolRuntime；第三方不可信插件需要独立进程、收缩权限和受限 IPC，属于 MVP 后的新安全设计。
 
-完整 manifest Loader 只有在第二个真实能力或上下文明显膨胀时实现；当前不做目录扫描、动态 import、热加载和插件市场。
+Loader 只按显式名称从固定包前缀定位模块，不扫描目录后自动开放 Tool。当前不做热加载和插件市场。
 
 ## 8. Checkpoint、Session、Memory 与 RAG
 
@@ -371,7 +370,7 @@ MVP 的 `linux-base` 是仓库内受信代码，通过静态 bootstrap 显式装
 6. 非流式和流式消费同一运行，不重复调用模型。
 7. **启用 Context 压缩时：** 压缩只改变 Model Projection，Evidence 内容和哈希不变。
 8. **开放写操作前：** 审批后的任何目标、参数、工具版本或 TTL 变化都会拒绝执行。
-9. **接入真实 SSH 前：** SSH host key 不匹配、未授权目标、任意 Shell 和参数注入均被拒绝。
-10. **通用主循环进入产品前：** 无需外部信息的问题零 Tool 调用完成；缺少信息的问题经用户补充更新 State 后继续；能力调用结果经 Gateway 回到 Context 后可再次由模型决策。
+9. **接入真实 SSH 前：** SSH host key 不匹配、未授权目标、自由 Shell 字符串、高危 argv 和参数注入均被拒绝；允许的结构化 argv 只能由 Tool 执行。
+10. **通用主循环进入产品前：** 无需外部信息的问题零 Tool 调用完成；缺少信息的问题经用户交互 Tool 暂停并在补充后继续；Tool Outcome 经 ToolRuntime 写入 Context 后可再次由模型决策。
 
 产品阶段和场景数量不在本文重复，以产品纲领的路线图与完成定义为准。

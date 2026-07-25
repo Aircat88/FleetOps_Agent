@@ -12,19 +12,19 @@
 
 ## 2. 核心原则
 
-1. **核心保持稳定，能力向边缘扩展。** 新领域能力优先进入 Capability、类型化 Tool、Application Service 或 Infrastructure Adapter，不把特例塞进 Agent Runtime。
+1. **核心保持稳定，能力向边缘扩展。** 新领域能力优先进入独立 Tool、Application Service 或 Infrastructure Adapter，不把具体 Tool 特例塞进 Agent Runtime。
 2. **分层解耦，依赖单向。** 上层依赖稳定接口，领域层不依赖厂商 SDK、数据库、SSH、Web 框架或具体 Agent 框架。
 3. **职责单一。** 一个模块应只有一个主要变化原因；目录管理、策略治理、执行调度和业务实现不能堆进同一个 Registry 或 Agent。
 4. **接口统一，厂商差异留在边界。** LLM、Tool、存储和基础设施通过项目内部协议交互，供应商 SDK、SSH 客户端或数据库对象不得泄漏到上层。
 5. **少建框架层。** 只有真实复杂度、第二个使用者或重要安全边界出现后才增加抽象，不为未来想象创建空基类和空目录。
 6. **允许有限局部重复。** 宁可保留几行清晰重复，也不为消除表面重复引入难懂的继承树、通用工厂或元编程。
 7. **显式优于自动猜测。** Provider、插件、权限、环境和策略由配置与 bootstrap 明确装配；冲突和不兼容应尽早失败，不静默覆盖或自动纠正。
-8. **组合优于继承。** Agent 通过构造器注入 LLM、Workflow、ToolInvoker、Context 和服务；基类不承载 History、Memory、Tool、Trace 或 Session。
+8. **组合优于继承。** Agent 通过构造器注入 LLM、Workflow、ToolRuntime、Context 和服务；基类不承载 History、Memory、Tool、Trace 或 Session。
 9. **运行状态按请求隔离。** 消息、预算、取消、审批、迭代次数和工具结果属于 RunContext/Agent State，不写入共享 Agent、Catalog 或全局变量。
 10. **单一控制流。** 同步、异步和流式入口复用同一 Agent/Workflow 循环；流式只是 RuntimeEvent 的消费方式。
 11. **事实与模型投影分离。** Evidence、审计和领域状态是事实源；截断、摘要、协议修复只作用于发给模型的副本。
-12. **语义决策与治理分离。** LLM 在预先声明的合法 Edge 和可见能力内决定直接回答、追问用户或调用什么能力；代码负责校验该决策，并控制权限、目标、预算、执行、审批和审计，不用固定业务步骤替代模型判断。
-13. **安全边界不可旁路。** 模型只能提出调用意图；所有工具必须经过参数、身份、目标、策略、审批、执行、脱敏、证据和审计管线。
+12. **语义决策与治理分离。** LLM 决定直接回答或调用什么 Tool；受信任 ToolDirective 决定继续推理或暂停。代码负责权限、目标、预算、执行、审批和审计，不用固定业务步骤或 Tool 名称特判替代模型判断。
+13. **安全边界不可旁路。** 模型只能提出调用意图；所有 Tool 必须经过 ToolRuntime 的可见性、Schema、Preflight、Outcome 与审计管线，外部 Tool 再按声明经过目标、策略、执行、脱敏和证据中间件。
 14. **渐进建设，触发式升级。** 先交付最小垂直切片；熔断、缓存、多 Agent、热加载等能力只有在真实需求或测量证据出现后加入。
 15. **替换必须可验证。** 可插拔不是“定义了接口”，而是 Fake 与真实实现通过同一契约测试，上层调用方无需改动。
 16. **认知结构优先。** 目录、类名和门面应让维护者自然找到“模型在哪、Agent 在哪、工具如何执行、数据由谁保存”。
@@ -55,7 +55,7 @@ class ServiceStatusInput(BaseModel):
 - 配置与环境变量加载。
 - LLM 结构化输出。
 - Tool 输入和输出 Schema。
-- Capability Manifest。
+- ToolDefinition、Tool allowlist 与未来第三方包清单。
 - 持久化 checkpoint 等需要版本校验的数据边界。
 
 不应机械使用 Pydantic 的位置：
@@ -68,7 +68,7 @@ class ServiceStatusInput(BaseModel):
 
 ### 3.2 Protocol 是默认可替换接口
 
-Agent、LLMClient、ToolInvoker、EventSink、Repository 和 Adapter 默认使用小型 `Protocol`。它允许 Fake、第三方实现和现有类按结构满足接口，不强迫所有实现继承某个框架基类。
+Agent、LLMClient、ToolRuntime、EventSink、Repository 和 Adapter 默认使用小型 `Protocol`。它允许 Fake、第三方实现和现有类按结构满足接口，不强迫所有实现继承某个框架基类。
 
 ```python
 from typing import Protocol, runtime_checkable
@@ -120,12 +120,12 @@ class AgentABC(ABC):
 5. 新基类是否已有两个真实实现和稳定共享行为？
 6. 是否引入了全局可变状态、隐式自动发现或静默覆盖？
 7. 同一 Agent 并发运行时是否会串状态？
-8. 是否存在绕过 Policy、Approval、Audit 或 Evidence 的调用路径？
+8. 是否存在绕过 ToolRuntime、Policy、Approval、Audit 或 Evidence 的调用路径？
 9. 替换实现时是否有契约测试证明上层不变？
 10. 这项复杂度是否服务当前 MVP；如果不是，触发条件是什么？
 11. 工作流是否把可选阶段误写成所有请求都必须经过的固定清单？
 12. 影响运行语义的分支或迭代是否对 Runtime、预算、取消和事件可见？
 13. 工作单元的边界是否对应一个可独立验收的语义结果？
 14. 新增变化应扩展现有分支、拆出新工作流，还是形成新的 Agent；判断依据是否来自完成定义而非表面差异？
-15. LLM 是否可以在合法范围内自主选择回答、追问或能力调用，而不是被固定诊断步骤提前替代？
+15. LLM 是否可以在合法范围内自主选择回答或 Tool 调用，暂停是否仅由受信任 Directive 触发，而不是被固定诊断步骤提前替代？
 16. 用户补充和能力结果是否先进入 State，再由 Context 投影回模型？

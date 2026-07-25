@@ -8,6 +8,7 @@ import json
 
 from pydantic import ValidationError
 
+from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.tools.types import (
     ToolCallIntent,
     ToolErrorCategory,
@@ -28,7 +29,7 @@ from fleetops.agents.fleetops.schemas import (
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole, LLMToolSpec
 
-REQUEST_USER_INPUT_TOOL = "fleetops.request_user_input"
+REQUEST_USER_INPUT_TOOL = "fleetops_request_user_input"
 
 
 def request_user_input_spec() -> LLMToolSpec:
@@ -54,6 +55,17 @@ class ReasonNode:
             LLMRequest(
                 messages=(
                     LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT),
+                    LLMMessage(
+                        role=LLMRole.SYSTEM,
+                        content=(
+                            "当前受治理运行上下文（可信元数据，仅用于选择能力）："
+                            + json.dumps(
+                                {"environment_id": state.environment_id},
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            )
+                        ),
+                    ),
                     *state.messages,
                 ),
                 tools=(request_user_input_spec(), *self.capability_specs),
@@ -98,6 +110,7 @@ class ReasonNode:
                         ),
                     ),
                 )
+                await context.run.events.emit(RuntimeEventType.USER_INPUT_REQUESTED)
                 return NodeResult(
                     state=state.model_copy(
                         update={

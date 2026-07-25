@@ -11,38 +11,38 @@ _SYSTEMD_UNIT = re.compile(r"^[a-zA-Z0-9@_.-]{1,128}\.service$")
 
 
 def load_average() -> RemoteCommand:
-    return RemoteCommand("linux.load_average", ("cat", "/proc/loadavg"))
+    return RemoteCommand("linux_load_average", ("cat", "/proc/loadavg"))
 
 
 def memory_info() -> RemoteCommand:
-    return RemoteCommand("linux.memory_info", ("cat", "/proc/meminfo"))
+    return RemoteCommand("linux_memory_info", ("cat", "/proc/meminfo"))
 
 
 def root_disk() -> RemoteCommand:
-    return RemoteCommand("linux.root_disk", ("df", "-Pk", "/"))
+    return RemoteCommand("linux_root_disk", ("df", "-Pk", "/"))
 
 
 def uptime() -> RemoteCommand:
-    return RemoteCommand("linux.uptime", ("cat", "/proc/uptime"))
+    return RemoteCommand("linux_uptime", ("cat", "/proc/uptime"))
 
 
 def process_status(pattern: str) -> RemoteCommand:
     if not pattern or len(pattern) > 256:
         raise ValueError("invalid managed process pattern")
-    return RemoteCommand("linux.process_status", ("pgrep", "-fa", pattern))
+    return RemoteCommand("linux_process_status", ("pgrep", "-fa", pattern))
 
 
 def recent_logs(path: str, lines: int) -> RemoteCommand:
     _validate_absolute_path(path)
     if not 1 <= lines <= 500:
         raise ValueError("log line count is outside the allowed range")
-    return RemoteCommand("linux.recent_logs", ("tail", "-n", str(lines), path))
+    return RemoteCommand("linux_recent_logs", ("tail", "-n", str(lines), path))
 
 
 def local_port(port: int) -> RemoteCommand:
     _validate_port(port)
     return RemoteCommand(
-        "linux.local_port", ("nc", "-z", "-w", "2", "127.0.0.1", str(port))
+        "linux_local_port", ("nc", "-z", "-w", "2", "127.0.0.1", str(port))
     )
 
 
@@ -51,13 +51,13 @@ def connectivity(address: str, port: int) -> RemoteCommand:
         raise ValueError("invalid inventory network address")
     _validate_port(port)
     return RemoteCommand(
-        "linux.connectivity", ("nc", "-z", "-w", "2", address, str(port))
+        "linux_connectivity", ("nc", "-z", "-w", "2", address, str(port))
     )
 
 
 def config_content(path: str) -> RemoteCommand:
     _validate_absolute_path(path)
-    return RemoteCommand("linux.config_content", ("cat", "--", path))
+    return RemoteCommand("linux_config_content", ("cat", "--", path))
 
 
 def systemd_status(unit: str) -> RemoteCommand:
@@ -65,7 +65,7 @@ def systemd_status(unit: str) -> RemoteCommand:
     if not _SYSTEMD_UNIT.fullmatch(unit):
         raise ValueError("invalid systemd unit")
     return RemoteCommand(
-        "linux.systemd_status",
+        "linux_systemd_status",
         (
             "systemctl",
             "show",

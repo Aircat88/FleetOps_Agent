@@ -8,13 +8,12 @@ from fleetops.agent_runtime.tools.types import ToolResult
 from fleetops.agents.fleetops.schemas import CapabilityResultPayload
 from fleetops.config.context import ContextSettings
 from fleetops.context.token_counter import HeuristicTokenEstimator
-from fleetops.context.truncator import ContextTruncator, TruncationDirection
 
 
 class FleetOpsContextAssembler:
     def __init__(self, settings: ContextSettings) -> None:
         self._settings = settings
-        self._truncator = ContextTruncator(HeuristicTokenEstimator())
+        self._estimator = HeuristicTokenEstimator()
 
     def project_tool_result(self, result: ToolResult) -> tuple[str, bool]:
         payload = CapabilityResultPayload(
@@ -30,13 +29,57 @@ class FleetOpsContextAssembler:
             sort_keys=True,
             separators=(",", ":"),
         )
-        preview = self._truncator.truncate(
-            serialized,
-            evidence_ref=result.evidence_refs[0] if result.evidence_refs else None,
-            max_tokens=self._settings.max_evidence_tokens,
-            max_bytes=self._settings.max_packet_bytes,
-            max_chars=self._settings.max_packet_chars,
-            direction=TruncationDirection.HEAD_TAIL,
-        )
-        return preview.content, preview.truncated
+        if self._fits(serialized):
+            return serialized, False
+        return self._valid_json_preview(payload, serialized), True
 
+    def _valid_json_preview(
+        self, payload: dict, serialized: str
+    ) -> str:
+        original_bytes = len(serialized.encode("utf-8"))
+
+        def render(size: int) -> str:
+            if size:
+                excerpt = f"{serialized[:size]}\n...\n{serialized[-size:]}"
+            else:
+                excerpt = ""
+            preview = {
+                "status": payload["status"],
+                "summary": "Tool result was truncated; use evidence_refs for the canonical result.",
+                "data": {
+                    "truncated": True,
+                    "original_bytes": original_bytes,
+                    "preview": excerpt,
+                },
+                "error_code": payload["error_code"],
+                "evidence_refs": payload["evidence_refs"],
+            }
+            return json.dumps(
+                preview,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+
+        minimum = render(0)
+        if not self._fits(minimum):
+            raise ValueError("tool-result context budget is too small for JSON metadata")
+        best = minimum
+        low, high = 0, len(serialized) // 2
+        while low <= high:
+            size = (low + high) // 2
+            candidate = render(size)
+            if self._fits(candidate):
+                best = candidate
+                low = size + 1
+            else:
+                high = size - 1
+        return best
+
+    def _fits(self, content: str) -> bool:
+        return (
+            len(content) <= self._settings.max_packet_chars
+            and len(content.encode("utf-8")) <= self._settings.max_packet_bytes
+            and self._estimator.count_text(content)
+            <= self._settings.max_evidence_tokens
+        )

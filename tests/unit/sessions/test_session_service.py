@@ -114,7 +114,8 @@ def spec_factory(environment_id: str) -> RunSpec:
     )
 
 
-def context_factory(actor_id: str, spec: RunSpec) -> RunContext:
+def context_factory(actor_id: str, spec: RunSpec, session_id: str) -> RunContext:
+    assert session_id == "s-test"
     return RunContext.create(
         actor_id=actor_id,
         spec=spec,
@@ -123,19 +124,19 @@ def context_factory(actor_id: str, spec: RunSpec) -> RunContext:
     )
 
 
-def make_service(agent, clock):
+def make_service(agent, clock, *, audit=None):
     repository = InMemorySessionRepository[FleetOpsAgentState](clock=clock)
-    audit = MemoryAuditPort()
+    actual_audit = audit or MemoryAuditPort()
     service = FleetOpsSessionService(
         agent=agent,
         repository=repository,
         run_spec_factory=spec_factory,
         context_factory=context_factory,
-        audit=audit,
+        audit=actual_audit,
         clock=clock,
         session_id_factory=lambda: "s-test",
     )
-    return service, repository, audit
+    return service, repository, actual_audit
 
 
 @pytest.mark.asyncio
@@ -287,6 +288,7 @@ async def test_close_expiry_and_failed_sessions_cannot_continue():
             expected_revision=result.revision + 1,
         )
     assert closed_error.value.code is SessionErrorCode.CLOSED
+    assert closed_agent.continue_calls == 0
 
     expiring_agent = ScriptedAgent([(RunStatus.COMPLETED, answered())])
     expiring_service, _, expiring_audit = make_service(expiring_agent, clock)
@@ -306,6 +308,7 @@ async def test_close_expiry_and_failed_sessions_cannot_continue():
         actor_id="actor-1",
     )
     assert expired_error.value.code is SessionErrorCode.EXPIRED
+    assert expiring_agent.continue_calls == 0
     assert metadata.status is SessionStatus.EXPIRED
     assert metadata.persistence == "in_memory"
     assert metadata.recoverable_after_restart is False
@@ -337,3 +340,65 @@ async def test_close_expiry_and_failed_sessions_cannot_continue():
         actor_id="actor-1",
         expected_revision=failed_metadata.revision,
     )
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_uses_safe_failure_semantics_and_bounds_agent_calls():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    before_agent = ScriptedAgent([(RunStatus.COMPLETED, answered())])
+    service, _, _ = make_service(
+        before_agent,
+        clock,
+        audit=MemoryAuditPort(fail_on_event="session_created"),
+    )
+
+    with pytest.raises(SessionServiceError) as create_error:
+        await service.start_session(
+            query="secret prompt", environment_id="demo", actor_id="actor-1"
+        )
+
+    assert create_error.value.code is SessionErrorCode.RUN_FAILED
+    assert str(create_error.value) == "Session run failed"
+    assert before_agent.run_calls == 0
+
+    after_agent = ScriptedAgent([(RunStatus.COMPLETED, answered())])
+    service, _, _ = make_service(
+        after_agent,
+        clock,
+        audit=MemoryAuditPort(fail_on_event="session_run"),
+    )
+    with pytest.raises(SessionServiceError) as run_audit_error:
+        await service.start_session(
+            query="secret prompt", environment_id="demo", actor_id="actor-1"
+        )
+
+    assert run_audit_error.value.code is SessionErrorCode.RUN_FAILED
+    assert "secret" not in str(run_audit_error.value)
+    assert "traceback" not in str(run_audit_error.value).lower()
+    assert after_agent.run_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_exception_marks_session_failed_without_exposing_exception():
+    class ExplodingAgent:
+        run_calls = 0
+
+        async def run(self, request, context):
+            del request, context
+            self.run_calls += 1
+            raise RuntimeError("SSH key and internal traceback")
+
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    agent = ExplodingAgent()
+    service, _, _ = make_service(agent, clock)
+
+    with pytest.raises(SessionServiceError) as caught:
+        await service.start_session(
+            query="fail", environment_id="demo", actor_id="actor-1"
+        )
+    metadata = await service.get_session(session_id="s-test", actor_id="actor-1")
+
+    assert caught.value.code is SessionErrorCode.RUN_FAILED
+    assert str(caught.value) == "Session run failed"
+    assert agent.run_calls == 1
+    assert metadata.status is SessionStatus.FAILED

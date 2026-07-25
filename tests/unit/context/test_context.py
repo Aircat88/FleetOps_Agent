@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
+import json
 
 import pytest
 
@@ -16,6 +17,9 @@ from fleetops.context.types import (
     Sensitivity,
     TrustLevel,
 )
+from fleetops.agent_runtime.tools.types import ToolResult
+from fleetops.agents.fleetops.context import FleetOpsContextAssembler
+from fleetops.config.context import ContextSettings
 
 
 def packet(packet_id: str, content: str, **changes) -> ContextPacket:
@@ -106,3 +110,27 @@ def test_untrusted_evidence_is_labeled_and_not_placed_in_instructions():
     assert "## Evidence" in result.structured_text
     assert "[UNTRUSTED DATA" in result.structured_text
     assert "## Instructions" not in result.structured_text
+
+
+def test_truncated_tool_result_remains_valid_json():
+    assembler = FleetOpsContextAssembler(
+        ContextSettings(
+            max_evidence_tokens=100,
+            max_packet_bytes=500,
+            max_packet_chars=500,
+        )
+    )
+    content, truncated = assembler.project_tool_result(
+        ToolResult.success(
+            "large result",
+            data={"stdout": "0123456789" * 1000},
+            evidence_refs=("ev-large",),
+        )
+    )
+
+    payload = json.loads(content)
+    assert truncated is True
+    assert payload["status"] == "success"
+    assert payload["data"]["truncated"] is True
+    assert payload["data"]["original_bytes"] > len(content.encode("utf-8"))
+    assert payload["evidence_refs"] == ["ev-large"]

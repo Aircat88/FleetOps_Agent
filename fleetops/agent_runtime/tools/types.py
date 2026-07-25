@@ -216,7 +216,7 @@ class ToolResult:
         )
 
 
-_TOOL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{2,63}$")
+_TOOL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 
 
 @dataclass(frozen=True, slots=True)

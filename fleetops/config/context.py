@@ -13,6 +13,6 @@ class ContextSettings(BaseSettings):
     )
 
     max_tokens: int = Field(default=6000, gt=256)
-    max_evidence_tokens: int = Field(default=700, gt=64)
+    max_evidence_tokens: int = Field(default=4000, gt=64)
     max_packet_bytes: int = Field(default=16 * 1024, gt=256)
     max_packet_chars: int = Field(default=16 * 1024, gt=256)

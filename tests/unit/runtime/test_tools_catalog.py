@@ -22,7 +22,7 @@ class Output(BaseModel):
     active: bool
 
 
-def definition(name="linux.service_status", **overrides):
+def definition(name="linux_service_status", **overrides):
     values = dict(
         name=name,
         description="status",
@@ -40,7 +40,9 @@ def definition(name="linux.service_status", **overrides):
     return ToolDefinition(**values)
 
 
-@pytest.mark.parametrize("name", ["A", "ab", "bad name", "_hidden"])
+@pytest.mark.parametrize(
+    "name", ["A", "ab", "bad name", "bad.name", "bad-name", "_hidden"]
+)
 def test_tool_definition_rejects_invalid_names(name):
     with pytest.raises(ValueError):
         definition(name)
@@ -100,10 +102,10 @@ def test_business_negative_fact_is_still_success():
 
 
 def test_catalog_rejects_duplicates_and_returns_stable_snapshot():
-    with pytest.raises(DuplicateToolError, match="linux.service_status"):
+    with pytest.raises(DuplicateToolError, match="linux_service_status"):
         ToolCatalog((definition(), definition()))
-    catalog = ToolCatalog((definition("zoo.tool"), definition("abc.tool")))
-    assert catalog.snapshot().names == ("abc.tool", "zoo.tool")
+    catalog = ToolCatalog((definition("zoo_tool"), definition("abc_tool")))
+    assert catalog.snapshot().names == ("abc_tool", "zoo_tool")
     assert catalog.definitions() == catalog.snapshot().definitions
     assert not hasattr(catalog, "handler")
     assert not hasattr(catalog, "register")

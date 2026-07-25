@@ -20,7 +20,7 @@ async def test_file_evidence_is_content_addressed_and_hash_verified(tmp_path):
     port = FileEvidencePort(tmp_path / "evidence")
     reference = await port.save_tool_output(
         "run-1",
-        "linux.test",
+        "linux_test",
         ("app-01",),
         {"secret": "[REDACTED]"},
         "safe output",
@@ -49,7 +49,7 @@ async def test_file_evidence_serializes_concurrent_writes(tmp_path):
         *(
             port.save_tool_output(
                 "run-concurrent",
-                f"linux.tool-{index}",
+                f"linux_tool-{index}",
                 ("app-01",),
                 {"index": index},
                 None,
@@ -76,7 +76,7 @@ async def test_audit_and_trace_use_independent_files(tmp_path):
             call_id="call-1",
             actor_id="actor",
             environment_id="demo",
-            tool_name="linux.test",
+            tool_name="linux_test",
             target_ids=("app-01",),
             arguments_digest="a" * 64,
         )

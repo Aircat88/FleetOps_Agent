@@ -48,7 +48,7 @@ class SampleOutput(BaseModel):
 
 def definition() -> ToolDefinition:
     return ToolDefinition(
-        name="linux.test_status",
+        name="linux_test_status",
         description="Read a test service status",
         input_model=SampleInput,
         output_model=SampleOutput,
@@ -123,6 +123,9 @@ async def test_direct_answer_uses_no_external_capability():
     assert [item.name for item in llm.requests[0].tools] == [
         REQUEST_USER_INPUT_TOOL
     ]
+    assert json.loads(
+        llm.requests[0].messages[1].content.split("：", maxsplit=1)[1]
+    ) == {"environment_id": "demo"}
     nodes = [
         event.payload["node"]
         for event in sink.events

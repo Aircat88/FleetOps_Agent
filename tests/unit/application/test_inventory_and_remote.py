@@ -31,7 +31,7 @@ class EmptyOutput(BaseModel):
 
 def definition() -> ToolDefinition:
     return ToolDefinition(
-        name="linux.test",
+        name="linux_test",
         description="test",
         input_model=TargetInput,
         output_model=EmptyOutput,
@@ -57,7 +57,7 @@ def test_yaml_inventory_loads_topology_and_resolves_paths():
 async def test_target_resolver_rejects_unregistered_hosts(make_run_context):
     inventory = InventoryService(YamlInventoryRepository(INVENTORY_PATH).load())
     resolver = InventoryTargetResolver(inventory)
-    run = make_run_context(environment_id="demo", tool_names=("linux.test",))
+    run = make_run_context(environment_id="demo", tool_names=("linux_test",))
     assert await resolver.resolve(
         definition(), TargetInput(target_ids=("app-01",)), run
     ) == ("app-01",)

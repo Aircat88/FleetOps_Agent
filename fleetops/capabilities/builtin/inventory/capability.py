@@ -24,19 +24,19 @@ def inventory_registrations(
     handlers = InventoryHandlers(inventory)
     definitions = (
         _definition(
-            "inventory.list_hosts",
-            "List hosts registered in the current environment. Use for host counts, IDs, roles, or labels; this does not connect to servers.",
+            "inventory_list_hosts",
+            "List hosts registered in the current environment, including stable host IDs, managed SSH address/port, network address, roles, and labels. Use returned host IDs as targets for host-level tools; never substitute an address as the authorization target. This does not connect to servers.",
             ListHostsInput,
             ListHostsOutput,
         ),
         _definition(
-            "inventory.list_services",
+            "inventory_list_services",
             "List services registered in the current environment and the host IDs where each service is expected to run.",
             ListServicesInput,
             ListServicesOutput,
         ),
         _definition(
-            "inventory.get_service_topology",
+            "inventory_get_service_topology",
             "Resolve one registered service to its host IDs and declared service dependencies before calling host-level tools.",
             GetServiceTopologyInput,
             ServiceTopologyOutput,

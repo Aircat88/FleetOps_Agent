@@ -26,7 +26,7 @@ class LLMToolCall(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: str = Field(min_length=1)
-    name: str = Field(min_length=1)
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{2,63}$")
     arguments_json: str = Field(repr=False)
 
 
@@ -63,7 +63,7 @@ class LLMMessage(BaseModel):
 class LLMToolSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    name: str = Field(min_length=1)
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{2,63}$")
     description: str
     input_schema: dict[str, Any]
 
@@ -131,4 +131,3 @@ class LLMRequest(BaseModel):
         if self.tool_choice == "required" and not self.tools:
             raise ValueError("tool_choice='required' requires at least one tool")
         return self
-

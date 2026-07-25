@@ -27,7 +27,27 @@ from fleetops.bootstrap.application import (
 )
 from fleetops.bootstrap.runtime import build_llm_client
 from fleetops.config.llm import LLMSettings
+from fleetops.interfaces.events import (
+    ProductEvent,
+    ProgressUpdated,
+    RetryWaitStarted,
+    UserInputRequested,
+)
 from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
+
+
+class ConsoleProductEventSink:
+    async def emit(self, event: ProductEvent) -> None:
+        if isinstance(event, ProgressUpdated):
+            suffix = f"：{event.capability_name}" if event.capability_name else ""
+            print(f"FleetOps> {event.message}{suffix}…")
+        elif isinstance(event, RetryWaitStarted):
+            print(
+                f"FleetOps> 模型暂时不可用，{event.delay_seconds:g} 秒后重试"
+                f"（第 {event.retry_number} 次）…"
+            )
+        elif isinstance(event, UserInputRequested):
+            print("FleetOps> 需要用户补充信息。")
 
 
 def _run_spec(application: FleetOpsApplication, environment_id: str) -> RunSpec:
@@ -44,12 +64,13 @@ def _run_spec(application: FleetOpsApplication, environment_id: str) -> RunSpec:
     )
 
 
-async def _build_application() -> FleetOpsApplication:
+async def _build_application(*, show_progress: bool = False) -> FleetOpsApplication:
     settings = LLMSettings()
     llm = build_llm_client(settings)
     return build_fleetops_application(
         llm,
         redaction_secrets=(settings.api_key.get_secret_value(),),
+        product_event_sink=ConsoleProductEventSink() if show_progress else None,
     )
 
 
@@ -99,7 +120,7 @@ async def run_chat(
     *,
     actor_id: str = "fleetops-chat",
 ) -> None:
-    application = await _build_application()
+    application = await _build_application(show_progress=True)
     session_id: str | None = None
     revision: int | None = None
     try:

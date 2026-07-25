@@ -68,7 +68,7 @@ class LocalTargetResolver:
 def registration() -> ToolRegistration:
     return ToolRegistration(
         ToolDefinition(
-            name="demo.multiply",
+            name="demo_multiply",
             description="Multiply two explicit integers",
             input_model=CalculateInput,
             output_model=CalculateOutput,

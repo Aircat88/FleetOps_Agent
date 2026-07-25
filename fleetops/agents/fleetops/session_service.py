@@ -41,7 +41,9 @@ DEFAULT_SESSION_IDLE_TTL = timedelta(minutes=30)
 
 
 class RunContextFactory(Protocol):
-    def __call__(self, actor_id: str, spec: RunSpec) -> RunContext: ...
+    def __call__(
+        self, actor_id: str, spec: RunSpec, session_id: str
+    ) -> RunContext: ...
 
 
 class FleetOpsSessionService:
@@ -112,7 +114,7 @@ class FleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
 
         try:
-            context = self._context_factory(actor_id, spec)
+            context = self._context_factory(actor_id, spec, record.session_id)
         except Exception as exc:
             await self._mark_claim_failed(record)
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
@@ -160,7 +162,7 @@ class FleetOpsSessionService:
 
         spec = self._spec_from_record(claimed)
         try:
-            context = self._context_factory(actor_id, spec)
+            context = self._context_factory(actor_id, spec, claimed.session_id)
         except Exception as exc:
             await self._mark_claim_failed(claimed)
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc

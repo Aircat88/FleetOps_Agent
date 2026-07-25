@@ -23,6 +23,7 @@ test = [
 
 [project.scripts]
 fleetops = "fleetops.interfaces.cli:main"
+fleetops-live-test = "fleetops.devtools.live_agent_harness.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["fleetops*"]

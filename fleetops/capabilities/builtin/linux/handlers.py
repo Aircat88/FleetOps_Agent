@@ -15,7 +15,11 @@ from fleetops.agent_runtime.tools.types import (
     ToolErrorInfo,
     ToolStatus,
 )
-from fleetops.application.ports.remote_access import RemoteAccess, RemoteAccessError
+from fleetops.application.ports.remote_access import (
+    RemoteAccess,
+    RemoteAccessError,
+    RemoteCommand,
+)
 from fleetops.application.services.inventory_service import InventoryService
 from fleetops.capabilities.builtin.linux import command_catalog
 from fleetops.capabilities.builtin.linux.schemas import (
@@ -25,6 +29,8 @@ from fleetops.capabilities.builtin.linux.schemas import (
     ConnectivityInput,
     ConnectivityOutput,
     ConnectivityStatus,
+    ExecuteReadOnlyCommandsInput,
+    ExecuteReadOnlyCommandsOutput,
     HostSnapshot,
     HostSnapshotOutput,
     LogTail,
@@ -32,6 +38,8 @@ from fleetops.capabilities.builtin.linux.schemas import (
     PortStatusOutput,
     RecentLogsInput,
     RecentLogsOutput,
+    ReadOnlyCommandSpec,
+    ReadOnlyCommandResult,
     ServiceInput,
     ServiceStatus,
     ServiceStatusOutput,
@@ -43,6 +51,107 @@ class LinuxHandlers:
     def __init__(self, remote: RemoteAccess, inventory: InventoryService) -> None:
         self._remote = remote
         self._inventory = inventory
+
+    async def execute_readonly_commands(
+        self,
+        request: ExecuteReadOnlyCommandsInput,
+        execution: ToolExecutionContext,
+    ) -> ToolHandlerOutput:
+        del execution
+        jobs = tuple(
+            (command, target_id)
+            for command in request.commands
+            for target_id in command.target_ids
+        )
+        results = tuple(
+            await asyncio.gather(
+                *(self._execute_generated(command, target_id) for command, target_id in jobs)
+            )
+        )
+        target_results: list[TargetResult] = []
+        for target_id in request.target_ids:
+            target_commands = tuple(
+                item for item in results if item.target_id == target_id
+            )
+            failures = tuple(
+                item for item in target_commands if item.status == "failed"
+            )
+            if not failures:
+                status = ToolStatus.SUCCESS
+                error = None
+            elif len(failures) < len(target_commands):
+                status = ToolStatus.PARTIAL
+                error = ToolErrorInfo(
+                    "partial_commands",
+                    ToolErrorCategory.TRANSPORT,
+                    "Some generated commands could not be executed",
+                    False,
+                )
+            else:
+                status = ToolStatus.FAILED
+                error = ToolErrorInfo(
+                    "all_commands_failed",
+                    ToolErrorCategory.TRANSPORT,
+                    "Generated commands could not be executed on this target",
+                    False,
+                )
+            target_results.append(
+                TargetResult(
+                    target_id=target_id,
+                    status=status,
+                    data={
+                        "command_count": len(target_commands),
+                        "failed_count": len(failures),
+                    },
+                    error=error,
+                )
+            )
+        output = ExecuteReadOnlyCommandsOutput(results=results)
+        return self._output(
+            output,
+            tuple(target_results),
+            "model-generated read-only commands",
+        )
+
+    async def _execute_generated(
+        self,
+        command: ReadOnlyCommandSpec,
+        target_id: str,
+    ) -> ReadOnlyCommandResult:
+        try:
+            result = await self._remote.run(
+                target_id,
+                RemoteCommand(
+                    command_id=f"linux_generated_{command.command_id}",
+                    argv=command.argv,
+                ),
+                timeout_seconds=command.timeout_seconds,
+            )
+        except RemoteAccessError as exc:
+            return ReadOnlyCommandResult(
+                target_id=target_id,
+                command_id=command.command_id,
+                purpose=command.purpose,
+                argv=command.argv,
+                status="failed",
+                duration_ms=0,
+                error_code=exc.code,
+            )
+        stdout, stdout_truncated = _bounded_output(result.stdout)
+        stderr, stderr_truncated = _bounded_output(result.stderr)
+        return ReadOnlyCommandResult(
+            target_id=target_id,
+            command_id=command.command_id,
+            purpose=command.purpose,
+            argv=command.argv,
+            status="completed",
+            exit_status=result.exit_status,
+            stdout=stdout,
+            stderr=stderr,
+            duration_ms=result.duration_ms,
+            stdout_truncated=stdout_truncated,
+            stderr_truncated=stderr_truncated,
+        )
 
     async def host_snapshot(
         self, request: TargetedInput, execution: ToolExecutionContext
@@ -334,3 +443,9 @@ def _config_values(content: str) -> dict[str, str]:
         if separator and key:
             values[key.strip()] = value.strip()
     return values
+
+
+def _bounded_output(content: str, max_chars: int = 64_000) -> tuple[str, bool]:
+    if len(content) <= max_chars:
+        return content, False
+    return content[:max_chars] + "\n...[truncated by FleetOps]", True

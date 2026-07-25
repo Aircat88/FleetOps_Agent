@@ -47,8 +47,8 @@
 吸收 nanobot 经验时，以下规则优先于本文所有模板：
 
 1. `FleetOpsAgent` 保持无会话状态；Session 只能位于接口层与 Agent 之间。
-2. 所有外部能力仍经过 Tool Gateway、Policy、TargetResolver、Audit、Executor、Redaction 和 Evidence。
-3. 不允许模型获得任意 Shell，不允许插件、Hook、消息总线或 Provider 绕过 Gateway。
+2. 所有模型 Tool 仍经过 ToolRuntime；Policy、TargetResolver、Executor、Redaction 和 Evidence 按 ToolDefinition 启用，Audit 和 Outcome 校验始终生效。
+3. 不允许模型获得任意 Shell，不允许 Tool、Hook、消息总线或 Provider 绕过 ToolRuntime。
 4. 写操作不得因超时、断流、进程恢复或消息重放而自动重复执行。
 5. `session_id` 不能替代 plan hash、目标、参数、工具版本、TTL 和审批人校验。
 6. State 是事实源；Context 只是模型投影。Context 修复不得篡改 State、Audit 或 Evidence。
@@ -65,7 +65,7 @@
 | Phase 4 评测与作品化 | 故障注入矩阵、质量门槛、CLI 状态反馈、配置校验 | 为展示效果提前建设完整 WebUI | 演示的不只是成功路径，还能证明失败时安全 |
 | MVP 后持久化 | 原子写、fsync、损坏修复、配置迁移 | 把普通 JSONL 消息记录当成 Checkpoint | 进程重启后可恢复，并能判断是否允许恢复 |
 | MVP 后产品化 | 轻量消息总线、WebUI、多入口、受控 Provider fallback | 一次接入所有渠道、动态插件直接运行 | 从 CLI 工程升级为可持续使用的产品 |
-| 两个真实 Capability 后 | 显式 Tool Loader、插件包合同 | MVP 期间的插件市场和热加载 | 降低接入新领域能力的成本 |
+| Phase 3 前 Tool 收口 | 显式 Tool Loader、Registry、ToolRuntime 与单文件合同 | 插件市场、目录自动开放和热加载 | 统一所有模型 Tool 的生命周期和扩展方式 |
 
 ---
 
@@ -256,7 +256,7 @@ nanobot 的模型重试和流恢复适合无副作用对话请求。FleetOps 必
 | 失败发生位置 | 是否允许自动重试 |
 |---|---|
 | LLM 请求尚未返回 | 可按 LLMRetryPolicy 有界重试 |
-| Tool Gateway 尚未开始执行 | 可由新 Run 重新决策 |
+| ToolRuntime 尚未开始执行任何 Handler | 可由新 Run 重新决策 |
 | 写操作已记录 STARTED，但结果未知 | 禁止自动重放，进入人工确认或恢复验证 |
 | 写操作明确失败且合同声明可重试 | 必须重新校验审批、TTL 和幂等键 |
 | 已产生流式文本 | 不得无提示从头重复显示 |
@@ -275,7 +275,7 @@ nanobot 的模型重试和流恢复适合无副作用对话请求。FleetOps 必
 |---|---|---|
 | LLM | 超时、429、认证失败、非法响应 | 有界重试、错误分类、无秘密泄露 |
 | Session | 重复 revision、并发提交、过期、关闭 | 不重复调用 Agent/Tool |
-| Gateway | Policy 异常、Audit 失败、Evidence 失败 | 按设计 fail closed 或明确降级 |
+| ToolRuntime | Policy 异常、Audit 失败、Evidence 失败、非法 Directive | 按设计 fail closed 或明确降级 |
 | SSH | host key 不匹配、连接中断、部分主机失败 | 不忽略身份校验，partial 结果可解释 |
 | Context | Tool 消息不完整、大输出、超预算 | 投影合法，原始 Evidence 不丢失 |
 | Phase 3 写操作 | 执行中断、结果未知、验证失败 | 不自动重放，可审计和人工接管 |
@@ -290,7 +290,7 @@ nanobot 的模型重试和流恢复适合无副作用对话请求。FleetOps 必
 - 安全关键模块单独统计分支覆盖率；
 - 测试目录继续镜像生产模块。
 
-覆盖率不是目的。`ToolGateway`、Session CAS、审批校验和未知执行状态必须用行为测试证明安全语义。
+覆盖率不是目的。`ToolRuntime`、Session CAS、审批校验和未知执行状态必须用行为测试证明安全语义。
 
 ### 8.3 NANO-4-03：CLI 产品反馈
 
@@ -398,22 +398,22 @@ MessageBus → Policy bypass
 
 ---
 
-## 11. 两个真实 Capability 后：显式插件合同
+## 11. Phase 3 前：显式 Tool 插件合同
 
-借鉴 nanobot 的 Tool Registry 和 entry point Loader，但 FleetOps 只在至少两个外部 Capability 实现证明共同模式后提取插件合同。
+借鉴 nanobot 的 Tool Registry 思想，但 FleetOps 使用自己的安全边界。具体实现以 [TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md) 为唯一基线：每个 Tool 一个独立入口文件，通过显式 allowlist 按名称加载，所有调用进入 ToolRuntime。
 
 Loader 必须校验：
 
-- 可信发布来源和版本；
-- Capability manifest；
+- 名称是否存在于 Agent allowlist；
+- 固定包前缀和模块工厂合同；
 - Tool schema hash；
 - read-only/write 风险声明；
-- Policy 注册；
+- target_kind、allowed_directives 和 Policy 声明；
 - Evidence 和 Audit 能力；
 - 依赖和配置；
-- 与当前 FleetOps 版本的兼容范围。
+- 与本次冻结 RunSpec 的版本一致性。
 
-发现插件不等于启用插件。插件必须经过显式配置和 Bootstrap 装配后才进入本次 Run 的冻结 Catalog。
+模块存在不等于启用。Tool 必须经过显式配置和 Bootstrap 装配后才进入本次 Run 的冻结 Registry。Loader 不扫描目录后自动开放，第三方 entry point 分发、热加载和不可信代码执行继续留在 MVP 后。
 
 ---
 
@@ -645,7 +645,7 @@ FleetOps 改造要求：
 - 改为处理 `LLMMessage`，不以任意 dict 作为正式合同；
 - `BACKFILL_CONTENT` 使用固定、安全、不可被当作真实 Tool Evidence 的文本；
 - 合成结果只存在于模型投影，并产生 `CONTEXT_PROTOCOL_REPAIRED` 观测事件；
-- 不把合成结果写回 `FleetOpsAgentState.capability_observations`；
+- 不把合成结果写回 `FleetOpsAgentState.tool_observations`；
 - 添加“输入对象未修改”的测试。
 
 ### 12.4 模板 D：解析 Provider Retry-After
@@ -851,7 +851,8 @@ fleetops/agents/fleetops/approval_events.py     # Phase 3，如通用事件不�
 fleetops/security/workspace_policy.py           # 文件 Tool 出现前
 fleetops/infrastructure/session/checkpoint.py   # MVP 后
 fleetops/interfaces/message_bus.py              # 多入口出现后
-fleetops/capabilities/loader.py                  # 两个真实插件实现后
+fleetops/tools/core/loader.py                    # Phase 3 前 Tool 收口
+fleetops/tools/core/runtime.py                   # 所有模型 Tool 的唯一生命周期入口
 ```
 
 如果一个能力只有一个调用点且没有独立合同需求，应先放在现有模块的小函数中，不为了匹配本表提前创建文件。
@@ -881,7 +882,7 @@ flowchart TD
 
 1. 有明确的 FleetOps 产品场景，不只是增加通用框架；
 2. 没有改变已批准阶段范围，或已经先更新上位设计；
-3. 不绕过 Gateway、Policy、Audit、Evidence 和 SessionService；
+3. 不绕过 ToolRuntime、Policy、Audit、Evidence 和 SessionService；
 4. 对重复执行、状态未知、秘密泄露和跨 Session 串线有负向测试；
 5. 新抽象有至少两个真实使用点，或本身是明确的安全/基础设施合同；
 6. Fake、单元、合同和必要端到端测试通过；

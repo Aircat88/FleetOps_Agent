@@ -18,7 +18,7 @@ Phase 2.5 实现一个**仅内存、单进程、非持久化的 Session v1**：
 3. 每次用户消息仍创建新的 `RunContext` 和 `run_id`；
 4. `needs_user_input` 结束当前 Run，但不结束 Session；
 5. 用户补充通过 SessionService 调用 `FleetOpsAgent.continue_turn()`；
-6. SessionService 不进行推理、不调用 Handler、不绕过 Gateway；
+6. SessionService 不进行推理、不调用 Handler、不绕过 ToolRuntime；
 7. Session v1 不写磁盘，进程重启后会话丢失；
 8. 持久化 `SessionStore`、Checkpoint、审批恢复和跨进程 resume 继续留在 MVP 后增强。
 
@@ -201,7 +201,7 @@ flowchart TD
     SS --> CTX["RunContext Factory"]
     AGENT --> RT["AgentRuntime"]
     RT --> WF["WorkflowRunner"]
-    RT --> GW["ToolInvoker / Gateway"]
+    RT --> TR["InvokeToolNode / ToolRuntime"]
 ```
 
 禁止以下反向依赖：
@@ -209,7 +209,7 @@ flowchart TD
 - `agent_runtime` 不得导入 Session；
 - `FleetOpsAgent` 不得保存 SessionService；
 - Node 不得读取 SessionRepository；
-- ToolGateway 不得负责会话续接；
+- ToolRuntime 不得负责会话续接或直接修改 Agent State；
 - Infrastructure 不得调用 Agent；
 - SessionService 不得直接调用 Tool Handler。
 
@@ -708,7 +708,7 @@ SessionRepository 以 SessionRecord 包裹 State，避免让模型看到或修�
 2. Agent 追问后状态为 AWAITING_USER_INPUT；
 3. 用户补充调用 `continue_turn`，消息进入原 State；
 4. 两次 Run 的 run_id 不同，session_id 相同；
-5. Evidence 和 CapabilityObservation 在继续时保留；
+5. Evidence 和 ToolObservation 在继续时保留；
 6. actor 不匹配在 LLM 调用前拒绝；
 7. revision 过期在 LLM 调用前拒绝；
 8. Session 关闭后不能继续；
@@ -745,7 +745,7 @@ Agent：形成答案
 - 全流程使用一个 session_id；
 - 至少两个 run_id；
 - 用户补充进入 State 后才回到 Reason；
-- 所有外部能力仍经过 Gateway；
+- 所有模型 Tool 仍经过 ToolRuntime；
 - ToolAudit/Evidence 按 run_id 可追踪；
 - SessionRunAudit 能把 run_id 关联回 session_id。
 
@@ -797,12 +797,12 @@ Agent：形成答案
 - 注入 Runtime、Agent、Repository、Context factory 和 Audit；
 - 保持 AgentRuntime 无改动。
 
-验证：现有 Agent 和 Gateway 测试继续通过。
+验证：Agent、ToolRuntime 和 Session 合同测试继续通过。
 
 ### Step 5：改造 CLI
 
 - chat 使用 SessionService；
-- ask 返回可续接的 SessionTurnResult，或增加兼容入口；
+- ask 返回统一的可续接 `SessionTurnResult`；
 - 删除 CLI 自行保存 FleetOpsAgentState 的职责。
 
 验证：CLI 追问续接测试通过。
@@ -847,7 +847,8 @@ Phase 3 不应另建第二套审批会话循环。应在 Session v1 上扩展：
 
 ```text
 Reason
-→ 产生受控 ActionPlan
+→ 模型调用受控行动/审批 Tool
+→ ToolRuntime 返回 ActionPlan + AWAIT_APPROVAL
 → Session 状态 awaiting_approval
 → 当前 Run 结束
 → 用户通过 Session 提交 approve/deny
@@ -861,7 +862,7 @@ Reason
 
 - Session 保存“正在等待哪一次用户交互”；
 - State 保存 ActionPlan、批准/拒绝结果和验证事实；
-- Policy/Gateway 校验审批是否有效；
+- Policy/ToolRuntime 校验审批是否有效；
 - Executor 执行；
 - Evidence 保存写前、写后和验证结果。
 
@@ -898,8 +899,8 @@ archive_session()
 
 1. **产品形态：** Session v1 是一个聊天交互容器，同一时刻只允许一个活动 Run，不建设并行多任务调度。
 2. **最终回答后的状态：** Agent 给出 `answered` 后 Session 保持 `OPEN`，用户可以继续追问；用户主动退出、关闭、过期或发生不可恢复失败时才终止 Session。
-3. **正式 ask 返回：** `fleetops ask` 和后续正式 API 返回 `SessionTurnResult` 包装对象，使所有三条 Agent 路线都具备统一的 session_id、revision 和 run_id。
-4. **兼容策略：** 旧 `run_request() -> FleetOpsResponse` 可以暂时保留为 one-shot convenience API，但不是正式的可续接产品接口。
+3. **正式 ask 返回：** `fleetops ask` 和后续正式 API 返回 `SessionTurnResult` 包装对象，使回答、等待用户和受控失败等产品状态都具备统一的 session_id、revision 和 run_id。
+4. **唯一产品接口：** `SessionTurnResult` 是 ask/chat/API 的统一返回合同，不保留其他运行返回形态。
 5. **空闲过期：** 默认 idle TTL 为 30 分钟；每次成功提交和 State 更新后刷新 `expires_at`。v1 使用惰性过期检查，不要求后台清理任务。
 6. **审计关联：** Phase 2.5 必须记录 `session_id → run_id` 关联；这是追问续接、并发排障和 Phase 3 审批审计的前置条件，不作为可选增强。
 7. **进程重启语义：** 接受 v1 Session 在 CLI 退出、应用退出或进程重启后丢失。对外必须明确返回或展示该限制，不宣称支持恢复。

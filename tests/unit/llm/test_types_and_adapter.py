@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
-from fleetops.llm.adapters.openai_compatible import OpenAICompatibleAdapter
+from fleetops.llm.adapters.openai_compatible import OpenAICompatibleAdapter, _retry_after
 from fleetops.llm.errors import LLMCallError, LLMErrorCategory
 from fleetops.llm.types import (
     FinishReason,
@@ -89,7 +91,7 @@ def fake_client(completions: FakeCompletions):
 
 
 def provider_response():
-    function = SimpleNamespace(name="linux.service_status", arguments='{"bad":')
+    function = SimpleNamespace(name="linux_service_status", arguments='{"bad":')
     tool_call = SimpleNamespace(id="call-1", function=function)
     message = SimpleNamespace(content="text too", tool_calls=[tool_call])
     choice = SimpleNamespace(message=message, finish_reason="tool_calls")
@@ -112,7 +114,7 @@ async def test_adapter_maps_chat_completions_without_repairing_arguments():
         clock=iter([1.0, 1.025]).__next__,
     )
     tool = LLMToolSpec(
-        name="linux.service_status",
+        name="linux_service_status",
         description="status",
         input_schema={"type": "object"},
     )
@@ -159,6 +161,24 @@ class ProviderException(Exception):
         self.status_code = status_code
         self.code = code
         self.response = SimpleNamespace(headers=headers or {})
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Retry-After": "1.25"}, 1.25),
+        ({"retry-after-ms": "250"}, 0.25),
+        ({"RETRY-AFTER": "invalid"}, None),
+        ({"retry-after": "-2"}, None),
+    ],
+)
+def test_retry_after_parses_numeric_headers_case_insensitively(headers, expected):
+    assert _retry_after(ProviderException(429, headers=headers)) == expected
+
+
+def test_retry_after_http_date_in_past_is_zero():
+    past = format_datetime(datetime.now(timezone.utc) - timedelta(minutes=1))
+    assert _retry_after(ProviderException(429, headers={"retry-after": past})) == 0.0
 
 
 @pytest.mark.parametrize(

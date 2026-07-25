@@ -64,7 +64,7 @@ class LocalTargetResolver:
 def registration() -> ToolRegistration:
     return ToolRegistration(
         ToolDefinition(
-            name="demo.inspect_service",
+            name="demo_inspect_service",
             description="Inspect one named demo service",
             input_model=ServiceInput,
             output_model=ServiceOutput,
@@ -150,7 +150,7 @@ async def test_user_answer_continues_one_session_through_real_gateway():
         agent=agent,
         repository=InMemorySessionRepository(),
         run_spec_factory=spec_factory,
-        context_factory=lambda actor, spec: new_run_context(
+        context_factory=lambda actor, spec, session_id: new_run_context(
             bundle, actor, spec, sink
         ),
         audit=audit,

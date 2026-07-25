@@ -48,7 +48,7 @@ class Output(BaseModel):
 
 def definition(**overrides):
     values = dict(
-        name="linux.service_status",
+        name="linux_service_status",
         description="status",
         input_model=Input,
         output_model=Output,
@@ -64,7 +64,7 @@ def definition(**overrides):
     return ToolDefinition(**values)
 
 
-def intent(arguments=None, *, name="linux.service_status"):
+def intent(arguments=None, *, name="linux_service_status"):
     return ToolCallIntent(
         "call-1",
         name,
@@ -139,7 +139,7 @@ async def test_invisible_tool_never_reaches_handler():
 async def test_non_object_or_invalid_json_fails_before_handler(arguments_json):
     gateway, handler, _, _, context, _ = gateway_setup()
     result = await gateway.invoke(
-        ToolCallIntent("call-1", "linux.service_status", arguments_json), context
+        ToolCallIntent("call-1", "linux_service_status", arguments_json), context
     )
     assert result.status is ToolStatus.FAILED
     assert result.error.category is ToolErrorCategory.VALIDATION

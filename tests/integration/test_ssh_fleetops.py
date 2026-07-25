@@ -53,43 +53,63 @@ class ScriptedFleetOpsLLM:
     capabilities = ModelCapabilities(True, False, False, None)
 
     def __init__(self) -> None:
+        target_ids = ["gateway-01", "app-01", "app-02", "data-01"]
+        command_specs = [
+            ("os_release", "read operating system release", ["cat", "/etc/os-release"]),
+            ("kernel", "read kernel identity", ["uname", "-a"]),
+            ("load", "read current load averages", ["cat", "/proc/loadavg"]),
+            ("memory", "read memory totals and availability", ["cat", "/proc/meminfo"]),
+            ("root_disk", "read root filesystem usage", ["df", "-Pk", "/"]),
+            ("uptime", "read uptime", ["cat", "/proc/uptime"]),
+        ]
+        command_arguments = json.dumps(
+            {
+                "target_ids": target_ids,
+                "commands": [
+                    {
+                        "command_id": command_id,
+                        "purpose": purpose,
+                        "target_ids": target_ids,
+                        "argv": argv,
+                        "timeout_seconds": 10,
+                    }
+                    for command_id, purpose, argv in command_specs
+                ],
+            },
+            separators=(",", ":"),
+        )
         self._responses = iter(
             (
                 response(
                     tool_calls=(
                         LLMToolCall(
-                            id="topology-1",
-                            name="inventory.get_service_topology",
-                            arguments_json='{"service_id":"order-service"}',
+                            id="inventory-1",
+                            name="inventory_list_hosts",
+                            arguments_json="{}",
                         ),
                     )
                 ),
                 response(
                     tool_calls=(
                         LLMToolCall(
-                            id="status-1",
-                            name="linux.service_status",
-                            arguments_json=(
-                                '{"target_ids":["app-01","app-02"],'
-                                '"service_id":"order-service"}'
-                            ),
-                        ),
-                        LLMToolCall(
-                            id="port-1",
-                            name="linux.port_check",
-                            arguments_json=(
-                                '{"target_ids":["app-01","app-02"],'
-                                '"service_id":"order-service"}'
-                            ),
+                            id="commands-1",
+                            name="linux_execute_readonly_commands",
+                            arguments_json=command_arguments,
                         ),
                     )
                 ),
-                response(text="order-service is healthy on app-01 and app-02."),
+                response(
+                    text=(
+                        "已获取 gateway-01、app-01、app-02 和 data-01 的操作系统、"
+                        "内核、负载、内存、根分区及运行时长。"
+                    )
+                ),
             )
         )
+        self.requests = []
 
     async def generate(self, request):
-        del request
+        self.requests.append(request)
         return next(self._responses)
 
 
@@ -101,9 +121,8 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
         audit_path=tmp_path / "audit.jsonl",
         trace_path=tmp_path / "trace.jsonl",
     )
-    application = build_fleetops_application(
-        ScriptedFleetOpsLLM(), application_settings=settings
-    )
+    llm = ScriptedFleetOpsLLM()
+    application = build_fleetops_application(llm, application_settings=settings)
     spec = RunSpec(
         agent_id=AGENT_ID,
         agent_version=AGENT_VERSION,
@@ -121,7 +140,11 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
     try:
         outcome = await application.agent.run(
             FleetOpsRequest(
-                query="order-service 当前是否正常？", environment_id="demo"
+                query=(
+                    "请实际调查当前 demo 环境中每台受管理容器的基础信息。"
+                    "先查询 Inventory，再生成必要的只读诊断命令执行。"
+                ),
+                environment_id="demo",
             ),
             context,
         )
@@ -131,12 +154,25 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
     assert outcome.status is RunStatus.COMPLETED
     assert outcome.state.response is not None
     assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
-    assert len(outcome.state.evidence_refs) == 3
+    assert len(outcome.state.evidence_refs) == 2
     assert [item.tool_name for item in outcome.state.capability_observations] == [
-        "inventory.get_service_topology",
-        "linux.service_status",
-        "linux.port_check",
+        "inventory_list_hosts",
+        "linux_execute_readonly_commands",
     ]
+    assert llm.requests[1].messages[-2].tool_calls[0].name == "inventory_list_hosts"
+    assert llm.requests[1].messages[-1].tool_call_id == "inventory-1"
+    assert (
+        llm.requests[2].messages[-2].tool_calls[0].name
+        == "linux_execute_readonly_commands"
+    )
+    command_payload = json.loads(llm.requests[2].messages[-1].content)
+    assert len(command_payload["data"]["results"]) == 24
+    assert {item["target_id"] for item in command_payload["data"]["results"]} == {
+        "gateway-01",
+        "app-01",
+        "app-02",
+        "data-01",
+    }
     audit_lines = settings.audit_path.read_text(encoding="utf-8").splitlines()
     assert json.loads(audit_lines[-1])["event"] == "run_summary"
     assert settings.trace_path.is_file()

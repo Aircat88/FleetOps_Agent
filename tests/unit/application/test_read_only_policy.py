@@ -16,7 +16,7 @@ class Output(BaseModel):
 
 def tool(read_only=True):
     return ToolDefinition(
-        name="linux.test",
+        name="linux_test",
         description="test",
         input_model=Input,
         output_model=Output,

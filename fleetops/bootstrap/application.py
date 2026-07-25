@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fleetops.agent_runtime.events import EventSink
+from fleetops.agent_runtime.events import CompositeEventSink, EventSink
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agents.fleetops.agent import FleetOpsAgent
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
@@ -33,6 +33,7 @@ from fleetops.infrastructure.observability.event_sinks import (
 from fleetops.infrastructure.persistence.file_evidence import FileEvidencePort
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
 from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
+from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProjector
 from fleetops.llm.client import LLMClient
 from fleetops.security.redaction import SecretRedactor
 
@@ -59,6 +60,7 @@ def build_fleetops_application(
     context_settings: ContextSettings | None = None,
     application_settings: FleetOpsSettings | None = None,
     redaction_secrets: tuple[str, ...] = (),
+    product_event_sink: ProductEventSink | None = None,
 ) -> FleetOpsApplication:
     runtime_config = runtime_settings or RuntimeSettings()
     context_config = context_settings or ContextSettings()
@@ -114,8 +116,18 @@ def build_fleetops_application(
             policy_version=runtime.policy_version,
         )
 
-    def context_factory(actor_id: str, spec: RunSpec) -> RunContext:
-        return new_run_context(runtime, actor_id, spec, event_sink)
+    def context_factory(
+        actor_id: str, spec: RunSpec, session_id: str
+    ) -> RunContext:
+        run_sink = event_sink
+        if product_event_sink is not None:
+            run_sink = CompositeEventSink(
+                (
+                    event_sink,
+                    RuntimeProductEventProjector(session_id, product_event_sink),
+                )
+            )
+        return new_run_context(runtime, actor_id, spec, run_sink)
 
     sessions = FleetOpsSessionService(
         agent=agent,

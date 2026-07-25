@@ -26,16 +26,19 @@ class RuntimeEventType(StrEnum):
     RUN_FAILED = "run_failed"
     RUN_CANCELLED = "run_cancelled"
     BUDGET_EXCEEDED = "budget_exceeded"
+    USER_INPUT_REQUESTED = "user_input_requested"
     NODE_STARTED = "node_started"
     NODE_COMPLETED = "node_completed"
     LLM_STARTED = "llm_started"
     LLM_COMPLETED = "llm_completed"
     LLM_FAILED = "llm_failed"
+    LLM_RETRY_WAIT_STARTED = "llm_retry_wait_started"
     TOOL_PROPOSED = "tool_proposed"
     TOOL_STARTED = "tool_started"
     TOOL_COMPLETED = "tool_completed"
     TOOL_DENIED = "tool_denied"
     CONTEXT_PACKET_DROPPED = "context_packet_dropped"
+    CONTEXT_PROTOCOL_REPAIRED = "context_protocol_repaired"
 
 
 @dataclass(frozen=True, slots=True)

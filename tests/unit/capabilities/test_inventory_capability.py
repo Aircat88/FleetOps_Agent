@@ -55,20 +55,25 @@ async def test_inventory_query_runs_through_gateway_with_environment_target():
     result = await bundle.runtime.tools.invoke(
         ToolCallIntent(
             call_id="inventory-1",
-            tool_name="inventory.list_hosts",
+            tool_name="inventory_list_hosts",
             arguments_json="{}",
         ),
         context,
     )
 
     assert result.status is ToolStatus.SUCCESS
+    assert result.data["environment_name"] == "FleetOps local Docker demo"
+    assert result.data["environment_kind"] == "test"
     assert [item["id"] for item in result.data["hosts"]] == [
         "gateway-01",
         "app-01",
         "app-02",
         "data-01",
     ]
-    definition = bundle.catalog.get_definition("inventory.list_hosts")
+    assert result.data["hosts"][0]["address"] == "127.0.0.1"
+    assert result.data["hosts"][0]["port"] == 2221
+    assert result.data["hosts"][0]["network_address"] == "gateway-01"
+    definition = bundle.catalog.get_definition("inventory_list_hosts")
     assert definition is not None
     assert definition.target_kind is ToolTargetKind.ENVIRONMENT
 
@@ -79,7 +84,7 @@ async def test_inventory_topology_returns_stable_service_targets():
     registration = next(
         item
         for item in inventory_registrations(inventory)
-        if item.definition.name == "inventory.get_service_topology"
+        if item.definition.name == "inventory_get_service_topology"
     )
     request = registration.definition.input_model(
         service_id="order-service"

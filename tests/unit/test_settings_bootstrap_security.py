@@ -43,7 +43,7 @@ async def handler(request, execution):
     return ToolHandlerOutput(data={"value": "ok"}, model_text="ok")
 
 
-def definition(name="abc.tool"):
+def definition(name="abc_tool"):
     return ToolDefinition(
         name=name,
         description="test",
@@ -72,7 +72,7 @@ def bundle(registrations=None):
     )
 
 
-def spec(tool_names=("abc.tool",), **overrides):
+def spec(tool_names=("abc_tool",), **overrides):
     values = dict(
         agent_id="agent",
         agent_version="v1",
@@ -158,7 +158,7 @@ def test_runtime_settings_reject_invalid_limits(kwargs):
 def test_build_runtime_consumes_generator_once_and_freezes_snapshot():
     registrations = (item for item in (ToolRegistration(definition(), handler),))
     built = bundle(registrations)
-    assert built.toolset.names == ("abc.tool",)
+    assert built.toolset.names == ("abc_tool",)
     assert built.model_id == "fake-model"
     assert built.policy_version == "test-policy-v1"
 
