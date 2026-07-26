@@ -12,6 +12,9 @@ from fleetops.agent_runtime.workflow.runner import WorkflowRunner
 from fleetops.application.ports.audit import AuditPort
 from fleetops.application.ports.evidence import EvidencePort
 from fleetops.application.ports.policy import PolicyEvaluator
+from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
+from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
+from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.application.ports.redaction import Redactor
 from fleetops.application.ports.target_resolver import TargetResolver
 from fleetops.config.llm import LLMSettings
@@ -81,6 +84,11 @@ def build_runtime(
         redactor,
         environment_id=environment_id,
         max_concurrent_tools=runtime_settings.max_concurrent_tools,
+        permission_requests=FleetOpsPermissionRequestFactory(
+            TreeSitterBashParser(), policy_version=policy.version
+        ),
+        action_plans=ActionPlanService(),
+        approvals=ApprovalService(),
     )
     runtime = AgentRuntime(WorkflowRunner(), llm, tools)
     limits = runtime_settings.to_budget_limits()
@@ -102,6 +110,8 @@ def new_run_context(
     event_sink: EventSink,
     *,
     run_id: str | None = None,
+    session_id: str | None = None,
+    session_revision: int | None = None,
 ) -> RunContext:
     if run_spec.model_id != bundle.model_id:
         raise BootstrapConfigurationError("RunSpec model does not match runtime")
@@ -115,4 +125,6 @@ def new_run_context(
         budget=BudgetTracker(bundle.limits),
         event_sink=event_sink,
         run_id=run_id,
+        session_id=session_id,
+        session_revision=session_revision,
     )

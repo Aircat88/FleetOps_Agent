@@ -4,7 +4,7 @@
 >
 > 产品阶段：面向秋招作品的两个月 MVP
 >
-> 当前里程碑：Phase 2、Phase 2.5 与阶段间硬化已完成；统一 ToolRuntime、四个默认 Tool、Directive、内存 Session 和真实容器 SSH 闭环均已验收，当前进入 Phase 3 受控执行
+> 当前里程碑：Phase 2、Phase 2.5 与阶段间硬化已完成；统一 ToolRuntime、四个默认 Tool、Directive、内存 Session 和真实容器 SSH 闭环均已验收。当前先完成 Phase 3 开工前的成熟 Agent 命令治理底座重构，通过门禁后再进入受控写执行
 >
 > 最近更新：2026-07-26
 >
@@ -20,6 +20,7 @@
 - [DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](../具体设计文档/DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)：模型生成结构化命令计划、确定性校验、SSH 执行和历史回写的方向纠偏与实现合同。
 - [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)：Phase 2.5 内存 Session、跨 Run 续接、并发控制和审计关联的实施基线。
 - [NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md)：按 Phase 2.5 收口、阶段间硬化、Phase 3、Phase 4 和 MVP 后增强组织的 nanobot 工程经验吸收计划、模板代码与安全改造边界。
+- [MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md)：吸收 Codex、OpenCode 成熟命令执行经验的跨阶段升级方案，规定 Phase 3 开工前的命令治理底座重构、Phase 3 受控写闭环、Phase 4 评测与 MVP 后协议扩展路线。
 - [REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)：真实模型调查四容器基础信息的测试步骤、预期流转和评价标准。
 
 ---
@@ -120,9 +121,9 @@ data-01：Redis 或 PostgreSQL
 1. **LLM 拥有语义决策权。** 模型在本次可见 Tool 集合内决定直接回答或调用哪些能力；追问用户同样通过平级 Tool 完成，程序不得用固定诊断步骤替代这种选择。
 2. **确定性代码拥有治理权。** 合法路由、Schema、目标、权限、风险、审批、预算、执行、证据和终止条件不交给模型自由决定。
 3. **所有模型 Tool 统一生命周期。** 用户交互、环境背景、实时观察、RAG、历史记忆和写操作都通过 `InvokeToolNode → ToolRuntime → ToolOutcome`；目标、Policy、Executor、Redaction 与 Evidence 按 Tool 声明启用。
-4. **默认只读，保留受治理的命令规划自由。** 模型可以在动态命令 Tool 的 Description 与 JSON Schema 约束内生成结构化 `argv` 计划；模型不持有 SSH、不直接执行命令，也不能提交自由 Shell 字符串。ToolRuntime、Policy、低权限运行环境和确定性规则负责目标校验、高危拦截、执行、审计与回执。通用调查不被一组写死命令的 Tool 限制。
+4. **默认只读，保留受治理的命令生产自由。** 模型根据目标、Inventory 和实时回执生成调查命令；进入受控写阶段后，模型同样生成具体执行命令。只读命令可以在预算内动态追加，所有写命令必须在审批前完整生成、规范化并冻结。模型不持有 SSH 或系统凭据，ToolRuntime、Policy、低权限运行环境和确定性规则负责解析、目标校验、高危拦截、执行、审计与回执。
 5. **来源和可信语义不得丢失。** 实时事实、Inventory、RAG、记忆和用户输入必须保留来源、时间、版本、可信等级和 Evidence 引用。
-6. **写操作必须绑定具体计划。** 审批绑定环境、目标、规范化参数、工具版本、验证方法、计划哈希和有效期；执行前重新校验。
+6. **写操作必须绑定具体计划。** 审批绑定环境、目标、模型生成的精确命令、工作目录、顺序、超时、工具与解析器版本、验证方法、计划哈希和有效期；执行前重新校验，命令或目标发生任何变化都重新审批。
 7. **写操作必须可追溯。** 执行前持久化授权和开始记录，执行后追加结果；状态未知的动作不得自动重放。
 8. **远端输出是不可信数据。** 日志、网页和配置不能修改系统规则、权限或审批状态；进入 Evidence 和模型前必须过滤敏感信息。
 9. **SSH 必须验证主机身份。** 默认校验 host key，不允许把自动接受未知指纹作为默认配置。
@@ -131,6 +132,18 @@ data-01：Redis 或 PostgreSQL
 12. **每项能力必须有可验证目标。** 没有当前场景、验收标准或真实触发条件的高级功能不进入 MVP。
 
 类型、配置、接口和代码组织规则统一见 [DESIGN.md](DESIGN.md)，本文不重复维护。
+
+### 3.3 不可违背的 Agent 核心原则
+
+FleetOps 要实现的是“受治理的自主 Agent”，不是“会调用几个预制按钮的 Agent”。所有后续阶段和代码评审都必须遵守以下分工：
+
+- **LLM 负责生产方案：** 理解用户目标、调查实际环境、判断还缺什么事实、选择合适的操作方式，并生成具体调查命令、执行命令和验证命令。
+- **FleetOps 负责治理方案：** 限定环境、身份、可信目标、权限、风险、执行范围和资源预算；解析并检查模型生成的内容；对写计划进行冻结、审批、执行、取证和审计。
+- **Tool 是通用能力通道：** 优先按 Shell、SQL、HTTP/API 等协议或明显不同的信任边界建设少量通用 Tool。它们负责承载、校验和执行模型生成的具体操作，不预先替模型决定业务实现。
+- **禁止业务按钮化：** 不得为“重启服务”“删除文件”“修改配置”“数据库写入”等场景分别开发一个内部写死实现的 Tool，也不得在 Agent、Workflow、Runtime 或 Handler 中以业务 `if/else` 枚举操作方式。
+- **阶段范围不是架构上限：** Phase 3 只验收测试环境服务重启，是产品风险范围，不代表系统只能执行预制重启命令。模型可以根据真实环境选择 systemd、Docker、Supervisor 或其他已获准方式；框架根据本阶段策略决定允许、询问或拒绝。
+
+允许的例外只包括不需要模型判断的确定性基础能力，例如算术计算、读取可信 Inventory、格式转换或协议适配。即使存在例外，也必须说明为什么它是稳定基础能力，而不是把某个业务动作包装成 Tool。若下位文档与本节冲突，以本节为准，并先修正文档再实施。
 
 ## 4. 产品级 Agent 行为范式
 
@@ -285,9 +298,9 @@ Bootstrap ───────────────────────�
 
 用户交互、环境背景、事实观察、知识与记忆、计算、行动执行和诊断 Playbook 都是模型可选择的 Tool。它们使用统一 Tool Calling、ToolRuntime 和 ToolOutcome 协议，同时保留来源、时效、可信等级、副作用、风险、目标类型和允许 Directive 的差异。
 
-模型只能看到显式 allowlist 配置并在本次运行冻结后的 Tool 集合。增加 CMDB、监控平台、知识库、数据库或 Kubernetes 时，应新增独立 Tool 文件并在一处配置名称，而不是为每种数据源新增产品顶层分支。
+模型只能看到显式 allowlist 配置并在本次运行冻结后的 Tool 集合。增加 CMDB、监控平台、知识库、数据库或 Kubernetes 等新的协议/信任边界时，可以新增通用能力 Tool 并在一处配置名称，而不是为每个业务动作新增 Tool 或产品顶层分支。“每个 Tool 一个入口文件”只是插件所有权规则，绝不表示“每个动作一个 Tool”。
 
-Tool 可以贡献：
+通用能力 Tool 可以贡献：
 
 - 类型化只读工具和受控写工具。
 - 结果解析器、领域实体映射和健康验证方法。
@@ -295,7 +308,7 @@ Tool 可以贡献：
 - 风险等级、权限限制和审批建议。
 - 声明式或确定性的复合 Playbook。
 
-Tool 不得绕过 ToolRuntime、Policy、审批、审计或 Application Port；不得暴露不经 Schema/Policy 校验的自由 Shell 字符串；不得直接修改 Agent State 或创建 Workflow Edge。使用已有 Directive 的新 Tool 不修改 Agent、Node、Workflow 或 ToolRuntime；新增全新 Directive 时才同步扩展 Payload、State、产品响应、Workflow、恢复合同和测试。
+Tool 不得绕过 ToolRuntime、Policy、审批、审计或 Application Port；不得执行未经解析、规范化、范围计算和 Policy 校验的模型内容；不得直接修改 Agent State 或创建 Workflow Edge。受控 Shell Tool 可以接收模型生成的命令文本，但该文本只是未受信执行意图，必须先转换为可分析结构并完成治理。使用已有 Directive 的新 Tool 不修改 Agent、Node、Workflow 或 ToolRuntime；新增全新 Directive 时才同步扩展 Payload、State、产品响应、Workflow、恢复合同和测试。
 
 ### 6.2 事实与环境能力
 
@@ -364,14 +377,14 @@ Kubernetes、数据库、消息队列和云平台都属于后续 Tool，不进�
 ```text
 action_plan_hash
 + environment_id
-+ normalized targets and parameters
-+ tool/schema version
++ normalized targets, exact commands, working directories, order and timeouts
++ tool/schema/parser/policy version
 + risk and requested_by
 + verification plan
 + expires_at
 ```
 
-用户看到目标、影响范围、风险、验证方法和回滚方案后批准计划哈希。参数、目标、工具版本、Policy 或有效期发生变化时，原审批失效。执行前必须重新计算哈希并检查 Inventory、权限和策略。
+用户必须同时看到自然语言摘要和实际写命令，再批准计划哈希。命令、目录、顺序、超时、目标、工具/解析器版本、Policy 或有效期发生变化时，原审批失效。执行前必须重新计算哈希并检查 Inventory、权限和策略。
 
 ### 7.3 执行、验证与回滚
 
@@ -419,7 +432,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图
 
-Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完成通用主循环代码替换；Phase 2.5 已完成内存 Session、追问续接、并发控制、跨 Run 审计关联和统一 ToolRuntime 收口；阶段间硬化已完成 Context 协议自愈、LLM 有界重试和类型化产品事件。当前进入 Phase 3 受控执行。
+Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完成通用主循环代码替换；Phase 2.5 已完成内存 Session、追问续接、并发控制、跨 Run 审计关联和统一 ToolRuntime 收口；阶段间硬化已完成 Context 协议自愈、LLM 有界重试和类型化产品事件。当前任务是先完成 Phase 3 开工前的成熟 Agent 命令治理底座重构；门禁全部通过后，才进入 Phase 3 受控执行。
 
 ### 阶段文档索引与新任务阅读规则
 
@@ -438,9 +451,10 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 | Phase 2 主循环与只读调查维护 | [RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](../具体设计文档/RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)、[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](../具体设计文档/DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)、[TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](../具体设计文档/TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md)、[REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)、[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md) | 单一 Agent、ToolRuntime、ToolOutcome/Directive、四个默认 Tool、State/Context、动态结构化命令、计算器验证和历史回写 |
 | Phase 2.5 Session v1（已完成） | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 5 节 | 内存 Session、revision/CAS、跨 Run 续接、actor/environment 绑定、审计关联；不引入持久化和消息队列 |
 | Phase 2.5 后短硬化（已完成） | [NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 6、12 节 | Context 协议自愈、LLM 有界重试、类型化产品事件，以及 nanobot 模板的 FleetOps 改造要求 |
-| Phase 3 受控执行（当前阶段） | 本文 Phase 3、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 25 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 7 节 | ActionPlan、审批、canary、执行、恢复验证、不可自动重放边界和审批/执行事件；后续如新增 Phase 3 实施指南，应补充到本表 |
-| Phase 4 评测与作品化 | 本文 Phase 4、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 8 节 | 故障注入矩阵、质量门槛、CLI 状态反馈、威胁模型和可重复评测 |
-| MVP 后持久化与产品化 | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 26 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 9～12 节 | CheckpointEnvelope、Run Journal、恢复兼容校验、原子持久化、消息总线、Web/API、受控 fallback 和插件合同 |
+| Phase 3 开工前置重构（当前任务） | [成熟 Agent 命令执行升级方案：Phase 3 开工前置重构](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites) | 测试基线、Schema/Policy 分离、Shell AST Parser、PermissionRequest、ToolRuntime 两阶段、ActionPlan/Approval/Authorization、审批状态、unknown 与低权限测试环境；全部门禁通过前不得开放写能力 |
+| Phase 3 受控执行 | [成熟 Agent 命令执行升级方案：Phase 3 受控写闭环](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md](../具体设计文档/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、本文 Phase 3、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 25 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 7 节 | 通用受控 Shell、模型动态生成精确命令、写计划冻结审批、一次性授权、canary、恢复验证、失败/unknown 收口和全过程审计 |
+| Phase 4 评测与作品化 | [成熟 Agent 命令执行升级方案：Phase 4 评测](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase4-evaluation)、本文 Phase 4、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 8 节 | 命令生成质量、安全治理、Chat/普通 Shell/预制按钮对比、故障注入矩阵、CLI 状态反馈、威胁模型和可重复评测 |
+| MVP 后持久化与产品化 | [成熟 Agent 命令执行升级方案：MVP 后演进](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#post-mvp-evolution)、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 26 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 9～12 节 | 持久化 Action Journal 与审批恢复，通用 Patch、SQL、HTTP/API、平台 SDK 等按协议和信任边界扩展；不按业务动作扩展 Tool |
 
 该索引只负责告诉开发者“下一步必须读什么”。具体数据结构、流程、模板和验收场景继续由被引用的实施文档维护，避免在本文重复复制后产生两套不一致要求。
 
@@ -482,15 +496,36 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 - 不引入独立 task_id、并行多任务、Checkpoint、Run Journal、跨进程 resume 或长期 Session。
 - 以直接回答后的追问、请求用户补充后继续、两个并发 Session 隔离、重复提交拒绝、Session 过期和审计关联作为验收场景。
 
-### Phase 3：一个受控执行闭环（当前阶段）
+### Phase 3 开工前：成熟 Agent 命令治理底座重构（当前任务）
 
-- 只开放测试环境白名单中的服务重启，生产概念保持只读。
-- ActionPlan 绑定环境、目标、参数、工具版本、验证方法、哈希和 TTL。
+本阶段不新增业务功能，而是把 Phase 2 已证明可用的“LLM 自主调查”能力升级成可以安全承载写操作的通用底座。完整任务、完成证据和十项开工门禁见 [成熟 Agent 命令执行升级方案第 6 章](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites)。必须完成：
+
+- 建立可重复运行的测试基线，确保重构前后能够证明行为没有退化；
+- 将字段 Schema 与安全 Policy 分离，引入成熟 Shell AST Parser 和规范化 PermissionRequest，使框架检查模型命令而不是枚举业务动作；
+- 将 ToolRuntime 拆成“提案准备”和“获授权执行”两个阶段，保证审批前零写入、审批后原样执行；
+- 建立不可变 ActionPlan、ApprovalRecord 和一次性 ExecutionAuthorization，绑定精确命令、目标、版本、哈希与有效期；
+- 让 Workflow/Session 以类型化状态承载 `awaiting_approval`、批准和拒绝，不允许用自然语言伪造授权；
+- 区分 dispatch、effect、failed 与 unknown，写操作开始后断流不得自动重放；
+- 建立低权限、真实且至少包含两种管理方式的测试环境，证明同一目标可以由 LLM 生成不同的正确命令；
+- 保证生产环境仍不可写，Phase 2 的只读主循环、Session、Evidence、Audit 和 SSH 安全回归全部通过。
+
+以上任务全部完成前，不得注册模型可见的写 Tool，不得用专用“重启服务”Tool、固定命令映射或业务 `if/else` 绕过门禁。
+
+### Phase 3：一个受控执行闭环
+
+本阶段的成熟 Agent 实施要求、明确不做项和完成证据见 [成熟 Agent 命令执行升级方案第 7 章](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)。
+
+- 以“测试环境获准服务的重启”作为首个写操作验收场景，生产环境保持只读；这是 Policy 范围，不是专用重启 Tool 或写死命令。
+- 复用通用受控 Shell 能力：LLM 先动态调查实际部署方式，再生成精确的写命令和验证方案；框架不维护 `service_id → 固定命令` 的业务映射。
+- 采用混合模式：只读调查可根据回执继续动态生成；全部写命令在审批前进入 ActionPlan 并冻结，任何写命令变化都重新审批。
+- ActionPlan 绑定环境、目标、精确命令、工作目录、顺序、超时、工具/解析器/策略版本、验证方法、哈希和 TTL。
 - 完成审批、canary、执行、恢复验证和写前/写后审计。
 - 复用 Phase 2.5 的 SessionService 承载 `awaiting_approval`、用户批准或拒绝以及审批后的新 Run，不建立第二套审批会话循环。
 - MVP 可在当前内存 Session 中等待审批，不把持久化 suspend/resume 作为完成门槛；进程退出后未完成审批不恢复。
 
 ### Phase 4：评测与作品化
+
+本阶段的命令生成质量、安全治理、对比基线和作品展示标准见 [成熟 Agent 命令执行升级方案第 8 章](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase4-evaluation)。
 
 - 准备 8～10 个可重复故障场景、标准根因、必要证据和恢复方式。
 - 使用同一模型和可比上下文建立 Chat 与受限 Shell 基线。
@@ -498,6 +533,8 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 - 完成 CLI Demo、威胁模型、架构文档和三分钟演示。
 
 ### MVP 后增强
+
+跨进程恢复以及 Patch、SQL、HTTP/API、平台 SDK 等能力必须按协议和信任边界扩展，不能回到按业务动作增加预制 Tool 的路线；完整顺序与边界见 [成熟 Agent 命令执行升级方案第 9 章](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#post-mvp-evolution)。
 
 - RAG、已验证事故记忆和小型检索评测。
 - 持久化 Checkpoint、Run Journal、审批恢复和长期 Session。
@@ -514,7 +551,7 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 
 - 一条命令可以启动控制端和四节点可复现演示环境，Inventory 能表达服务依赖。
 - 一个实际模型 Adapter 和 Fake 实现通过同一最小合同；业务代码不依赖 Provider SDK 对象。
-- 默认 Tool 集合仅包含用户输入、环境背景、动态结构化只读命令和本地计算器；模型不能直接执行命令或提交自由 Shell 字符串，SSH 默认校验 host key。
+- Phase 2 默认 Tool 集合包含用户输入、环境背景、动态结构化只读命令和本地计算器；Phase 3 仅增加通用受控 Shell 执行面，不增加专用服务重启 Tool。模型生成的命令在 ToolRuntime 内完成解析、范围计算、审批和执行，模型不持有 SSH；SSH 默认校验 host key。
 - 通用 Agent 主循环可以直接回答或自主选择 Tool；ToolOutcome 更新 State/Context 后按 Directive 继续推理或暂停等待用户。
 - 正式 SessionService 可以把直接回答、用户追问和后续补充组织为同一聊天交互；不同 Run 共享 session_id 但保持独立 run_id、预算和事件。
 - 同一 Session 的重复或过期 revision 不会重复调用模型或 Tool；不同 Session 不串 State，且可由 session_id 追踪全部 RunAudit、ToolAudit 和 Evidence。

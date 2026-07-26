@@ -8,7 +8,13 @@ import pytest
 from pydantic import BaseModel
 
 from fleetops.tools.core.types import ToolDefinition, ToolRisk
-from fleetops.application.ports.remote_access import RemoteAccessError, RemoteCommand
+from fleetops.application.ports.remote_access import (
+    ControlledShellCommand,
+    DispatchStatus,
+    EffectStatus,
+    RemoteAccessError,
+    RemoteCommand,
+)
 from fleetops.application.ports.target_resolver import TargetResolutionError
 from fleetops.application.services.inventory_service import (
     InventoryService,
@@ -173,3 +179,54 @@ async def test_asyncssh_host_key_mismatch_fails_without_retry(tmp_path):
     assert caught.value.code == "ssh_host_key_not_verifiable"
     assert caught.value.retryable is False
     assert "mismatch details" not in caught.value.safe_message
+
+
+@pytest.mark.asyncio
+async def test_started_write_timeout_is_unknown_and_never_replayed(tmp_path):
+    key = tmp_path / "id"
+    known_hosts = tmp_path / "known_hosts"
+    key.write_text("key", encoding="utf-8")
+    known_hosts.write_text("host", encoding="utf-8")
+    loaded = YamlInventoryRepository(INVENTORY_PATH).load()
+    loaded = loaded.model_copy(
+        update={
+            "ssh": loaded.ssh.model_copy(
+                update={"identity_file": key, "known_hosts_file": known_hosts}
+            )
+        }
+    )
+    calls = 0
+
+    class Connection:
+        def is_closed(self):
+            return False
+
+        async def run(self, command, **kwargs):
+            nonlocal calls
+            calls += 1
+            raise TimeoutError
+
+        def close(self):
+            pass
+
+    async def connect(*args, **kwargs):
+        return Connection()
+
+    adapter = AsyncSSHRemoteAccess(
+        InventoryService(loaded), max_concurrent_hosts=1, connector=connect
+    )
+    result = await adapter.run_shell(
+        "app-01",
+        ControlledShellCommand(
+            "restart",
+            "supervisorctl restart order-service",
+            "bash",
+            "/home/fleetops",
+        ),
+        timeout_seconds=5,
+    )
+
+    assert result.dispatch_status is DispatchStatus.UNKNOWN
+    assert result.effect_status is EffectStatus.UNKNOWN
+    assert result.error_code == "remote_write_timeout_unknown"
+    assert calls == 1

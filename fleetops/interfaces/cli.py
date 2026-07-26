@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections.abc import Sequence
+import json
 import sys
 
 from fleetops.agent_runtime.run_context import RunSpec
@@ -123,6 +124,7 @@ async def run_chat(
     application = await _build_application(show_progress=True)
     session_id: str | None = None
     revision: int | None = None
+    pending_approval = None
     try:
         while True:
             user_input = (await asyncio.to_thread(input, "You> ")).strip()
@@ -130,7 +132,34 @@ async def run_chat(
                 return
             if not user_input:
                 continue
-            if session_id is None:
+            if pending_approval is not None:
+                assert session_id is not None and revision is not None
+                plan = pending_approval.plan
+                if user_input == "/approve":
+                    result = await application.sessions.approve_action(
+                        session_id=session_id,
+                        plan_id=plan.plan_id,
+                        action_plan_hash=plan.action_plan_hash,
+                        actor_id=actor_id,
+                        expected_revision=revision,
+                    )
+                    pending_approval = None
+                elif user_input == "/deny":
+                    metadata = await application.sessions.deny_action(
+                        session_id=session_id,
+                        plan_id=plan.plan_id,
+                        action_plan_hash=plan.action_plan_hash,
+                        actor_id=actor_id,
+                        expected_revision=revision,
+                    )
+                    revision = metadata.revision
+                    pending_approval = None
+                    print("FleetOps> Action plan was denied.")
+                    continue
+                else:
+                    print("FleetOps> This turn requires typed /approve or /deny.")
+                    continue
+            elif session_id is None:
                 result = await application.sessions.start_session(
                     query=user_input,
                     environment_id=environment_id,
@@ -150,6 +179,16 @@ async def run_chat(
             if response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
                 assert response.user_input_request is not None
                 print(f"FleetOps> {response.user_input_request.question}")
+            elif response.status is FleetOpsResponseStatus.NEEDS_APPROVAL:
+                assert response.approval_request is not None
+                pending_approval = response.approval_request
+                plan = pending_approval.plan
+                print("FleetOps> Exact action plan requires approval:")
+                print(json.dumps(plan.validated_arguments, ensure_ascii=False, indent=2))
+                print(f"plan_id={plan.plan_id}")
+                print(f"hash={plan.action_plan_hash}")
+                print(f"expires_at={plan.expires_at.isoformat()}")
+                print("Type /approve or /deny.")
             else:
                 print(f"FleetOps> {response.answer}")
     finally:

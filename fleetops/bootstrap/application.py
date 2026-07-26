@@ -15,7 +15,7 @@ from fleetops.application.services.inventory_service import (
     InventoryService,
     InventoryTargetResolver,
 )
-from fleetops.application.services.read_only_policy import ReadOnlyFleetOpsPolicy
+from fleetops.application.services.permission_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
 from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context
 from fleetops.config.agent_tools import load_agent_tool_config
@@ -80,7 +80,7 @@ def build_fleetops_application(
         agent_config.tools,
         ToolDependencies(inventory=inventory, remote_access=remote),
     )
-    policy = ReadOnlyFleetOpsPolicy(inventory.environment_id)
+    policy = FleetOpsPolicy(inventory.environment_id)
     runtime = build_runtime(
         llm,
         runtime_config,
@@ -121,7 +121,7 @@ def build_fleetops_application(
         )
 
     def context_factory(
-        actor_id: str, spec: RunSpec, session_id: str
+        actor_id: str, spec: RunSpec, session_id: str, session_revision: int
     ) -> RunContext:
         run_sink = event_sink
         if product_event_sink is not None:
@@ -131,7 +131,14 @@ def build_fleetops_application(
                     RuntimeProductEventProjector(session_id, product_event_sink),
                 )
             )
-        return new_run_context(runtime, actor_id, spec, run_sink)
+        return new_run_context(
+            runtime,
+            actor_id,
+            spec,
+            run_sink,
+            session_id=session_id,
+            session_revision=session_revision,
+        )
 
     sessions = FleetOpsSessionService(
         agent=agent,

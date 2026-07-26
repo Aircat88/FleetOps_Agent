@@ -20,6 +20,8 @@ class SessionErrorCode(StrEnum):
     EXPIRED = "session_expired"
     STATE_MISSING = "session_state_missing"
     RUN_FAILED = "session_run_failed"
+    APPROVAL_REQUIRED = "session_approval_required"
+    APPROVAL_MISMATCH = "session_approval_mismatch"
 
 
 _SAFE_ERROR_MESSAGES = {
@@ -32,6 +34,8 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.EXPIRED: "Session has expired",
     SessionErrorCode.STATE_MISSING: "Session state is unavailable",
     SessionErrorCode.RUN_FAILED: "Session run failed",
+    SessionErrorCode.APPROVAL_REQUIRED: "Session is waiting for typed approval",
+    SessionErrorCode.APPROVAL_MISMATCH: "Approval does not match the pending action plan",
 }
 
 

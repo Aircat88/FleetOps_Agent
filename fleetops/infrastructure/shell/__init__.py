@@ -1,0 +1,1 @@
+"""Shell parsing infrastructure adapters."""

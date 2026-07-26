@@ -139,7 +139,7 @@ tool: call_id + status + summary + data/error + evidence_refs + directive
 ## Phase 3 前已完成的收口
 
 1. 建立 `fleetops/tools/core` 的唯一合同来源：Definition、Result、Directive、Outcome、Registry、Loader、Runtime 和中间件。
-2. 建立每 Tool 一个独立文件，并通过显式 allowlist 按名称加载；当前四个默认 Tool 均遵循此规则，禁止扫描目录后自动开放。
+2. 建立每 Tool 一个独立文件，并通过显式 allowlist 按名称加载；当前四个默认 Tool 均遵循此规则，禁止扫描目录后自动开放。该规则只约束插件组织，不允许被解释为“每个业务动作一个 Tool”。
 3. `ReasonNode` 只处理最终文本和 Tool Calls，不创建用户输入 Tool Spec，也不识别具体 Tool 名称。
 4. `InvokeToolNode` 成为唯一调用节点，所有 Tool 均进入 ToolRuntime。
 5. `pending_tool_calls`、Tool Observation 和 role=tool 历史协议统一命名与实现。
@@ -151,7 +151,7 @@ tool: call_id + status + summary + data/error + evidence_refs + directive
 
 ## Phase 3 之后的扩展规则
 
-使用已有 Directive 的新 Tool（例如未来 `grillme`）只新增一个 Tool 文件并在 allowlist 增加名称，不修改 Agent、Node、Workflow 或 ToolRuntime。
+确实出现新的协议、数据来源或信任边界，并且使用已有 Directive 时，新 Tool（例如未来 `grillme`）只新增一个 Tool 文件并在 allowlist 增加名称，不修改 Agent、Node、Workflow 或 ToolRuntime。若现有通用 Shell、SQL 或 API 能力已经可以承载操作，则复用该能力并调整声明式 Policy，不为业务动作另建 Tool。
 
 新增全新系统状态转移（例如 `AWAIT_APPROVAL`、`HANDOFF`、`STOP`）不是普通插件改动，必须同时定义：
 
@@ -164,6 +164,6 @@ Phase 3 的写操作继续复用 SessionService、InvokeToolNode 和 ToolRuntime
 
 ## 最终判断
 
-产品方向仍然对齐：模型拥有调查路径与命令规划自由，程序拥有安全和状态迁移治理权。新的 ToolRuntime 结构比按名称特殊处理控制 Tool 更一致，也为环境、知识、交互和未来行动 Tool 提供同一扩展面。
+产品方向仍然对齐：模型拥有目标理解、调查路径、操作方式和具体命令的规划自由，程序拥有环境、身份、目标、权限、风险、执行范围和状态迁移治理权。新的 ToolRuntime 结构比按名称特殊处理控制 Tool 更一致，也为环境、知识、交互和未来通用行动能力提供同一扩展面。
 
 Phase 2.5 与 Phase 3 前 ToolRuntime 插件化收口已经完成，可以进入 Phase 3。Phase 3 的 ActionPlan、审批、canary、写操作执行和恢复验证仍需按受控执行合同实现。

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 import shlex
 from typing import Protocol
 
@@ -32,11 +33,77 @@ class RemoteCommandResult:
     duration_ms: int
 
 
+class DispatchStatus(StrEnum):
+    NOT_STARTED = "not_started"
+    STARTED = "started"
+    ACKNOWLEDGED = "acknowledged"
+    UNKNOWN = "unknown"
+
+
+class EffectStatus(StrEnum):
+    NOT_OBSERVED = "not_observed"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class ControlledShellCommand:
+    command_id: str
+    command_text: str
+    shell_dialect: str
+    working_directory: str
+
+    def __post_init__(self) -> None:
+        if not all(
+            value.strip()
+            for value in (
+                self.command_id,
+                self.command_text,
+                self.shell_dialect,
+                self.working_directory,
+            )
+        ):
+            raise ValueError("controlled Shell command fields must not be blank")
+        if "\x00" in self.command_text or "\x00" in self.working_directory:
+            raise ValueError("controlled Shell command contains a null byte")
+        if self.shell_dialect != "bash":
+            raise ValueError("unsupported controlled Shell dialect")
+        if not self.working_directory.startswith("/"):
+            raise ValueError("controlled Shell working directory must be absolute")
+
+    def render(self) -> str:
+        return f"cd -- {shlex.quote(self.working_directory)} && {self.command_text}"
+
+
+@dataclass(frozen=True, slots=True)
+class ControlledShellResult:
+    host_id: str
+    command_id: str
+    dispatch_status: DispatchStatus
+    effect_status: EffectStatus
+    exit_status: int | None
+    stdout: str
+    stderr: str
+    duration_ms: int
+    error_code: str | None = None
+
+
 class RemoteAccessError(Exception):
-    def __init__(self, code: str, safe_message: str, *, retryable: bool) -> None:
+    def __init__(
+        self,
+        code: str,
+        safe_message: str,
+        *,
+        retryable: bool,
+        dispatch_status: DispatchStatus = DispatchStatus.NOT_STARTED,
+        effect_status: EffectStatus = EffectStatus.NOT_OBSERVED,
+    ) -> None:
         self.code = code
         self.safe_message = safe_message
         self.retryable = retryable
+        self.dispatch_status = dispatch_status
+        self.effect_status = effect_status
         super().__init__(safe_message)
 
 
@@ -48,3 +115,11 @@ class RemoteAccess(Protocol):
         *,
         timeout_seconds: float | None = None,
     ) -> RemoteCommandResult: ...
+
+    async def run_shell(
+        self,
+        host_id: str,
+        command: ControlledShellCommand,
+        *,
+        timeout_seconds: float,
+    ) -> ControlledShellResult: ...

@@ -13,6 +13,8 @@ class AuditEvent(StrEnum):
     STARTED = "started"
     COMPLETED = "completed"
     FAILED = "failed"
+    AWAITING_APPROVAL = "awaiting_approval"
+    AUTHORIZED = "authorized"
 
 
 class AuditRecord(BaseModel):
@@ -29,6 +31,10 @@ class AuditRecord(BaseModel):
     arguments_digest: str = Field(min_length=64, max_length=64)
     status: str | None = None
     error_code: str | None = None
+    plan_id: str | None = None
+    action_plan_hash: str | None = None
+    approval_id: str | None = None
+    authorization_id: str | None = None
 
     @field_validator("occurred_at")
     @classmethod
@@ -96,6 +102,8 @@ class SessionLifecycleAuditRecord(BaseModel):
         "session_expired",
         "stale_revision_rejected",
         "actor_mismatch_rejected",
+        "action_plan_approved",
+        "action_plan_denied",
     ]
     occurred_at: datetime
     session_id: str = Field(min_length=1)

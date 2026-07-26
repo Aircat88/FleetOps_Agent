@@ -16,6 +16,8 @@ RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
         python3 \
         redis-server \
         redis-tools \
+        sudo \
+        supervisor \
         tini \
     && rm -f /usr/sbin/policy-rc.d \
     && rm -rf /var/lib/apt/lists/* \
@@ -23,7 +25,7 @@ RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
     && passwd --delete fleetops \
     && usermod --append --groups adm fleetops \
     && mkdir -p /run/sshd /run/fleetops /var/log/fleetops-demo \
-    && chown fleetops:fleetops /var/log/fleetops-demo
+    && chown fleetops:fleetops /run/fleetops /var/log/fleetops-demo
 
 COPY sshd_config /etc/ssh/sshd_config
 COPY app.py /opt/fleetops-demo/app.py

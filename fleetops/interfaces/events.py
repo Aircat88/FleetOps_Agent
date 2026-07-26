@@ -88,6 +88,21 @@ class UserInputRequested(ProductEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ApprovalRequested(ProductEvent):
+    event_type: ClassVar[str] = "approval_requested"
+    plan_id: str
+    action_plan_hash: str
+    expires_at: str
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {
+            "plan_id": self.plan_id,
+            "action_plan_hash": self.action_plan_hash,
+            "expires_at": self.expires_at,
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class TurnCompleted(ProductEvent):
     event_type: ClassVar[str] = "turn_completed"
     status: str
@@ -153,6 +168,18 @@ class RuntimeProductEventProjector:
             )
         if event.type is RuntimeEventType.USER_INPUT_REQUESTED:
             return UserInputRequested(**common)
+        if event.type is RuntimeEventType.APPROVAL_REQUESTED:
+            plan_id = event.payload.get("plan_id")
+            action_plan_hash = event.payload.get("action_plan_hash")
+            expires_at = event.payload.get("expires_at")
+            if not all(isinstance(item, str) for item in (plan_id, action_plan_hash, expires_at)):
+                return None
+            return ApprovalRequested(
+                **common,
+                plan_id=plan_id,
+                action_plan_hash=action_plan_hash,
+                expires_at=expires_at,
+            )
         terminal_status = {
             RuntimeEventType.RUN_COMPLETED: "completed",
             RuntimeEventType.RUN_FAILED: "failed",

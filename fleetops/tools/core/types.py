@@ -6,12 +6,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 import re
+import hashlib
+import json
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from fleetops.agent_runtime.events import JSONValue
 from fleetops.llm.types import LLMToolSpec
+from fleetops.application.ports.policy import CapabilityProtocol
 
 
 class ToolStatus(StrEnum):
@@ -37,6 +40,7 @@ class ToolTargetKind(StrEnum):
 class ToolDirective(StrEnum):
     CONTINUE_REASONING = "continue_reasoning"
     AWAIT_USER_INPUT = "await_user_input"
+    AWAIT_APPROVAL = "await_approval"
 
 
 class ToolErrorCategory(StrEnum):
@@ -243,6 +247,7 @@ class ToolDefinition:
     idempotent: bool
     risk: ToolRisk
     timeout_seconds: float
+    protocol: CapabilityProtocol = CapabilityProtocol.INTERNAL
     target_kind: ToolTargetKind = ToolTargetKind.HOST_SET
     allowed_directives: frozenset[ToolDirective] = frozenset(
         {ToolDirective.CONTINUE_REASONING}
@@ -278,6 +283,16 @@ class ToolDefinition:
             directive is not ToolDirective.CONTINUE_REASONING
             for directive in self.allowed_directives
         )
+
+    @property
+    def schema_hash(self) -> str:
+        payload = json.dumps(
+            self.input_model.model_json_schema(),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
 
     def to_llm_spec(self) -> LLMToolSpec:
         return LLMToolSpec(

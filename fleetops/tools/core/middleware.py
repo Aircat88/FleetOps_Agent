@@ -36,6 +36,7 @@ from fleetops.tools.core.types import (
     TransportError,
     UserInputRequest,
 )
+from fleetops.application.services.action_plan_service import ApprovalRequest
 
 
 def redact_json(value: Any, redactor: Redactor) -> JSONValue:
@@ -74,6 +75,10 @@ class ToolAudit:
         *,
         status: str | None = None,
         error_code: str | None = None,
+        plan_id: str | None = None,
+        action_plan_hash: str | None = None,
+        approval_id: str | None = None,
+        authorization_id: str | None = None,
     ) -> bool:
         record = AuditRecord(
             event=event,
@@ -87,6 +92,10 @@ class ToolAudit:
             arguments_digest=digest,
             status=status,
             error_code=error_code,
+            plan_id=plan_id,
+            action_plan_hash=action_plan_hash,
+            approval_id=approval_id,
+            authorization_id=authorization_id,
         )
         try:
             await self._port.append(record)
@@ -230,6 +239,9 @@ class OutputProcessor:
             return self._invalid_outcome(timing)
         if outcome.directive is ToolDirective.AWAIT_USER_INPUT:
             if not isinstance(outcome.directive_payload, UserInputRequest):
+                return self._invalid_outcome(timing)
+        elif outcome.directive is ToolDirective.AWAIT_APPROVAL:
+            if not isinstance(outcome.directive_payload, ApprovalRequest):
                 return self._invalid_outcome(timing)
         elif outcome.directive_payload is not None:
             return self._invalid_outcome(timing)

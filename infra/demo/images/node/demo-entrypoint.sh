@@ -34,13 +34,39 @@ chmod 0644 /etc/fleetops-demo/service.conf
 
 case "$NODE_ROLE" in
     gateway)
+        printf '%s\n' \
+            'fleetops ALL=(root) NOPASSWD: /usr/sbin/nginx -s reload' \
+            > /etc/sudoers.d/fleetops-demo-nginx
+        chmod 0440 /etc/sudoers.d/fleetops-demo-nginx
         nginx -c /etc/nginx/nginx.conf -g 'daemon off;' \
             >> /var/log/fleetops-demo/gateway.log 2>&1 &
         ;;
     application)
+        cat > /run/fleetops/supervisord.conf <<EOF
+[unix_http_server]
+file=/run/fleetops/supervisor.sock
+
+[supervisord]
+logfile=/var/log/fleetops-demo/supervisord.log
+pidfile=/run/fleetops/supervisord.pid
+nodaemon=false
+
+[rpcinterface:supervisor]
+supervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface
+
+[supervisorctl]
+serverurl=unix:///run/fleetops/supervisor.sock
+
+[program:order-service]
+command=/usr/bin/env NODE_ID=$NODE_ID SERVICE_VERSION=${SERVICE_VERSION:-unknown} /usr/bin/python3 /opt/fleetops-demo/app.py
+autostart=true
+autorestart=true
+stdout_logfile=/var/log/fleetops-demo/order-service.log
+stderr_logfile=/var/log/fleetops-demo/order-service.log
+EOF
+        chown fleetops:fleetops /run/fleetops/supervisord.conf
         su -s /bin/sh fleetops -c \
-            "NODE_ID='$NODE_ID' SERVICE_VERSION='${SERVICE_VERSION:-unknown}' python3 /opt/fleetops-demo/app.py" \
-            >> /var/log/fleetops-demo/order-service.log 2>&1 &
+            "/usr/bin/supervisord -c /run/fleetops/supervisord.conf"
         ;;
     data)
         redis-server /etc/redis/redis.conf --daemonize no \

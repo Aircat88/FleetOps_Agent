@@ -68,6 +68,8 @@ class RunContext:
     budget: BudgetTracker
     cancellation: CancellationToken
     events: EventEmitter
+    session_id: str | None = None
+    session_revision: int | None = None
 
     @classmethod
     def create(
@@ -80,6 +82,8 @@ class RunContext:
         event_sink: EventSink | None = None,
         cancellation: CancellationToken | None = None,
         run_id: str | None = None,
+        session_id: str | None = None,
+        session_revision: int | None = None,
     ) -> RunContext:
         actual_run_id = run_id or uuid4().hex
         if not actor_id:
@@ -90,6 +94,10 @@ class RunContext:
             events = EventEmitter(actual_run_id, event_sink)
         if events.run_id != actual_run_id:
             raise ValueError("event emitter run_id does not match RunContext")
+        if (session_id is None) != (session_revision is None):
+            raise ValueError("session ID and revision must be supplied together")
+        if session_revision is not None and session_revision < 1:
+            raise ValueError("session revision must be positive")
         return cls(
             run_id=actual_run_id,
             actor_id=actor_id,
@@ -97,4 +105,6 @@ class RunContext:
             budget=budget,
             cancellation=cancellation or CancellationToken(),
             events=events,
+            session_id=session_id,
+            session_revision=session_revision,
         )

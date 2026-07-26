@@ -10,6 +10,10 @@ from typing import Any
 import asyncssh
 
 from fleetops.application.ports.remote_access import (
+    ControlledShellCommand,
+    ControlledShellResult,
+    DispatchStatus,
+    EffectStatus,
     RemoteAccessError,
     RemoteCommand,
     RemoteCommandResult,
@@ -75,6 +79,61 @@ class AsyncSSHRemoteAccess:
                 stdout=str(result.stdout),
                 stderr=str(result.stderr),
                 duration_ms=max(0, int((self._clock() - started) * 1000)),
+            )
+
+    async def run_shell(
+        self,
+        host_id: str,
+        command: ControlledShellCommand,
+        *,
+        timeout_seconds: float,
+    ) -> ControlledShellResult:
+        """Single-attempt write transport; started failures are always unknown."""
+
+        async with self._semaphore:
+            started = self._clock()
+            connection = await self._connection(host_id)
+            try:
+                result = await connection.run(
+                    command.render(), check=False, timeout=timeout_seconds
+                )
+            except asyncio.CancelledError:
+                raise
+            except asyncio.TimeoutError:
+                return ControlledShellResult(
+                    host_id,
+                    command.command_id,
+                    DispatchStatus.UNKNOWN,
+                    EffectStatus.UNKNOWN,
+                    None,
+                    "",
+                    "",
+                    max(0, int((self._clock() - started) * 1000)),
+                    "remote_write_timeout_unknown",
+                )
+            except Exception:
+                self._discard(host_id)
+                return ControlledShellResult(
+                    host_id,
+                    command.command_id,
+                    DispatchStatus.UNKNOWN,
+                    EffectStatus.UNKNOWN,
+                    None,
+                    "",
+                    "",
+                    max(0, int((self._clock() - started) * 1000)),
+                    "remote_write_transport_unknown",
+                )
+            exit_status = int(result.exit_status)
+            return ControlledShellResult(
+                host_id,
+                command.command_id,
+                DispatchStatus.ACKNOWLEDGED,
+                EffectStatus.SUCCEEDED if exit_status == 0 else EffectStatus.FAILED,
+                exit_status,
+                str(result.stdout),
+                str(result.stderr),
+                max(0, int((self._clock() - started) * 1000)),
             )
 
     async def _connection(self, host_id: str) -> Any:

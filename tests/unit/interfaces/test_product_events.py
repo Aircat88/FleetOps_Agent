@@ -6,6 +6,7 @@ import pytest
 
 from fleetops.agent_runtime.events import RuntimeEvent, RuntimeEventType
 from fleetops.interfaces.events import (
+    ApprovalRequested,
     ProgressUpdated,
     RetryWaitStarted,
     RuntimeProductEventProjector,
@@ -53,18 +54,32 @@ async def test_runtime_projection_produces_typed_safe_correlated_events():
         )
     )
     await projector.emit(runtime_event(RuntimeEventType.USER_INPUT_REQUESTED, 4))
-    await projector.emit(runtime_event(RuntimeEventType.RUN_COMPLETED, 5))
+    await projector.emit(
+        runtime_event(
+            RuntimeEventType.APPROVAL_REQUESTED,
+            5,
+            {
+                "plan_id": "plan-1",
+                "action_plan_hash": "a" * 64,
+                "expires_at": "2026-07-24T00:10:00+00:00",
+                "command": "must not appear in event",
+            },
+        )
+    )
+    await projector.emit(runtime_event(RuntimeEventType.RUN_COMPLETED, 6))
 
     assert [type(event) for event in sink.events] == [
         SessionStateChanged,
         ProgressUpdated,
         RetryWaitStarted,
         UserInputRequested,
+        ApprovalRequested,
         TurnCompleted,
     ]
-    assert [event.sequence for event in sink.events] == [1, 2, 3, 4, 5]
+    assert [event.sequence for event in sink.events] == [1, 2, 3, 4, 5, 6]
     assert all(event.session_id == "s-1" for event in sink.events)
     assert all(event.run_id == "run-1" for event in sink.events)
     serialized = str([event.to_dict() for event in sink.events])
     assert "do not expose" not in serialized
     assert "secret-model" not in serialized
+    assert "must not appear" not in serialized

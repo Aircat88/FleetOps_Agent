@@ -114,6 +114,7 @@ class InvokeToolNode:
         observations = list(state.capability_observations)
         evidence_refs = list(state.evidence_refs)
         awaiting = None
+        awaiting_approval = None
         for call, outcome in zip(calls, outcomes, strict=True):
             model_context, truncated = self.assembler.project_tool_outcome(outcome)
             result = outcome.result
@@ -139,6 +140,8 @@ class InvokeToolNode:
             evidence_refs.extend(result.evidence_refs)
             if outcome.directive is ToolDirective.AWAIT_USER_INPUT:
                 awaiting = outcome.directive_payload
+            elif outcome.directive is ToolDirective.AWAIT_APPROVAL:
+                awaiting_approval = outcome.directive_payload
 
         updated = state.model_copy(
             update={
@@ -147,11 +150,14 @@ class InvokeToolNode:
                 "capability_observations": tuple(observations),
                 "evidence_refs": tuple(dict.fromkeys(evidence_refs)),
                 "awaiting_user_input": awaiting,
+                "awaiting_approval": awaiting_approval,
             }
         )
         if awaiting is not None:
             await context.run.events.emit(RuntimeEventType.USER_INPUT_REQUESTED)
             return NodeResult(state=updated, route="await_user_input")
+        if awaiting_approval is not None:
+            return NodeResult(state=updated, route="await_approval")
         return NodeResult(state=updated, route="observed")
 
 
@@ -165,6 +171,25 @@ class AwaitUserInputNode:
         response = FleetOpsResponse(
             status=FleetOpsResponseStatus.NEEDS_USER_INPUT,
             user_input_request=state.awaiting_user_input,
+            evidence_refs=state.evidence_refs,
+            capability_observations=state.capability_observations,
+        )
+        return NodeResult(
+            state=state.model_copy(update={"response": response}),
+            route="done",
+        )
+
+
+class AwaitApprovalNode:
+    async def run(
+        self, state: FleetOpsAgentState, context: NodeContext
+    ) -> NodeResult[FleetOpsAgentState]:
+        del context
+        if state.awaiting_approval is None:
+            return _invalid(state, "missing_approval_request")
+        response = FleetOpsResponse(
+            status=FleetOpsResponseStatus.NEEDS_APPROVAL,
+            approval_request=state.awaiting_approval,
             evidence_refs=state.evidence_refs,
             capability_observations=state.capability_observations,
         )

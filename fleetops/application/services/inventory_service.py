@@ -94,20 +94,8 @@ class InventoryTargetResolver(TargetResolver):
         try:
             for target_id in target_ids:
                 self._inventory.host(target_id)
-            service_id = payload.get("service_id")
-            if isinstance(service_id, str):
-                allowed = set(self._inventory.host_ids_for_service(service_id))
-                if not set(target_ids) <= allowed:
-                    raise TargetResolutionError(
-                        "Tool targets do not host the requested service"
-                    )
-            destination_service_id = payload.get("destination_service_id")
-            if isinstance(destination_service_id, str):
-                self._inventory.service(destination_service_id)
-        except TargetResolutionError:
-            raise
         except KeyError as exc:
             raise TargetResolutionError(
-                "Tool target or service is not in inventory"
+                "Tool target is not in inventory"
             ) from exc
         return tuple(dict.fromkeys(target_ids))

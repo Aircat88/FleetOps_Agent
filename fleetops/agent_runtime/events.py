@@ -27,6 +27,7 @@ class RuntimeEventType(StrEnum):
     RUN_CANCELLED = "run_cancelled"
     BUDGET_EXCEEDED = "budget_exceeded"
     USER_INPUT_REQUESTED = "user_input_requested"
+    APPROVAL_REQUESTED = "approval_requested"
     NODE_STARTED = "node_started"
     NODE_COMPLETED = "node_completed"
     LLM_STARTED = "llm_started"

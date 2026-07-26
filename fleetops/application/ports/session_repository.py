@@ -15,6 +15,7 @@ class SessionStatus(StrEnum):
     OPEN = "open"
     RUNNING = "running"
     AWAITING_USER_INPUT = "awaiting_user_input"
+    AWAITING_APPROVAL = "awaiting_approval"
     FAILED = "failed"
     CLOSED = "closed"
     EXPIRED = "expired"

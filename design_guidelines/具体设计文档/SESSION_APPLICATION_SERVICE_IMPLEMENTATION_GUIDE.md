@@ -582,7 +582,7 @@ Session 生命周期至少记录：
 7. SessionService 不记录 API Key、SSH 密钥或完整 Tool 原始输出；
 8. Evidence 仍使用引用，不复制进 Session 仓库；
 9. Session 关闭或过期后不能通过 `submit_message` 隐式恢复；
-10. Phase 3 的审批必须绑定 plan_hash、目标、参数、版本和 TTL，不能只凭 session_id 放行写操作。
+10. Phase 3 的审批必须绑定 plan_hash、精确写命令、目标、工作目录、顺序、超时、工具/解析器/Policy 版本和 TTL，不能只凭 session_id 放行写操作。
 
 ## 18. CLI 和未来 API 改造
 
@@ -845,12 +845,12 @@ Phase 3 不应另建第二套审批会话循环。应在 Session v1 上扩展：
 
 ```text
 Reason
-→ 模型调用受控行动/审批 Tool
+→ 模型通过通用受控执行 Tool 提交精确写命令计划
 → ToolRuntime 返回 ActionPlan + AWAIT_APPROVAL
 → Session 状态 awaiting_approval
 → 当前 Run 结束
 → 用户通过 Session 提交 approve/deny
-→ 新 Run 校验 plan_hash、TTL、目标、参数和版本
+→ 新 Run 校验 plan_hash、TTL、目标、精确命令、目录、顺序和版本
 → canary 执行
 → 恢复验证
 → 结果回到 State 和 Reason

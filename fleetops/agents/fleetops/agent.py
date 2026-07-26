@@ -13,6 +13,11 @@ from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.agents.fleetops.schemas import CapabilityObservation
+from fleetops.application.services.action_plan_service import (
+    ApprovalRecord,
+    ExecutionAuthorization,
+)
 from fleetops.agents.fleetops.workflow import build_fleetops_workflow
 from fleetops.application.services.run_audit import RunAuditService
 from fleetops.llm.types import LLMMessage, LLMRole
@@ -28,6 +33,7 @@ class FleetOpsAgent:
     workflow: WorkflowDefinition[FleetOpsAgentState]
     tool_names: tuple[str, ...]
     run_audit: RunAuditService | None = None
+    assembler: FleetOpsContextAssembler | None = None
 
     @classmethod
     def create(
@@ -46,6 +52,7 @@ class FleetOpsAgent:
             workflow=build_fleetops_workflow(tool_registry, names, assembler),
             tool_names=names,
             run_audit=run_audit,
+            assembler=assembler,
         )
 
     @property
@@ -103,6 +110,8 @@ class FleetOpsAgent:
         context: RunContext,
     ) -> RunOutcome[FleetOpsAgentState]:
         self._validate_admission(state.environment_id, context)
+        if state.awaiting_approval is not None:
+            raise ValueError("natural-language messages cannot approve an action plan")
         if not user_input.strip():
             raise ValueError("user input must not be blank")
         continued = state.model_copy(
@@ -118,6 +127,65 @@ class FleetOpsAgent:
             }
         )
         return await self._run_state(continued, context)
+
+    async def resume_authorized_plan(
+        self,
+        state: FleetOpsAgentState,
+        approval: ApprovalRecord,
+        authorization: ExecutionAuthorization,
+        context: RunContext,
+    ) -> RunOutcome[FleetOpsAgentState]:
+        """Execute a frozen plan before returning its outcome to the LLM."""
+
+        self._validate_admission(state.environment_id, context)
+        request = state.awaiting_approval
+        if request is None:
+            raise ValueError("state has no action plan awaiting approval")
+        outcome = await self.runtime.tools.execute_authorized_plan(
+            request.plan, approval, authorization, context
+        )
+        if self.assembler is None:
+            raise RuntimeError("FleetOps context assembler is unavailable")
+        model_context, truncated = self.assembler.project_tool_outcome(outcome)
+        call_id = request.plan.source_call_id
+        messages = tuple(
+            LLMMessage(
+                role=LLMRole.TOOL,
+                tool_call_id=call_id,
+                content=model_context,
+            )
+            if message.role is LLMRole.TOOL and message.tool_call_id == call_id
+            else message
+            for message in state.messages
+        )
+        observation = CapabilityObservation(
+            call_id=call_id,
+            tool_name=request.plan.tool_name,
+            status=outcome.result.status,
+            summary=outcome.result.summary,
+            model_context=model_context,
+            error_code=outcome.result.error.code if outcome.result.error else None,
+            evidence_refs=outcome.result.evidence_refs,
+            truncated=truncated,
+        )
+        observations = tuple(
+            observation if item.call_id == call_id else item
+            for item in state.capability_observations
+        )
+        resumed = state.model_copy(
+            update={
+                "messages": messages,
+                "capability_observations": observations,
+                "evidence_refs": tuple(
+                    dict.fromkeys(state.evidence_refs + outcome.result.evidence_refs)
+                ),
+                "awaiting_approval": None,
+                "final_answer": None,
+                "error_code": None,
+                "response": None,
+            }
+        )
+        return await self._run_state(resumed, context)
 
     async def _run_state(
         self, state: FleetOpsAgentState, context: RunContext

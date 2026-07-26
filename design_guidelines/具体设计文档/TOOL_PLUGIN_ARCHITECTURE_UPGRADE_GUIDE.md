@@ -26,6 +26,8 @@
 9. 保留一个环境背景 Tool，为模型提供可信目标和拓扑，解决首次推理不知道 host ID 的问题。
 10. Tool Call、Tool Result 和拒绝结果继续进入 `FleetOpsAgentState.messages`；Tool 通过通用 Directive 声明继续推理或暂停会话，任何代码不得按具体 Tool 名称选择 Workflow Edge。
 
+这里的“每个模型可见 Tool 对应一个独立入口文件”只定义插件代码的所有权与加载方式，不定义业务能力粒度。Tool 应按通用协议、数据来源或独立信任边界拆分；禁止把“重启服务、修改配置、删除文件、执行数据库写入”等业务动作逐项包装成内部写死命令的 Tool。具体操作内容应由 LLM 在通用 Tool 的 Schema 与治理边界内生成。
+
 目标实现只允许一个权威的 `ToolDefinition`、`ToolRegistration`、`ToolRegistry`、`ToolResult`、`ToolOutcome` 和 `ToolRuntime` 来源。调用节点统一为不识别具体名称的 `InvokeToolNode`，安全治理作为 `ToolRuntime` 的固定阶段或按声明启用的中间件存在。
 
 ## 2. 最终模型可见 Tool 集合
@@ -583,6 +585,8 @@ flowchart TD
 - 最终答案只能引用历史中已有的用户输入、可信背景和受控命令回执。
 
 ## 10. 新增 Tool 的开发流程
+
+先判断是否真的出现了新的协议、数据来源或信任边界。若现有通用 Tool 已能承载模型生成的操作，只扩展声明式 Policy、Schema 或基础设施 Adapter，不新增业务动作 Tool。只有确有独立能力边界时，才采用下面的单文件插件流程。
 
 未来新增一个名为 `example_readonly_lookup` 的 Tool，生产代码只允许进行：
 

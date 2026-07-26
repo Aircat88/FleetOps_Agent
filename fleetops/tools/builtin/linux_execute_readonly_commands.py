@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import PurePosixPath
-import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from pydantic_core import PydanticCustomError
 
+from fleetops.application.ports.policy import CapabilityProtocol
 from fleetops.application.ports.remote_access import (
     RemoteAccess,
     RemoteAccessError,
@@ -45,60 +43,6 @@ TOOL_DESCRIPTION = (
     "result to enter history before deciding whether to investigate further or answer."
 )
 
-_EXECUTABLE_PATTERN = re.compile(
-    r"^(?:/(?:usr/)?(?:s?bin)/)?[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"
-)
-_BLOCKED_EXECUTABLES = frozenset(
-    {
-        "apk", "apt", "apt-get", "ash", "awk", "bash", "busybox", "chattr",
-        "chgrp", "chmod", "chown", "cp", "curl", "dash", "dd", "dnf",
-        "docker", "env", "eval", "fdisk", "git", "halt", "install", "iptables",
-        "kill", "killall", "kubectl", "ln", "login", "make", "mkfs", "mkdir",
-        "mount", "mv", "nc", "netcat", "nft", "nice", "node", "nohup", "npm",
-        "nsenter", "passwd", "perl", "pip", "pip3", "pkill", "poweroff", "python",
-        "python3", "reboot", "rm", "rmdir", "rpm", "rsync", "ruby", "scp", "sed",
-        "service", "sftp", "sh", "shutdown", "socat", "ssh", "su", "sudo",
-        "systemctl", "tar", "tee", "telnet", "timeout", "touch", "truncate",
-        "umount", "unshare", "useradd", "userdel", "usermod", "vi", "vim", "wget",
-        "xargs", "yum", "zsh",
-    }
-)
-_SHELL_META = re.compile(r"(?:\$\(|`|\n|\r|\x00)")
-_SENSITIVE_PATH = re.compile(
-    r"(?:^|/)(?:\.ssh|\.env|shadow|gshadow|sudoers)(?:$|/)|"
-    r"^/(?:root|run/secrets|var/run/secrets)(?:$|/)|"
-    r"^/proc/(?:self|\d+)/(?:environ|mem)(?:$|/)",
-    re.IGNORECASE,
-)
-_SHELL_OPERATORS = frozenset({";", "&&", "||", "|", "&", ">", ">>", "<", "<<"})
-
-
-def validate_readonly_argv(argv: tuple[str, ...]) -> tuple[str, ...]:
-    def deny(message: str) -> None:
-        raise PydanticCustomError("policy_denied", message)
-
-    if not argv or len(argv) > 32 or any(not item or len(item) > 2048 for item in argv):
-        deny("command argv must be non-empty and bounded")
-    if any(_SHELL_META.search(item) for item in argv) or any(item in _SHELL_OPERATORS for item in argv):
-        deny("shell control syntax is forbidden")
-    executable = argv[0]
-    if not _EXECUTABLE_PATTERN.fullmatch(executable):
-        deny("command executable is not an allowed binary form")
-    executable_name = PurePosixPath(executable).name.lower()
-    if executable_name in _BLOCKED_EXECUTABLES:
-        deny("command executable is blocked")
-    lowered = tuple(item.lower() for item in argv[1:])
-    if executable_name == "find" and any(item in {"-delete", "-exec", "-execdir", "-ok", "-okdir"} for item in lowered):
-        deny("find mutation and execution actions are forbidden")
-    if executable_name == "sysctl" and ("-w" in lowered or any("=" in item for item in lowered)):
-        deny("sysctl writes are forbidden")
-    if executable_name == "ip" and any(item in {"add", "append", "change", "delete", "del", "flush", "replace", "set"} for item in lowered):
-        deny("network configuration changes are forbidden")
-    if any(_SENSITIVE_PATH.search(item) for item in argv[1:]):
-        deny("protected paths are forbidden")
-    return argv
-
-
 class ReadOnlyCommandSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -114,12 +58,6 @@ class ReadOnlyCommandSpec(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("command target_ids must be unique")
         return value
-
-    @field_validator("argv")
-    @classmethod
-    def readonly_argv(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return validate_readonly_argv(value)
-
 
 class ExecuteReadOnlyCommandsInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -183,6 +121,7 @@ class ExecuteReadOnlyCommandsTool(FleetOpsTool):
             idempotent=True,
             risk=ToolRisk.MEDIUM,
             timeout_seconds=35.0,
+            protocol=CapabilityProtocol.SHELL_ARGV,
             target_kind=ToolTargetKind.HOST_SET,
             allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),
         )

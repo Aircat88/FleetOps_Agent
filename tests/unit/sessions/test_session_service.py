@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,6 +26,13 @@ from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
 from fleetops.llm.types import LLMMessage, LLMRole
 from fleetops.testing.fake_event_sink import MemoryEventSink
 from fleetops.testing.fake_ports import MemoryAuditPort
+from fleetops.application.services.action_plan_service import (
+    ActionPlan,
+    ApprovalDecision,
+    ApprovalRecord,
+    ApprovalRequest,
+    ExecutionAuthorization,
+)
 
 
 class MutableClock:
@@ -100,6 +108,33 @@ def needs_input() -> FleetOpsResponse:
     )
 
 
+def pending_plan(now: datetime) -> ApprovalRequest:
+    return ApprovalRequest(
+        plan=ActionPlan(
+            plan_id="plan-1",
+            plan_version="action-plan-v1",
+            created_at=now,
+            expires_at=now + timedelta(minutes=10),
+            actor_id="actor-1",
+            session_id="s-test",
+            session_revision=1,
+            environment_id="demo",
+            source_run_id="run-a",
+            source_call_id="write-1",
+            tool_name="linux_controlled_test",
+            target_ids=("app-01",),
+            validated_arguments={"command": "exact"},
+            permission_snapshot={"scope": "exact"},
+            tool_schema_hash="1" * 64,
+            parser_id="tree-sitter-bash",
+            parser_version="v1",
+            policy_version="policy-v1",
+            executor_version="executor-v1",
+            action_plan_hash="2" * 64,
+        )
+    )
+
+
 def spec_factory(environment_id: str) -> RunSpec:
     return RunSpec(
         agent_id="fleetops",
@@ -114,13 +149,17 @@ def spec_factory(environment_id: str) -> RunSpec:
     )
 
 
-def context_factory(actor_id: str, spec: RunSpec, session_id: str) -> RunContext:
+def context_factory(
+    actor_id: str, spec: RunSpec, session_id: str, session_revision: int
+) -> RunContext:
     assert session_id == "s-test"
     return RunContext.create(
         actor_id=actor_id,
         spec=spec,
         budget=BudgetTracker(BudgetLimits()),
         event_sink=MemoryEventSink(),
+        session_id=session_id,
+        session_revision=session_revision,
     )
 
 
@@ -402,3 +441,128 @@ async def test_agent_exception_marks_session_failed_without_exposing_exception()
     assert str(caught.value) == "Session run failed"
     assert agent.run_calls == 1
     assert metadata.status is SessionStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_approval_requires_typed_api_and_run_b_does_not_regenerate_plan():
+    now = datetime(2026, 7, 24, tzinfo=timezone.utc)
+    request = pending_plan(now)
+
+    class ApprovalTools:
+        approve_calls = 0
+
+        async def approve_plan(self, plan, **kwargs):
+            self.approve_calls += 1
+            assert plan == request.plan
+            approval = ApprovalRecord(
+                approval_id="approval-1",
+                plan_id=plan.plan_id,
+                action_plan_hash=plan.action_plan_hash,
+                actor_id=plan.actor_id,
+                environment_id=plan.environment_id,
+                session_id=plan.session_id,
+                session_revision=plan.session_revision,
+                decision=ApprovalDecision.APPROVED,
+                decided_at=now,
+            )
+            authorization = ExecutionAuthorization(
+                authorization_id="authorization-1",
+                approval_id=approval.approval_id,
+                plan_id=plan.plan_id,
+                action_plan_hash=plan.action_plan_hash,
+                actor_id=plan.actor_id,
+                environment_id=plan.environment_id,
+                session_id=plan.session_id,
+                session_revision=plan.session_revision,
+                issued_at=now,
+                expires_at=plan.expires_at,
+            )
+            return approval, authorization
+
+    class ApprovalAgent:
+        def __init__(self):
+            self.tools = ApprovalTools()
+            self.runtime = SimpleNamespace(tools=self.tools)
+            self.run_calls = 0
+            self.continue_calls = 0
+            self.resume_calls = 0
+
+        async def run(self, original, context):
+            self.run_calls += 1
+            state = FleetOpsAgentState(
+                query=original.query,
+                environment_id=original.environment_id,
+                messages=(LLMMessage(role=LLMRole.USER, content=original.query),),
+                awaiting_approval=request,
+                response=FleetOpsResponse(
+                    status=FleetOpsResponseStatus.NEEDS_APPROVAL,
+                    approval_request=request,
+                ),
+            )
+            context.budget.consume_tool_call()
+            return RunOutcome(
+                RunStatus.COMPLETED,
+                state,
+                "await_approval",
+                None,
+                None,
+                context.budget.snapshot(),
+            )
+
+        async def continue_turn(self, state, user_input, context):
+            del state, user_input, context
+            self.continue_calls += 1
+            raise AssertionError("natural language must not resume approval")
+
+        async def resume_authorized_plan(self, state, approval, authorization, context):
+            del approval, authorization
+            self.resume_calls += 1
+            completed = state.model_copy(
+                update={
+                    "awaiting_approval": None,
+                    "response": answered("authorized result explained"),
+                }
+            )
+            return RunOutcome(
+                RunStatus.COMPLETED,
+                completed,
+                "respond",
+                None,
+                None,
+                context.budget.snapshot(),
+            )
+
+    clock = MutableClock(now)
+    agent = ApprovalAgent()
+    service, _, audit = make_service(agent, clock)
+    first = await service.start_session(
+        query="restart the unhealthy service",
+        environment_id="demo",
+        actor_id="actor-1",
+    )
+    assert first.session_status is SessionStatus.AWAITING_APPROVAL
+
+    with pytest.raises(SessionServiceError) as natural:
+        await service.submit_message(
+            session_id="s-test",
+            user_input="可以，继续",
+            actor_id="actor-1",
+            expected_revision=first.revision,
+        )
+    assert natural.value.code is SessionErrorCode.APPROVAL_REQUIRED
+
+    second = await service.approve_action(
+        session_id="s-test",
+        plan_id=request.plan_id,
+        action_plan_hash=request.action_plan_hash,
+        actor_id="actor-1",
+        expected_revision=first.revision,
+    )
+
+    assert second.session_status is SessionStatus.OPEN
+    assert second.response.answer == "authorized result explained"
+    assert agent.run_calls == 1
+    assert agent.continue_calls == 0
+    assert agent.resume_calls == 1
+    assert agent.tools.approve_calls == 1
+    assert "action_plan_approved" in [record.event for record in audit.records]

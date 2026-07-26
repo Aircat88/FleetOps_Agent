@@ -84,6 +84,7 @@ class InMemorySessionRepository(Generic[StateT]):
             record.status in {
                 SessionStatus.OPEN,
                 SessionStatus.AWAITING_USER_INPUT,
+                SessionStatus.AWAITING_APPROVAL,
             }
             and now >= record.expires_at
         ):

@@ -48,7 +48,7 @@
 
 1. `FleetOpsAgent` 保持无会话状态；Session 只能位于接口层与 Agent 之间。
 2. 所有模型 Tool 仍经过 ToolRuntime；Policy、TargetResolver、Executor、Redaction 和 Evidence 按 ToolDefinition 启用，Audit 和 Outcome 校验始终生效。
-3. 不允许模型获得任意 Shell，不允许 Tool、Hook、消息总线或 Provider 绕过 ToolRuntime。
+3. 模型可以在通用 Shell 能力中生成具体命令，但不能获得 SSH、凭据或未经治理的直接执行权；任何 Tool、Hook、消息总线或 Provider 都不得绕过 ToolRuntime、Policy、审批和审计。
 4. 写操作不得因超时、断流、进程恢复或消息重放而自动重复执行。
 5. `session_id` 不能替代 plan hash、目标、参数、工具版本、TTL 和审批人校验。
 6. State 是事实源；Context 只是模型投影。Context 修复不得篡改 State、Audit 或 Evidence。
@@ -225,7 +225,7 @@ VerificationStarted
 VerificationCompleted
 ```
 
-`ApprovalRequested` 只显示经过脱敏的 ActionPlan 摘要，同时必须引用 plan hash、环境、目标范围、工具版本和 TTL。
+`ApprovalRequested` 同时显示经过脱敏的 ActionPlan 摘要和全部实际写命令，并引用 plan hash、环境、目标范围、工作目录、顺序、工具/解析器版本和 TTL。只显示“将执行某动作”而隐藏真实命令，不构成有效审批。
 
 验收：用户可以清楚分辨“等待审批”“已经执行”“正在验证”和“验证失败”。
 
@@ -400,7 +400,7 @@ MessageBus → Policy bypass
 
 ## 11. Phase 3 前：显式 Tool 插件合同
 
-借鉴 nanobot 的 Tool Registry 思想，但 FleetOps 使用自己的安全边界。具体实现以 [TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md) 为唯一基线：每个 Tool 一个独立入口文件，通过显式 allowlist 按名称加载，所有调用进入 ToolRuntime。
+借鉴 nanobot 的 Tool Registry 思想，但 FleetOps 使用自己的安全边界。具体实现以 [TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md) 为唯一基线：每个通用能力 Tool 一个独立入口文件，通过显式 allowlist 按名称加载，所有调用进入 ToolRuntime；单文件规则不允许被解释为“每个业务动作一个 Tool”。
 
 Loader 必须校验：
 

@@ -1,7 +1,6 @@
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
 from fleetops.application.ports.remote_access import RemoteCommandResult
 from fleetops.application.services.inventory_service import InventoryService
@@ -119,14 +118,13 @@ async def test_dynamic_command_executes_structured_argv_and_returns_evidence_dat
         ("cat", "/etc/hosts", "|", "tee", "/tmp/x"),
     ],
 )
-def test_dynamic_command_schema_rejects_dangerous_argv(argv):
-    with pytest.raises(ValidationError) as exc_info:
-        ExecuteReadOnlyCommandsInput.model_validate(command_payload(argv))
-    assert any(error["type"] == "policy_denied" for error in exc_info.value.errors())
+def test_dynamic_command_schema_only_validates_shape_not_command_policy(argv):
+    request = ExecuteReadOnlyCommandsInput.model_validate(command_payload(argv))
+    assert request.commands[0].argv == argv
 
 
 def test_command_plan_requires_exact_unique_target_and_command_sets():
     payload = command_payload()
     payload["target_ids"] = ["gateway-01", "order-01"]
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError):
         ExecuteReadOnlyCommandsInput.model_validate(payload)

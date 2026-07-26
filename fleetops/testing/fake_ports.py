@@ -92,15 +92,8 @@ class StaticPolicy:
     )
     version: str = "test-policy-v1"
 
-    async def evaluate(
-        self,
-        actor_id: str,
-        environment_id: str,
-        definition: ToolDefinition,
-        target_ids: tuple[str, ...],
-        validated_input: BaseModel,
-    ) -> PolicyDecision:
-        del actor_id, environment_id, definition, target_ids, validated_input
+    async def evaluate(self, request) -> PolicyDecision:
+        del request
         return self.decision
 
 

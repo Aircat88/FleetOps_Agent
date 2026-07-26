@@ -22,6 +22,9 @@ from fleetops.testing.fake_ports import FakeRedactor, MemoryAuditPort, MemoryEvi
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
 from fleetops.tools.core.runtime import ToolRuntime
+from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
+from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
+from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from tests.conftest import make_context
 
 
@@ -56,15 +59,21 @@ def build_agent(responses):
         responses,
         capabilities=ModelCapabilities(True, False, False, None),
     )
+    policy = StaticPolicy()
     tools = ToolRuntime(
         registry,
-        StaticPolicy(),
+        policy,
         InventoryTargetResolver(source),
         MemoryAuditPort(),
         MemoryEvidencePort(),
         FakeRedactor(),
         environment_id="demo",
         max_concurrent_tools=4,
+        permission_requests=FleetOpsPermissionRequestFactory(
+            TreeSitterBashParser(), policy_version=policy.version
+        ),
+        action_plans=ActionPlanService(),
+        approvals=ApprovalService(),
     )
     agent = FleetOpsAgent.create(
         runtime=AgentRuntime(WorkflowRunner(), llm, tools),

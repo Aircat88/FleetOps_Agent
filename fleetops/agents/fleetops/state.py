@@ -8,6 +8,7 @@ from fleetops.agents.fleetops.schemas import (
     UserInputRequest,
 )
 from fleetops.llm.types import LLMMessage, LLMToolCall
+from fleetops.application.services.action_plan_service import ApprovalRequest
 
 
 class FleetOpsAgentState(BaseModel):
@@ -20,6 +21,7 @@ class FleetOpsAgentState(BaseModel):
     capability_observations: tuple[CapabilityObservation, ...] = ()
     evidence_refs: tuple[str, ...] = ()
     awaiting_user_input: UserInputRequest | None = None
+    awaiting_approval: ApprovalRequest | None = None
     final_answer: str | None = None
     error_code: str | None = None
     response: FleetOpsResponse | None = None

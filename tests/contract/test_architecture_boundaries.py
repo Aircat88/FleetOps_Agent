@@ -60,8 +60,9 @@ def test_session_boundaries_keep_runtime_agent_and_cli_responsibilities_separate
         "runtime",
         "workflow",
         "tool_names",
-        "run_audit",
-    }
+            "run_audit",
+            "assembler",
+        }
 
 
 def test_tool_runtime_nodes_and_workflow_never_route_by_concrete_tool_name():

@@ -15,6 +15,7 @@
 - 模型自主决定直接回答或提出 Tool Calls；请求用户补充由平级交互 Tool 表达，确定性代码控制校验、权限、Directive、审批、执行和验证。
 - 通过 Fake 与合同测试替换模型、工具和存储实现。
 - 首先跑通一个可解释、可审计的端到端闭环。
+- 让模型在通用协议能力中生成具体调查与执行内容，让 Runtime 只治理边界而不预制业务动作。
 
 ### 1.2 非目标
 
@@ -301,7 +302,7 @@ LLMToolCall
 - `InvokeToolNode` 只能持有 `ToolRuntime`，不持有具体 Handler 或 SSH Client。
 - ToolRegistry 持有冻结的 Definition 与受信任 Handler 绑定；Node、Agent 和 Workflow 不导入具体 Tool 类。
 - 模型可见 Tool 名统一使用 `snake_case`，禁止点号和连字符。
-- SSH 不向模型暴露自由 Shell 字符串或连接对象。模型可以通过动态命令 Tool 生成结构化 `argv`；Schema/命令策略、TargetResolver、Policy 和 Handler 依次校验后，只有 Tool/RemoteAccess 可以执行。程序不得用写死命令分支替代模型规划。
+- SSH 不向模型暴露连接对象或凭据。模型可以通过通用命令 Tool 生成结构化 `argv` 或 Shell 命令文本；二者都只是未受信意图，必须经语法解析、规范化、范围计算、TargetResolver、Policy 和审批后，才由 Tool/RemoteAccess 执行。程序不得用写死命令分支、专用业务动作 Tool 或 `service_id → command` 映射替代模型规划。
 - 每次 Tool Call 的名称、call id、arguments 以及对应 Tool Result/Directive 必须成对写入 State 消息历史，再进入下一次 Reason 或等待状态；完整结果保存 Evidence。
 - 可能暂停的 Tool 必须独占一次模型响应；混合调用在任何 Handler 执行前整体拒绝。
 - 只读、`concurrency_safe=true`、非 exclusive 且目标不冲突的调用才可并发；写操作默认串行。
@@ -313,14 +314,16 @@ LLMToolCall
 ```text
 action_plan_hash
 + environment_id
-+ normalized targets and parameters
-+ tool/schema version
++ normalized targets, exact commands, working directories, order and timeouts
++ tool/schema/parser/policy version
 + risk and requested_by
 + verification plan
 + expires_at
 ```
 
 执行前重新计算哈希并检查审批人、TTL、Inventory/Policy 兼容性。任何字段变化都必须重新审批。写前记录 Authorized/ExecutionStarted，写后记录结果；崩溃后状态未知的写操作禁止自动重放。
+
+Tool 的拆分边界是协议、执行环境和信任边界，而不是业务动词。Shell、SQL、HTTP/API 可以拥有不同的通用执行 Tool；“重启某服务”“修改某配置”“删除某文件”不得各自成为内部写死实现的 Tool。阶段性 Policy 可以收窄可用语法、目标、路径和副作用，但这种收窄必须是声明式治理规则，不能把当前验收场景固化为 Runtime 业务分支。
 
 Audit 写入失败时不得开始高风险动作；执行后 Audit 失败时应把运行标为需要人工核对，不能伪装成完整成功。
 
@@ -370,7 +373,7 @@ Loader 只按显式名称从固定包前缀定位模块，不扫描目录后自�
 6. 非流式和流式消费同一运行，不重复调用模型。
 7. **启用 Context 压缩时：** 压缩只改变 Model Projection，Evidence 内容和哈希不变。
 8. **开放写操作前：** 审批后的任何目标、参数、工具版本或 TTL 变化都会拒绝执行。
-9. **接入真实 SSH 前：** SSH host key 不匹配、未授权目标、自由 Shell 字符串、高危 argv 和参数注入均被拒绝；允许的结构化 argv 只能由 Tool 执行。
+9. **接入真实 SSH 前：** SSH host key 不匹配、未授权目标、未经解析或越权的 Shell 命令、高危 argv 和参数注入均被拒绝；通过治理的命令只能由 Tool/RemoteAccess 执行。
 10. **通用主循环进入产品前：** 无需外部信息的问题零 Tool 调用完成；缺少信息的问题经用户交互 Tool 暂停并在补充后继续；Tool Outcome 经 ToolRuntime 写入 Context 后可再次由模型决策。
 
 产品阶段和场景数量不在本文重复，以产品纲领的路线图与完成定义为准。

@@ -22,6 +22,9 @@ from fleetops.tools.builtin.linux_execute_readonly_commands import ExecuteReadOn
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.tools.core.types import ToolCallIntent, ToolDirective, ToolStatus
+from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
+from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
+from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from tests.conftest import make_context, make_spec
 
 
@@ -48,15 +51,21 @@ def build_tools(*tools):
 
 
 def runtime(registry, source, *, evidence=None):
+    policy = StaticPolicy()
     return ToolRuntime(
         registry,
-        StaticPolicy(),
+        policy,
         InventoryTargetResolver(source),
         MemoryAuditPort(),
         evidence or MemoryEvidencePort(),
         FakeRedactor(),
         environment_id=source.environment_id,
         max_concurrent_tools=4,
+        permission_requests=FleetOpsPermissionRequestFactory(
+            TreeSitterBashParser(), policy_version=policy.version
+        ),
+        action_plans=ActionPlanService(),
+        approvals=ApprovalService(),
     )
 
 
@@ -221,5 +230,5 @@ async def test_suspending_tool_must_be_exclusive_before_any_handler_executes():
 
     assert len(outcomes) == 2
     assert all(item.result.status is ToolStatus.DENIED for item in outcomes)
-    assert all(item.result.error.code == "mixed_suspending_and_regular_tools" for item in outcomes)
+    assert all(item.result.error.code == "mixed_suspending_or_effectful_tools" for item in outcomes)
     assert all(item.directive is ToolDirective.CONTINUE_REASONING for item in outcomes)

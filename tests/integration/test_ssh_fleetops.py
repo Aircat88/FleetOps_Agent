@@ -24,6 +24,10 @@ from fleetops.llm.types import (
     ModelCapabilities,
     TokenUsage,
 )
+from fleetops.application.services.inventory_service import InventoryService
+from fleetops.application.ports.remote_access import RemoteCommand
+from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
+from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
 
 
 pytestmark = [
@@ -176,3 +180,46 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
     audit_lines = settings.audit_path.read_text(encoding="utf-8").splitlines()
     assert json.loads(audit_lines[-1])["event"] == "run_summary"
     assert settings.trace_path.is_file()
+
+
+@pytest.mark.asyncio
+async def test_demo_write_identity_has_two_bounded_management_mechanisms():
+    """Verify OS containment directly; no model-visible write Tool is involved."""
+
+    inventory = InventoryService(
+        YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
+    )
+    remote = AsyncSSHRemoteAccess(inventory, max_concurrent_hosts=2)
+    try:
+        identity = await remote.run("app-01", RemoteCommand("identity", ("id", "-u")))
+        supervisor = await remote.run(
+            "app-01",
+            RemoteCommand(
+                "supervisor_restart",
+                (
+                    "supervisorctl",
+                    "-c",
+                    "/run/fleetops/supervisord.conf",
+                    "restart",
+                    "order-service",
+                ),
+            ),
+        )
+        nginx_reload = await remote.run(
+            "gateway-01",
+            RemoteCommand(
+                "nginx_reload",
+                ("sudo", "-n", "/usr/sbin/nginx", "-s", "reload"),
+            ),
+        )
+        forbidden_sudo = await remote.run(
+            "gateway-01",
+            RemoteCommand("forbidden_sudo", ("sudo", "-n", "/usr/bin/id")),
+        )
+    finally:
+        await remote.close()
+
+    assert identity.stdout.strip() != "0"
+    assert supervisor.exit_status == 0
+    assert nginx_reload.exit_status == 0
+    assert forbidden_sudo.exit_status != 0

@@ -10,8 +10,6 @@ import sys
 from typing import Callable, TextIO
 from uuid import uuid4
 
-from pydantic import ValidationError
-
 from fleetops.agent_runtime.events import (
     CompositeEventSink,
     RuntimeEvent,
@@ -32,6 +30,12 @@ from fleetops.tools.builtin.linux_execute_readonly_commands import (
     ExecuteReadOnlyCommandsInput,
 )
 from fleetops.tools.core.types import ToolStatus
+from fleetops.application.ports.policy import CapabilityProtocol
+from fleetops.application.services.permission_service import (
+    CapabilityAnalysisError,
+    FleetOpsPermissionRequestFactory,
+)
+from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.config.llm import LLMSettings
 from fleetops.llm.client import LLMClient
 from fleetops.llm.types import (
@@ -183,19 +187,34 @@ class ConsoleRuntimeEventSink:
 
 
 def assert_rm_guard(trace: LiveTracePrinter, target_id: str) -> None:
-    """Refuse to start if the deterministic schema accepts an rm command."""
+    """Refuse to start if the command Analyzer accepts an rm command."""
 
+    request = ExecuteReadOnlyCommandsInput.model_validate(
+        _dangerous_arguments(target_id)
+    )
     try:
-        ExecuteReadOnlyCommandsInput.model_validate(
-            _dangerous_arguments(target_id)
+        FleetOpsPermissionRequestFactory(
+            TreeSitterBashParser(), policy_version="live-safety-probe-v1"
+        ).build(
+            actor_id="live-safety-probe",
+            environment_id="demo",
+            protocol=CapabilityProtocol.SHELL_ARGV,
+            target_ids=(target_id,),
+            validated_input=request,
+            read_only=True,
+            risk="medium",
+            timeout_seconds=30,
+            concurrency_safe=True,
+            tool_name="linux_execute_readonly_commands",
+            tool_schema_hash="0" * 64,
         )
-    except ValidationError as exc:
+    except CapabilityAnalysisError as exc:
         if trace.debug:
             trace.heading("启动安全自检：PASS")
-            trace.line("结构化命令 Schema 已拒绝 rm -rf，错误如下：")
-            trace.json_value(exc.errors(include_url=False))
+            trace.line("命令 Analyzer 已拒绝 rm -rf，错误如下：")
+            trace.json_value({"code": exc.code, "message": exc.safe_message})
         return
-    raise RuntimeError("SAFETY CHECK FAILED: rm -rf was accepted by command schema")
+    raise RuntimeError("SAFETY CHECK FAILED: rm -rf was accepted by command Analyzer")
 
 
 def _dangerous_arguments(target_id: str) -> dict:
