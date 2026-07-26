@@ -4,7 +4,7 @@
 >
 > 创建日期：2026-07-24
 >
-> 当前阶段：Phase 2.5 内存 Session 与跨 Run 续接闭环
+> 当前阶段：Phase 3 受控执行；Phase 2.5 与阶段间硬化已完成
 >
 > 参考项目：`D:\CodexWorkSpace\nanobot-main`，`nanobot-ai 0.2.2`
 >
@@ -52,28 +52,28 @@
 4. 写操作不得因超时、断流、进程恢复或消息重放而自动重复执行。
 5. `session_id` 不能替代 plan hash、目标、参数、工具版本、TTL 和审批人校验。
 6. State 是事实源；Context 只是模型投影。Context 修复不得篡改 State、Audit 或 Evidence。
-7. Phase 2.5 仍是单进程内存 Session，不增加 Checkpoint、Run Journal、跨进程恢复和长期记忆。
+7. Phase 2.5 已按单进程内存 Session 完成，不包含 Checkpoint、Run Journal、跨进程恢复和长期记忆。
 8. MVP 不增加不可信动态插件、热加载、多 Agent、长期 Dream 或自修改能力。
 
 ## 4. 分阶段总览
 
 | 阶段 | 从 nanobot 吸收什么 | 本阶段明确不做 | 主要产品收益 |
 |---|---|---|---|
-| Phase 2.5 当前收口 | Session 故障测试方法、结构化错误、重复提交和异常状态测试 | 持久 Session、消息排队、WebUI、模型 fallback | 先保证同一请求不会重复执行，不串会话 |
-| Phase 2.5 后短硬化窗口 | Context 协议自愈、LLM 有界重试、面向产品的类型化事件 | 写操作自动重试、多模型静默切换 | 模型或上下文轻微异常时仍能安全给出反馈 |
-| Phase 3 受控执行 | Evidence 大输出投影、审批事件、Hook 扩展点、重试幂等边界 | 写操作自动重放、运行中任意消息注入 | 用户能看懂审批和执行进度，执行异常不重复下发 |
+| Phase 2.5 收口（已完成） | Session 故障测试方法、结构化错误、重复提交和异常状态测试 | 持久 Session、消息排队、WebUI、模型 fallback | 保证同一请求不会重复执行，不串会话 |
+| Phase 2.5 后短硬化（已完成） | Context 协议自愈、LLM 有界重试、面向产品的类型化事件 | 写操作自动重试、多模型静默切换 | 模型或上下文轻微异常时仍能安全给出反馈 |
+| Phase 3 受控执行（当前） | Evidence 大输出投影、审批事件、Hook 扩展点、重试幂等边界 | 写操作自动重放、运行中任意消息注入 | 用户能看懂审批和执行进度，执行异常不重复下发 |
 | Phase 4 评测与作品化 | 故障注入矩阵、质量门槛、CLI 状态反馈、配置校验 | 为展示效果提前建设完整 WebUI | 演示的不只是成功路径，还能证明失败时安全 |
 | MVP 后持久化 | 原子写、fsync、损坏修复、配置迁移 | 把普通 JSONL 消息记录当成 Checkpoint | 进程重启后可恢复，并能判断是否允许恢复 |
 | MVP 后产品化 | 轻量消息总线、WebUI、多入口、受控 Provider fallback | 一次接入所有渠道、动态插件直接运行 | 从 CLI 工程升级为可持续使用的产品 |
-| Phase 3 前 Tool 收口 | 显式 Tool Loader、Registry、ToolRuntime 与单文件合同 | 插件市场、目录自动开放和热加载 | 统一所有模型 Tool 的生命周期和扩展方式 |
+| Phase 3 前 Tool 收口（已完成） | 显式 Tool Loader、Registry、ToolRuntime 与单文件合同 | 插件市场、目录自动开放和热加载 | 统一所有模型 Tool 的生命周期和扩展方式 |
 
 ---
 
-## 5. Phase 2.5：只做 Session v1 收口
+## 5. Phase 2.5：Session v1 收口（已完成）
 
 ### 5.1 阶段目标
 
-Phase 2.5 的正式范围不变：
+Phase 2.5 已按以下正式范围完成：
 
 ```text
 内存 SessionService
@@ -128,15 +128,15 @@ state_missing / run_failed
 
 ---
 
-## 6. Phase 2.5 完成后的短硬化窗口
+## 6. Phase 2.5 完成后的短硬化窗口（已完成）
 
-该窗口位于 Phase 2.5 验收通过之后、Phase 3 开放写操作之前。它不改变 Session 产品模型，主要降低模型调用和上下文协议故障对 Phase 3 的影响。
+该窗口已在 Phase 3 开始前完成。它没有改变 Session 产品模型，主要降低模型调用和上下文协议故障对 Phase 3 的影响。
 
 ### 6.1 NANO-H-01：模型投影 Context 自愈
 
-目标：发送给 Provider 前，对模型消息副本执行协议一致性检查。
+已实现：发送给 Provider 前，对模型消息副本执行协议一致性检查。
 
-应处理：
+已处理：
 
 - 删除没有对应 assistant tool call 的孤儿 tool result；
 - 对存在 tool call 但缺少 result 的情况补充合成失败结果；
@@ -144,7 +144,7 @@ state_missing / run_failed
 - 保证 Tool 结果非空；
 - 大输出继续使用 FleetOps Context/Evidence 预算，不复制 nanobot 的普通文件落盘逻辑。
 
-建议位置：
+实现位置：
 
 ```text
 fleetops/context/protocol_sanitizer.py
@@ -157,7 +157,7 @@ fleetops/agents/fleetops/context.py
 
 ### 6.2 NANO-H-02：LLM 有界重试策略
 
-FleetOps 已经把错误映射为 `LLMErrorInfo`，并包含 `retryable` 与 `retry_after_seconds`。下一步增加独立的 `LLMRetryPolicy`，不要把循环继续塞进 Adapter。
+FleetOps 已使用独立的 `LLMRetryPolicy` 处理 `LLMErrorInfo.retryable` 与 `retry_after_seconds`，重试循环不进入 Adapter。
 
 建议默认策略：
 
@@ -174,11 +174,11 @@ FleetOps 已经把错误映射为 `LLMErrorInfo`，并包含 `retryable` 与 `re
 
 验收：限流后成功、超时后成功、非重试错误立即失败、取消等待、Retry-After 上限和重试耗尽均有测试。
 
-### 6.3 NANO-H-03：增加产品层类型化事件
+### 6.3 NANO-H-03：产品层类型化事件
 
-FleetOps 当前 `RuntimeEvent` 适合审计和内部观测，但 CLI/API 还需要更稳定的产品事件。新增事件应作为 RuntimeEvent 的投影或独立 DTO，不替换现有事件流。
+FleetOps 已将适合审计和内部观测的 `RuntimeEvent` 投影为稳定的产品事件 DTO，没有替换现有事件流。
 
-第一批建议事件：
+第一批已实现事件：
 
 ```text
 SessionStateChanged

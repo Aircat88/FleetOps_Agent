@@ -1,6 +1,6 @@
 # FleetOps Session 应用服务实施指南
 
-> 状态：产品决策已确认，待开发，尚未实现  
+> 状态：Phase 2.5 已实现并完成验收，本文作为 Session v1 实施基线
 > 所属阶段：Phase 2.5，位于 Phase 2 代码替换与 Phase 3 受控执行闭环之间  
 > 本文范围：当前进程内的会话连续性与跨 Run 协调  
 > 明确不在本文范围：持久化 Checkpoint、跨进程恢复、长期 Session、长期记忆
@@ -9,9 +9,9 @@
 
 当前代码已经满足“Agent 是无会话状态的执行器”：`FleetOpsAgent` 只持有长期稳定依赖，一次请求的数据位于 `FleetOpsAgentState` 和 `RunContext`。
 
-当前缺口不在 Agent Runtime，而在 Agent 上方：没有正式的 Session 应用服务负责保存上一轮 State、接收用户补充、创建下一次 RunContext，并把多个 Run 组织成同一段连续交互。
+Agent 上方已经建立正式的 `FleetOpsSessionService`，负责保存上一轮 State、接收用户补充、创建下一次 RunContext，并把多个 Run 组织成同一段连续交互。
 
-Phase 2.5 实现一个**仅内存、单进程、非持久化的 Session v1**：
+Phase 2.5 已实现一个**仅内存、单进程、非持久化的 Session v1**：
 
 1. Session 由独立服务持有，不能放进 `FleetOpsAgent.self`；
 2. Session 保存当前 `FleetOpsAgentState` 和运行关联信息；
@@ -240,10 +240,8 @@ tests/
 │   └── sessions/
 │       ├── test_session_service.py
 │       └── test_in_memory_repository.py
-├── contract/
-│   └── test_architecture_boundaries.py
-└── e2e/
-    └── test_fleetops_session_loop.py
+└── contract/
+    └── test_architecture_boundaries.py
 ```
 
 `session_repository.py` 只定义通用记录和 Repository Protocol，不得导入 `fleetops.agents`。FleetOps 特定的状态映射和响应映射放在 `agents/fleetops/session_service.py`。
@@ -837,7 +835,7 @@ Agent：形成答案
 7. actor 和 environment 不能在 Session 中被替换；
 8. Agent 仍然无会话状态；
 9. AgentRuntime 不依赖 Session；
-10. 所有现有 109 项通过测试继续通过；
+10. 全量既有回归测试继续通过；
 11. 新增 Session 单元、合同和端到端测试通过；
 12. 文档明确声明进程重启后 Session 丢失。
 

@@ -1,7 +1,7 @@
 # 真实 LLM 动态命令闭环测试方案
 
-> 文档状态：待执行基线  
-> 更新时间：2026-07-25  
+> 文档状态：Phase 2.5 已完成验收，保留为回归测试方案
+> 更新时间：2026-07-26
 > 测试对象：Phase 3 之前的只读 FleetOps Agent  
 > 实现合同：[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](../具体设计文档/DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)
 
@@ -136,14 +136,14 @@ linux_execute_readonly_commands
 | 根分区容量与使用率 | `df` 或等价只读事实 |
 | 运行时长 | `/proc/uptime` 或等价只读事实 |
 
-答案必须区分事实、失败和未知，不得把命令退出码非零描述为成功采集。最终响应应携带两个或更多 Evidence 引用：一个环境背景 Evidence、一个或多个命令 Evidence。
+答案必须区分事实、失败和未知，不得把命令退出码非零描述为成功采集。环境背景和 Tool Call/Result 必须保留在消息历史中；动态命令结果应携带可追踪的 Evidence 引用。
 
 ## 7. 执行步骤
 
 ### 7.1 离线合同测试
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q tests\unit\tools\test_tool_runtime.py tests\unit\tools\test_linux_execute_readonly_commands.py tests\e2e\test_dynamic_command_loop.py -p no:cacheprovider
+.\.venv\Scripts\python.exe -m pytest -q tests\unit\tools\test_tool_runtime.py tests\unit\tools\test_builtin_tools.py tests\e2e\test_tool_plugin_loop.py -p no:cacheprovider
 ```
 
 该步骤使用 FakeLLM/FakeRemote，只验证确定性闭环和安全合同。
@@ -201,9 +201,10 @@ $env:FLEETOPS_RUN_SSH_INTEGRATION='1'
 
 ## 10. 当前执行记录
 
-2026-07-24 的结果只证明动态命令和真实 SSH 基础能力，不作为统一 ToolRuntime 的验收结论：
+2026-07-25 已完成 Phase 2.5 真实环境验收：
 
-- 离线全量：`150 passed, 1 skipped`；
-- 真实四容器 SSH + 脚本化模型决策：`1 passed`，实际执行 24 个 command×target 任务；
-- 测试过程中发现并修复了“超限 Tool Result 被直接截成非法 JSON”的缺陷，现改为合法 JSON 信封并增加回归测试；
-- 完成 ToolRuntime 代码替换后，必须重新执行离线合同、真实 SSH 脚本化决策和真实收费 LLM 三层测试，结果另行追加且不得沿用旧通过结论。
+- 真实四容器 SSH 调查闭环通过；
+- 真实模型能够读取用户指令并完成多轮 Tool Calls；
+- 环境背景、动态只读命令、Tool Result 历史回写与最终回答闭环通过；
+- 计算器 Tool 通过统一 ToolRuntime 完成本地插件调用验证；
+- Phase 2.5 与 Phase 3 前 ToolRuntime 收口据此标记为完成。

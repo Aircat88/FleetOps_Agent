@@ -4,9 +4,9 @@
 >
 > 产品阶段：面向秋招作品的两个月 MVP
 >
-> 当前里程碑：Phase 2 基础主循环与 Phase 2.5 Session 已形成；统一 ToolRuntime、四个默认 Tool 和 Directive 已收口，计算器 Tool 用于持续验证插件调用闭环，再进入受控写操作
+> 当前里程碑：Phase 2、Phase 2.5 与阶段间硬化已完成；统一 ToolRuntime、四个默认 Tool、Directive、内存 Session 和真实容器 SSH 闭环均已验收，当前进入 Phase 3 受控执行
 >
-> 最近更新：2026-07-25
+> 最近更新：2026-07-26
 >
 > 文档作用：统一产品定位、Agent 范式、系统边界、开发优先级和验收标准。实现如与本文冲突，应先更新本文并说明原因。
 
@@ -419,7 +419,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图
 
-Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完成通用主循环代码替换。正式开放受控写操作前，先用 Phase 2.5 补齐内存 Session、追问续接、并发控制和跨 Run 审计关联。
+Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完成通用主循环代码替换；Phase 2.5 已完成内存 Session、追问续接、并发控制、跨 Run 审计关联和统一 ToolRuntime 收口；阶段间硬化已完成 Context 协议自愈、LLM 有界重试和类型化产品事件。当前进入 Phase 3 受控执行。
 
 ### 阶段文档索引与新任务阅读规则
 
@@ -436,9 +436,9 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 |---|---|---|
 | Phase 0～1 基础能力维护 | [AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md)、本文 Phase 0～1 | Runtime、ToolRuntime、Evidence、Audit、SSH 与只读多主机能力合同；不得形成固定诊断产品流程 |
 | Phase 2 主循环与只读调查维护 | [RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](../具体设计文档/RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)、[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](../具体设计文档/DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)、[TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](../具体设计文档/TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md)、[REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)、[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md) | 单一 Agent、ToolRuntime、ToolOutcome/Directive、四个默认 Tool、State/Context、动态结构化命令、计算器验证和历史回写 |
-| Phase 2.5 Session v1 | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 5 节 | 内存 Session、revision/CAS、跨 Run 续接、actor/environment 绑定、审计关联；不引入持久化和消息队列 |
-| Phase 2.5 完成后的短硬化窗口 | [NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 6、12 节 | Context 协议自愈、LLM 有界重试、类型化产品事件，以及 nanobot 模板的 FleetOps 改造要求 |
-| Phase 3 受控执行 | 本文 Phase 3、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 25 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 7 节 | ActionPlan、审批、canary、执行、恢复验证、不可自动重放边界和审批/执行事件；后续如新增 Phase 3 实施指南，应补充到本表 |
+| Phase 2.5 Session v1（已完成） | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 5 节 | 内存 Session、revision/CAS、跨 Run 续接、actor/environment 绑定、审计关联；不引入持久化和消息队列 |
+| Phase 2.5 后短硬化（已完成） | [NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 6、12 节 | Context 协议自愈、LLM 有界重试、类型化产品事件，以及 nanobot 模板的 FleetOps 改造要求 |
+| Phase 3 受控执行（当前阶段） | 本文 Phase 3、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 25 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 7 节 | ActionPlan、审批、canary、执行、恢复验证、不可自动重放边界和审批/执行事件；后续如新增 Phase 3 实施指南，应补充到本表 |
 | Phase 4 评测与作品化 | 本文 Phase 4、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 8 节 | 故障注入矩阵、质量门槛、CLI 状态反馈、威胁模型和可重复评测 |
 | MVP 后持久化与产品化 | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 26 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 9～12 节 | CheckpointEnvelope、Run Journal、恢复兼容校验、原子持久化、消息总线、Web/API、受控 fallback 和插件合同 |
 
@@ -465,7 +465,7 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 - 删除固定诊断产品入口与独立 Fake Workflow；统一使用同一主循环和可替换依赖。
 - 以直接问答、用户追问、资产查询、多轮诊断和无效 Tool Call 恢复作为验收场景。
 
-### Phase 2.5：内存 Session 与跨 Run 续接闭环（当前阶段）
+### Phase 2.5：内存 Session 与跨 Run 续接闭环（已完成）
 
 - 以 `ReasonNode → InvokeToolNode → ToolRuntime → ToolOutcome` 替换所有模型 Tool 调用入口；不保留其他执行路径。
 - 默认只暴露 `fleetops_request_user_input`、`fleetops_get_environment_context`、`linux_execute_readonly_commands` 和 `calculator_calculate_expression`，通过显式 allowlist 按名称加载。
@@ -482,7 +482,7 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 - 不引入独立 task_id、并行多任务、Checkpoint、Run Journal、跨进程 resume 或长期 Session。
 - 以直接回答后的追问、请求用户补充后继续、两个并发 Session 隔离、重复提交拒绝、Session 过期和审计关联作为验收场景。
 
-### Phase 3：一个受控执行闭环（Phase 2.5 完成后开始）
+### Phase 3：一个受控执行闭环（当前阶段）
 
 - 只开放测试环境白名单中的服务重启，生产概念保持只读。
 - ActionPlan 绑定环境、目标、参数、工具版本、验证方法、哈希和 TTL。
@@ -514,7 +514,7 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 
 - 一条命令可以启动控制端和四节点可复现演示环境，Inventory 能表达服务依赖。
 - 一个实际模型 Adapter 和 Fake 实现通过同一最小合同；业务代码不依赖 Provider SDK 对象。
-- 默认 Tool 集合仅包含用户输入、环境背景和动态结构化只读命令；模型不能直接执行命令或提交自由 Shell 字符串，SSH 默认校验 host key。
+- 默认 Tool 集合仅包含用户输入、环境背景、动态结构化只读命令和本地计算器；模型不能直接执行命令或提交自由 Shell 字符串，SSH 默认校验 host key。
 - 通用 Agent 主循环可以直接回答或自主选择 Tool；ToolOutcome 更新 State/Context 后按 Directive 继续推理或暂停等待用户。
 - 正式 SessionService 可以把直接回答、用户追问和后续补充组织为同一聊天交互；不同 Run 共享 session_id 但保持独立 run_id、预算和事件。
 - 同一 Session 的重复或过期 revision 不会重复调用模型或 Tool；不同 Session 不串 State，且可由 session_id 追踪全部 RunAudit、ToolAudit 和 Evidence。

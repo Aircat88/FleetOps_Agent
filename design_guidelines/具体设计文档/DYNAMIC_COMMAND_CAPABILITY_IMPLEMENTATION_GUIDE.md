@@ -1,7 +1,7 @@
 # 动态命令 Tool 实施指南
 
-> 文档状态：Phase 3 前方向纠偏基线  
-> 更新时间：2026-07-24  
+> 文档状态：Phase 2.5 已实现基线
+> 更新时间：2026-07-26
 > 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)  
 > 配套测试：[REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)
 > 真实模型观测台：[live_agent_harness/README.md](../../fleetops/devtools/live_agent_harness/README.md)
@@ -204,11 +204,11 @@ registration = ToolRegistration(definition, handler)
 - 高危命令二次拦截、目标授权、Audit/Evidence 和消息历史回写；
 - 默认不注册固定命令语义 Tool，调查命令由模型在结构化边界内规划。
 
-仍需后续处理：
+不阻塞 Phase 2.5 的后续边界：
 
-- `ContextSelector` 尚未接入全会话消息预算，长会话可能超过模型窗口；
-- 当前命令策略是受控测试环境基线，尚未完成生产级 OS 隔离证明；
-- 真实模型是否稳定按 `Environment Context → 动态命令 → 回答` 流转，需要按测试方案实测；
+- 更长 Session 的精细全会话消息选择与预算优化放到 MVP 后处理；
+- 当前命令策略定位于受控测试环境，生产级 OS 隔离在扩大部署范围时另行验证；
+- 真实模型与真实容器 SSH 已按 `Environment Context → 动态命令 → 回答` 完成验收；
 - Phase 3 写操作必须使用独立 ActionPlan/审批合同，不能复用此只读 Tool 偷渡写命令。
 
 真实模型联调统一使用 `fleetops-live-test`（或 `python -m fleetops.devtools.live_agent_harness.cli`）。该开发工具复用正式 LLM Adapter、Agent、ToolRuntime、Policy、Evidence 和 SSH，只增加终端观测，不建立第二套业务 Workflow。它打印供应商实际返回的文本与 Tool Calls，但不声称能够读取模型未返回的隐藏思维链。

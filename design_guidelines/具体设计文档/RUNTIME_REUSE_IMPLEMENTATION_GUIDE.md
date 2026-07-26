@@ -1,7 +1,7 @@
 # FleetOps Agent Runtime 实施指南
 
-> 文档状态：目标实现基线
-> 更新时间：2026-07-25
+> 文档状态：已实现基线
+> 更新时间：2026-07-26
 > 适用范围：FleetOps 单一产品 Agent、Agent Runtime、ToolRuntime、Context、Evidence、Audit 与装配
 > 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)
 > Runtime 详细合同：[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md)

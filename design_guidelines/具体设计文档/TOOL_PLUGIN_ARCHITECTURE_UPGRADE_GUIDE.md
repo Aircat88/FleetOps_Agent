@@ -1,7 +1,7 @@
 # FleetOps Tool 插件化升级实施指南
 
-> 文档状态：已确认方案，可作为开发实施基线  
-> 更新时间：2026-07-25  
+> 文档状态：已实现并完成 Phase 2.5 验收
+> 更新时间：2026-07-26
 > 适用范围：模型可见 Tool、Tool 文件组织、显式启用列表、Tool 加载与注册、统一 ToolRuntime、会话 Directive、环境发现、动态只读命令  
 > 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)  
 > 关联文档：[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)  

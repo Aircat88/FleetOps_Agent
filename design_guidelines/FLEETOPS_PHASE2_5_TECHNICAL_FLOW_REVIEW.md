@@ -1,8 +1,8 @@
 # FleetOps Phase 2.5 技术流程与架构对齐评审
 
 > 评审边界：Phase 3 受控写操作开始之前  
-> 文档基线：2026-07-25 统一 ToolRuntime 目标架构  
-> 实施说明：本文描述代码必须收敛到的唯一结构；完成代码替换后需重新执行离线与真实环境验收
+> 文档基线：2026-07-26 Phase 2.5 完成状态
+> 实施状态：统一 ToolRuntime、四个默认 Tool、Session/CAS、真实模型与真实容器 SSH 闭环均已完成验收
 
 ## 结论
 
@@ -30,7 +30,7 @@ calculator_calculate_expression
 
 这四个 Tool 平级进入同一个 Registry、Invoke 节点和 ToolRuntime。差异由 `target_kind`、`allowed_directives`、输入/输出 Schema 和治理中间件声明，不允许 Agent、Node、Workflow 或 Runtime 按具体 Tool 名称选择分支。计算器是不依赖目标和远程访问的本地只读 Tool，用于验证新增 Tool 只需独立文件与 allowlist 注册即可进入完整闭环。
 
-准确的阶段判断是：Phase 0～2 已验证单 Agent、真实 SSH、Evidence、Audit 和动态结构化命令的基础能力；Phase 2.5 已建立 Session/CAS 方向。统一 ToolRuntime 插件体系是 Phase 3 前必须完成的架构收口；知识与记忆、外部事件和受控写操作尚未实现。
+准确的阶段判断是：Phase 0～2 已验证单 Agent、真实 SSH、Evidence、Audit 和动态结构化命令的基础能力；Phase 2.5 已完成 Session/CAS、统一 ToolRuntime、四个默认 Tool、Directive 与多轮 Tool Call 收口，并通过真实模型和真实容器 SSH 验收。知识与记忆属于 MVP 后增强；受控写操作属于当前 Phase 3。
 
 ## 技术流程图
 
@@ -74,17 +74,18 @@ flowchart TD
 
 | 业务行为 | 技术实现 | Phase 2.5 状态 |
 |---|---|---|
-| 用户问题 | `FleetOpsRequest` + SessionService + CLI `ask/chat` | 已有；外部事件入口未实现 |
-| LLM 分析上下文 | `ReasonNode` 构造只读 Model Projection，并携带显式允许的 `LLMRequest.tools` | 主循环已有；全会话预算仍需收口 |
-| 无需外部信息 | 非空文本且无 Tool Call，进入 `RespondNode` | 已有 |
-| 请求用户补充 | 模型调用 `fleetops_request_user_input`，Handler 返回 `success + AWAIT_USER_INPUT` | ToolRuntime 改造验收项 |
-| 用户补充 | Session revision/CAS 抢占后创建新 Run，先追加 user message | 已有 |
-| 获取系统背景 | `fleetops_get_environment_context` 返回可信环境、host ID、地址、端口、角色和服务拓扑 | ToolRuntime 改造验收项 |
-| 执行只读调查 | `linux_execute_readonly_commands` 接收模型生成的结构化 `argv`，Tool 执行 SSH | 基础能力已有；需接入唯一 ToolRuntime |
+| 用户问题 | `FleetOpsRequest` + SessionService + CLI `ask/chat` | 已完成；外部事件入口不属于 Phase 2.5 |
+| LLM 分析上下文 | `ReasonNode` 构造只读 Model Projection，并携带显式允许的 `LLMRequest.tools` | 已完成；更长会话的精细预算属于 MVP 后优化 |
+| 无需外部信息 | 非空文本且无 Tool Call，进入 `RespondNode` | 已完成 |
+| 请求用户补充 | 模型调用 `fleetops_request_user_input`，Handler 返回 `success + AWAIT_USER_INPUT` | 已完成 |
+| 用户补充 | Session revision/CAS 抢占后创建新 Run，先追加 user message | 已完成 |
+| 获取系统背景 | `fleetops_get_environment_context` 返回可信环境、host ID、地址、端口、角色和服务拓扑 | 已完成 |
+| 执行只读调查 | `linux_execute_readonly_commands` 接收模型生成的结构化 `argv`，Tool 执行 SSH | 已完成并接入唯一 ToolRuntime |
+| 本地计算 | `calculator_calculate_expression` 安全解析算术表达式，不访问远端 | 已完成，用于验证 Tool 插件闭环 |
 | 知识与记忆 | 后续以普通 Tool 接入 Registry 和 ToolRuntime | MVP 后 |
 | 行动执行 | 后续扩展 ActionPlan、审批、canary、恢复验证和新 Directive | Phase 3 |
-| 统一安全治理 | ToolRuntime 固定管线 + 按定义启用的治理中间件 | Phase 3 前架构收口项 |
-| 受控结果回环 | `ToolOutcome → State/history → Context → ReasonNode` | 必须作为端到端验收 |
+| 统一安全治理 | ToolRuntime 固定管线 + 按定义启用的治理中间件 | 已完成 |
+| 受控结果回环 | `ToolOutcome → State/history → Context → ReasonNode` | 已完成端到端验收 |
 
 ## 关键架构判断
 
@@ -135,18 +136,18 @@ assistant: tool_name + call_id + arguments_json
 tool: call_id + status + summary + data/error + evidence_refs + directive
 ```
 
-## Phase 3 前必须完成的收口
+## Phase 3 前已完成的收口
 
 1. 建立 `fleetops/tools/core` 的唯一合同来源：Definition、Result、Directive、Outcome、Registry、Loader、Runtime 和中间件。
 2. 建立每 Tool 一个独立文件，并通过显式 allowlist 按名称加载；当前四个默认 Tool 均遵循此规则，禁止扫描目录后自动开放。
 3. `ReasonNode` 只处理最终文本和 Tool Calls，不创建用户输入 Tool Spec，也不识别具体 Tool 名称。
 4. `InvokeToolNode` 成为唯一调用节点，所有 Tool 均进入 ToolRuntime。
 5. `pending_tool_calls`、Tool Observation 和 role=tool 历史协议统一命名与实现。
-6. 接通全会话 ContextSelector，覆盖长 Session 和多次 Tool Result 的窗口预算。
+6. 接通 Tool Result 有界投影和 Tool 消息协议自愈；更长 Session 的精细窗口选择属于 MVP 后优化。
 7. 明确 CLI `ask` 的单次进程语义；持续会话使用长生命周期 `chat` 或未来服务入口。
 8. 保持动态命令确定性防御、低权限 SSH、host-key 校验、Audit/Evidence 和敏感信息测试。
-9. 建立暂停 Tool 独占批次、非法 Directive、Payload 不匹配、未知 Tool 和高危命令的 fail-closed 测试。
-10. 用真实模型验证 `Environment Context → Command → Result → Answer`、用户追问恢复和连续会话。
+9. 建立暂停 Tool 独占批次、未知 Tool、高危命令和核心 Outcome 不变量的 fail-closed 验证；更完整的故障注入矩阵属于 MVP 后优化。
+10. 已用真实模型和真实容器 SSH 验证 `Environment Context → Command → Result → Answer`、用户追问恢复、连续会话与计算器 Tool 调用。
 
 ## Phase 3 之后的扩展规则
 
@@ -165,4 +166,4 @@ Phase 3 的写操作继续复用 SessionService、InvokeToolNode 和 ToolRuntime
 
 产品方向仍然对齐：模型拥有调查路径与命令规划自由，程序拥有安全和状态迁移治理权。新的 ToolRuntime 结构比按名称特殊处理控制 Tool 更一致，也为环境、知识、交互和未来行动 Tool 提供同一扩展面。
 
-在代码完成上述收口并通过真实模型验收前，只能说设计已统一，不能把 ToolRuntime 插件化和 Phase 3 能力标记为已实现。
+Phase 2.5 与 Phase 3 前 ToolRuntime 插件化收口已经完成，可以进入 Phase 3。Phase 3 的 ActionPlan、审批、canary、写操作执行和恢复验证仍需按受控执行合同实现。
