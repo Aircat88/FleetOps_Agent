@@ -98,7 +98,7 @@ get_session()
 close_session()
 ```
 
-这样“追问后继续”不再只在 `fleetops chat` 的本地 while 循环中成立。
+这样“追问后继续”由唯一的 `fleetops-console` 通过正式 SessionService 完成，不在 Console 本地保存 Agent State。
 
 ### 3.5 为 Phase 3 当前会话审批提供容器
 
@@ -167,19 +167,13 @@ Session v1 允许一个 Session 中只有一个活动交互链；Agent 给出回
 - Agent 并发状态隔离测试；
 - Run、Tool、Evidence 和 Audit 的基础设施。
 
-### 6.2 当前临时实现
+### 6.2 当前正式实现
 
-`fleetops chat` 在 CLI 局部变量中保存：
-
-```python
-state: FleetOpsAgentState | None = None
-```
-
-这个变量临时承担了 Session 的一部分职责，但没有 ID、身份绑定、并发控制、过期、查询或通用接口。
+`fleetops-console` 只保存安全的 `session_id + revision` 客户端游标；Agent State 由 `FleetOpsSessionService` 和进程内 Repository 管理。Console 不直接驱动 `FleetOpsAgent.continue_turn()`。
 
 ### 6.3 当前产品缺口
 
-`fleetops ask` 只返回 `FleetOpsResponse`，不返回完整 State 或 continuation token。若结果为 `needs_user_input`，调用方无法通过正式接口继续。
+旧 one-shot CLI 已删除。唯一 Console 始终使用 `SessionTurnResult`，可在 `needs_user_input` 和 `needs_approval` 后继续同一 Session。
 
 当前还无法回答：
 
@@ -623,7 +617,7 @@ CLI 不再拥有 `FleetOpsAgentState`。
 
 这样未来 API 调用方可以拿 session_id 继续，而不是在 Agent 追问时丢失上下文。
 
-为减少现有调用方迁移风险，可以暂时保留 `run_request() -> FleetOpsResponse` 作为明确标注的 one-shot convenience API；CLI 的 `fleetops ask` 和后续正式 API 必须使用返回 `SessionTurnResult` 的入口。旧 convenience API 遇到 `needs_user_input` 时不承诺续接能力，不能作为正式产品接口。
+正式 Console 和后续 API 必须使用返回 `SessionTurnResult` 的入口。不得再增加绕过 SessionService 的 one-shot CLI convenience API。
 
 ## 19. Bootstrap 改造
 
@@ -897,8 +891,8 @@ archive_session()
 
 1. **产品形态：** Session v1 是一个聊天交互容器，同一时刻只允许一个活动 Run，不建设并行多任务调度。
 2. **最终回答后的状态：** Agent 给出 `answered` 后 Session 保持 `OPEN`，用户可以继续追问；用户主动退出、关闭、过期或发生不可恢复失败时才终止 Session。
-3. **正式 ask 返回：** `fleetops ask` 和后续正式 API 返回 `SessionTurnResult` 包装对象，使回答、等待用户和受控失败等产品状态都具备统一的 session_id、revision 和 run_id。
-4. **唯一产品接口：** `SessionTurnResult` 是 ask/chat/API 的统一返回合同，不保留其他运行返回形态。
+3. **正式 Console 返回：** `fleetops-console` 和后续正式 API 使用 `SessionTurnResult` 包装对象，使回答、等待用户和受控失败等产品状态都具备统一的 session_id、revision 和 run_id。
+4. **唯一产品接口：** `SessionTurnResult` 是 Console/API 的统一返回合同，不保留其他运行返回形态。
 5. **空闲过期：** 默认 idle TTL 为 30 分钟；每次成功提交和 State 更新后刷新 `expires_at`。v1 使用惰性过期检查，不要求后台清理任务。
 6. **审计关联：** Phase 2.5 必须记录 `session_id → run_id` 关联；这是追问续接、并发排障和 Phase 3 审批审计的前置条件，不作为可选增强。
 7. **进程重启语义：** 接受 v1 Session 在 CLI 退出、应用退出或进程重启后丢失。对外必须明确返回或展示该限制，不宣称支持恢复。

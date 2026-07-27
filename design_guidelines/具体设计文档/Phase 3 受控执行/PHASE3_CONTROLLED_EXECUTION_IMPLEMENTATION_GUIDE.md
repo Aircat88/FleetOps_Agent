@@ -6,13 +6,13 @@
 >
 > 代码事实基线：`6328b89fe559a738c70b1ca371de49105dcf3552` 及其后的工作区变更
 >
-> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)
+> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)
 >
-> Runtime 基线：[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md)
+> Runtime 基线：[AGENT_RUNTIME_ARCHITECTURE.md](../Phase%200～1%20基础能力维护/AGENT_RUNTIME_ARCHITECTURE.md)
 >
-> 前置治理基线：[MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md](MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites)
+> 前置治理基线：[MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md](../Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites)
 >
-> Session 基线：[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#25-phase-3-如何复用-session-v1)
+> Session 基线：[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#25-phase-3-如何复用-session-v1)
 
 ## 1. 文档用途与实施口径
 
@@ -21,7 +21,7 @@
 事实优先级如下：
 
 1. 当前仓库中的公开类型、调用路径和测试是实现事实；
-2. [FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md) 是产品与安全上位约束；
+2. [FLEETOPS_PRODUCT_BLUEPRINT.md](../../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md) 是产品与安全上位约束；
 3. 本文规定 Phase 3 在当前实现之上的增量设计；
 4. 其他旧实施文档若仍把已完成的前置治理能力写成未来任务，以本文和当前代码为准。
 
@@ -90,7 +90,7 @@ ActionPlan        action-plan-v1
 - 不新增 `command_policy_service.py`。当前所有权是 `application/services/permission_service.py`；只在该文件已经无法保持单一职责时再拆分。
 - 不新增第二个 Workflow 或业务动作 Node。canary 与验证是一次已授权 Tool 执行内部的确定性 Application Service 编排。
 - 演示环境的两种真实管理方式是“用户级 Supervisor 管理 order-service”和“受限 sudoers 执行 Nginx reload”，不是 Docker CLI 与 systemd。systemd 只保留为未来真实 Linux 主机或合同测试场景。
-- Phase 3 的完整审批执行只能通过 `fleetops chat` 的内存 Session 完成。`fleetops ask` 进程退出后 Session 即丢失，不能作为写闭环入口。
+- Phase 3 的完整审批执行只能通过唯一的 `fleetops-console` 内存 Session 完成；不保留 one-shot 或阶段性 CLI 作为写闭环入口。
 
 ## 3. 阶段目标
 
@@ -412,7 +412,7 @@ config/policies/demo.yaml
 version: fleetops-command-policy-v3-demo
 environment_id: demo
 environment_kind: test
-allowed_actor_ids: [fleetops-chat]
+allowed_actor_ids: [fleetops-console]
 rules:
   - rule_id: demo_order_supervisor_requires_approval
     disposition: require_approval
@@ -661,8 +661,8 @@ canary 不增加 Workflow Node。整个已授权计划仍是一项 Tool 语义�
 - 待审批 ActionPlan 与 ApprovalService ledger 都是进程内状态；
 - CLI 或应用进程退出后，未完成计划不恢复；
 - Phase 3 不实现持久化审批恢复；
-- `fleetops ask` 只能做单 turn 或返回待审批信息，不能完成后续批准；
-- 正式演示使用 `fleetops chat --environment demo`。
+- 不提供脱离正式 Session 的 one-shot 写入口；
+- 正式演示使用 `fleetops-console --environment demo`。
 
 ### 11.3 结果回写
 
@@ -1068,7 +1068,7 @@ $env:FLEETOPS_RUN_SSH_INTEGRATION = "1"
 真实模型审批写闭环：
 
 ```powershell
-.\.venv\Scripts\python.exe -m fleetops.interfaces.cli chat --environment demo
+.\.venv\Scripts\fleetops-console.exe --environment demo
 ```
 
 两个真实模型场景的验收记录至少保存：模型 ID、原始用户目标、调查 Tool Calls、模型生成的写/验证命令、Policy rule、plan ID/hash、审批 Actor、逐步结果、Evidence refs、Audit 路径和最终结论。运行产物可保存在被忽略的 `build/phase3-acceptance/`，但 PR 或阶段验收说明必须给出可复现步骤和摘要，不能只写“人工测试通过”。
@@ -1077,7 +1077,7 @@ $env:FLEETOPS_RUN_SSH_INTEGRATION = "1"
 
 以下条件全部满足才算 Phase 3 完成：
 
-1. 用户可在 `fleetops chat` 中提交 demo 服务生命周期目标，LLM 会先调查再规划；
+1. 用户可在 `fleetops-console` 的正式 Session 中提交 demo 服务生命周期目标，LLM 会先调查再规划；
 2. 系统只新增一个通用 `linux_execute_controlled_commands`，没有业务动作 Tool；
 3. 所有写命令、目标、批次、cwd、超时、验证和停止条件在审批前完整冻结；
 4. 用户看到并批准的内容与 ActionPlan 哈希和 Executor 收到的内容完全一致；

@@ -4,7 +4,7 @@
 > 约束：单人、约两个月、模块化单体  
 > 目标：支撑 FleetOps 单一受治理 Agent 主循环，不开发通用 Agent 算法库
 
-产品范围、阶段和完成定义见 [FLEETOPS_PRODUCT_BLUEPRINT.md](顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)；稳定工程原则见 [DESIGN.md](顶层设计/DESIGN.md)；参考源码取舍见 [HELLOAGENTS_REFERENCE_GUIDE.md](HELLOAGENTS_REFERENCE_GUIDE.md)。本文只维护 Runtime 的模块、接口、控制流和安全边界，不重复产品卖点、路线图或参考项目分析。
+产品范围、阶段和完成定义见 [FLEETOPS_PRODUCT_BLUEPRINT.md](../../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)；稳定工程原则见 [DESIGN.md](../../顶层设计/DESIGN.md)；参考源码取舍见 [HELLOAGENTS_REFERENCE_GUIDE.md](HELLOAGENTS_REFERENCE_GUIDE.md)。本文只维护 Runtime 的模块、接口、控制流和安全边界，不重复产品卖点、路线图或参考项目分析。
 
 ## 1. 目标与非目标
 

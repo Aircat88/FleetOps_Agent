@@ -64,6 +64,7 @@ def build_fleetops_application(
     application_settings: FleetOpsSettings | None = None,
     redaction_secrets: tuple[str, ...] = (),
     product_event_sink: ProductEventSink | None = None,
+    runtime_event_sink: EventSink | None = None,
 ) -> FleetOpsApplication:
     runtime_config = runtime_settings or RuntimeSettings()
     context_config = context_settings or ContextSettings()
@@ -126,6 +127,8 @@ def build_fleetops_application(
         if app_config.trace_enabled
         else DiscardEventSink()
     )
+    if runtime_event_sink is not None:
+        event_sink = CompositeEventSink((event_sink, runtime_event_sink))
     repository = InMemorySessionRepository()
 
     def run_spec_factory(environment_id: str) -> RunSpec:

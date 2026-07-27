@@ -1,6 +1,6 @@
 # FleetOps 设计哲学
 
-> 本文只记录短小、稳定、跨阶段适用的工程原则。产品范围见 [FLEETOPS_PRODUCT_BLUEPRINT.md](FLEETOPS_PRODUCT_BLUEPRINT.md)，实现细节见 [AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md)。当代码与本文冲突时，应先说明理由并更新设计，而不是在实现中悄悄改变边界。
+> 本文只记录短小、稳定、跨阶段适用的工程原则。产品范围见 [FLEETOPS_PRODUCT_BLUEPRINT.md](FLEETOPS_PRODUCT_BLUEPRINT.md)，实现细节见 [AGENT_RUNTIME_ARCHITECTURE.md](../具体设计文档/Phase%200～1%20基础能力维护/AGENT_RUNTIME_ARCHITECTURE.md)。当代码与本文冲突时，应先说明理由并更新设计，而不是在实现中悄悄改变边界。
 
 ## 1. 价值排序
 
@@ -108,7 +108,7 @@ class AgentABC(ABC):
 
 从 HelloAgents 吸收：统一 LLM/Message 协议、结构化工具结果、异步执行、上下文构建、渐进能力加载和模块契约测试。
 
-明确不吸收：上帝 BaseAgent、全局可变 Registry、Registry 同时执行工具、多套彼此分叉的 Agent 循环、静默覆盖、任意目录扫描，以及把 Policy、审批、审计和 verified Writer 等治理机制伪装成模型可旁路的普通 Tool。知识与记忆检索可以是模型可选能力；长期记忆只允许模型提议候选内容，正式写入仍由验证规则控制。具体依据见 [HELLOAGENTS_REFERENCE_GUIDE.md](../HELLOAGENTS_REFERENCE_GUIDE.md)。
+明确不吸收：上帝 BaseAgent、全局可变 Registry、Registry 同时执行工具、多套彼此分叉的 Agent 循环、静默覆盖、任意目录扫描，以及把 Policy、审批、审计和 verified Writer 等治理机制伪装成模型可旁路的普通 Tool。知识与记忆检索可以是模型可选能力；长期记忆只允许模型提议候选内容，正式写入仍由验证规则控制。具体依据见 [HELLOAGENTS_REFERENCE_GUIDE.md](../具体设计文档/Phase%200～1%20基础能力维护/HELLOAGENTS_REFERENCE_GUIDE.md)。
 
 ## 5. 代码评审自检
 

@@ -78,21 +78,24 @@ by Git.
 The gateway is available only on <http://127.0.0.1:18080/>. Inventory is stored
 in `infra/demo/inventory/demo.yaml`.
 
-## Run the diagnosis
+## Run the FleetOps Operator Console
 
 Install the declared Python dependencies in the project virtual environment and
-configure the LLM endpoint values from `.env.example`. Then run the live read-only
-workflow from the repository root:
+configure the LLM endpoint values from `.env.example`. Then start the single
+supported product Console from the repository root:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m fleetops.interfaces.cli diagnose "order-service 当前是否正常？" --environment demo
+.\.venv\Scripts\fleetops-console.exe --environment demo
 ```
 
 The controller resolves all targets from the YAML Inventory, enforces the managed
 `known_hosts` file, and writes sanitized Canonical Evidence, mandatory Audit, and
 optional Runtime Trace records below `evidence/`, `audit/`, and `trace/` by default.
-The offline fake regression remains available as `diagnose-fake`.
+The Console supports the 1/2/3 startup menu, formal multi-turn Sessions,
+`/history`, `/session`, and Phase 3 `/approve` or `/deny`. Toggle menu option 2
+before starting a conversation to inspect LLM boundaries, Tool Specs, and
+Runtime events through the same production Session path.
 
 To delete the demo host-key volumes and rebuild the trust state:
 

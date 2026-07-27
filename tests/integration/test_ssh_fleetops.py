@@ -330,7 +330,7 @@ async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
     )
     run_a = new_run_context(
         application.runtime,
-        "fleetops-chat",
+        "fleetops-console",
         spec,
         MemoryEventSink(),
         session_id=f"session-{service_id}",
@@ -347,13 +347,13 @@ async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
         plan = proposal.directive_payload.plan
         approval, authorization = await application.runtime.runtime.tools.approve_plan(
             plan,
-            actor_id="fleetops-chat",
+            actor_id="fleetops-console",
             action_plan_hash=plan.action_plan_hash,
             session_revision=1,
         )
         run_b = new_run_context(
             application.runtime,
-            "fleetops-chat",
+            "fleetops-console",
             spec,
             MemoryEventSink(),
             session_id=f"session-{service_id}",

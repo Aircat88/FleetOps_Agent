@@ -1,0 +1,220 @@
+"""Terminal rendering and observability for the FleetOps Operator Console."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from typing import Callable, TextIO
+
+from fleetops.agent_runtime.events import RuntimeEvent
+from fleetops.application.services.action_plan_service import ActionPlan
+from fleetops.bootstrap.application import FleetOpsApplication
+from fleetops.interfaces.events import (
+    ActionProgress,
+    CapabilityCompleted,
+    ProductEvent,
+    ProgressUpdated,
+    RetryWaitStarted,
+    UserInputRequested,
+)
+from fleetops.llm.client import LLMClient
+from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
+
+
+class ConsoleIO:
+    def __init__(
+        self,
+        stream: TextIO = sys.stdout,
+        *,
+        input_fn: Callable[[str], str] | None = None,
+    ) -> None:
+        self.stream = stream
+        self._input = input if input_fn is None else input_fn
+
+    async def read(self, prompt: str) -> str:
+        return await asyncio.to_thread(self._input, prompt)
+
+    def line(self, value: str = "") -> None:
+        print(value, file=self.stream, flush=True)
+
+    def heading(self, title: str) -> None:
+        self.line(f"\n{'=' * 18} {title} {'=' * 18}")
+
+    def json_value(self, value: object) -> None:
+        self.line(json.dumps(value, ensure_ascii=False, indent=2, default=str))
+
+
+class ConsoleTracePrinter:
+    """Show provider-visible boundaries only when Console debug mode is enabled."""
+
+    def __init__(self, io: ConsoleIO, *, debug: bool) -> None:
+        self._io = io
+        self.debug = debug
+        self._llm_call = 0
+        self._system_printed = False
+
+    def show_tool_specs(self, application: FleetOpsApplication) -> None:
+        if not self.debug:
+            return
+        self._io.heading("本次 Session 对模型可见的 Tool Specs")
+        specs = application.runtime.registry.get_llm_specs(
+            application.runtime.toolset.names
+        )
+        self._io.json_value([spec.model_dump(mode="json") for spec in specs])
+
+    def observe_request(self, request: LLMRequest) -> None:
+        if not self.debug:
+            return
+        self._llm_call += 1
+        self._io.heading(f"LLM REQUEST #{self._llm_call}")
+        if not self._system_printed:
+            system_messages = [
+                message.model_dump(mode="json")
+                for message in request.messages
+                if message.role.value == "system"
+            ]
+            self._io.line("System messages:")
+            self._io.json_value(system_messages)
+            self._system_printed = True
+        self._io.line(
+            f"request metadata: tool_choice={request.tool_choice}, "
+            f"temperature={request.temperature}, visible_tools={len(request.tools)}"
+        )
+        self._io.line("messages:")
+        self._io.json_value(
+            [message.model_dump(mode="json") for message in request.messages]
+        )
+
+    def observe_response(self, response: LLMResponse) -> None:
+        if not self.debug:
+            return
+        self._io.heading(f"LLM RESPONSE #{self._llm_call}")
+        self._io.json_value(response.model_dump(mode="json"))
+
+
+class ObservedLLM:
+    def __init__(self, inner: LLMClient, trace: ConsoleTracePrinter) -> None:
+        self._inner = inner
+        self._trace = trace
+
+    @property
+    def model_id(self) -> str:
+        return self._inner.model_id
+
+    @property
+    def capabilities(self) -> ModelCapabilities:
+        return self._inner.capabilities
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        self._trace.observe_request(request)
+        response = await self._inner.generate(request)
+        self._trace.observe_response(response)
+        return response
+
+
+class ConsoleRuntimeEventSink:
+    def __init__(self, io: ConsoleIO) -> None:
+        self._io = io
+
+    async def emit(self, event: RuntimeEvent) -> None:
+        self._io.heading(f"RUNTIME EVENT #{event.sequence}: {event.type.value}")
+        self._io.json_value(event.to_dict())
+
+
+class ConsoleProductEventSink:
+    def __init__(self, io: ConsoleIO) -> None:
+        self._io = io
+
+    async def emit(self, event: ProductEvent) -> None:
+        if isinstance(event, ProgressUpdated):
+            suffix = f"：{event.capability_name}" if event.capability_name else ""
+            self._io.line(f"FleetOps> {event.message}{suffix}…")
+        elif isinstance(event, RetryWaitStarted):
+            self._io.line(
+                f"FleetOps> 模型暂时不可用，{event.delay_seconds:g} 秒后重试"
+                f"（第 {event.retry_number} 次）…"
+            )
+        elif isinstance(event, UserInputRequested):
+            self._io.line("FleetOps> 需要用户补充信息。")
+        elif isinstance(event, ActionProgress):
+            location = " / ".join(
+                value
+                for value in (event.batch_id, event.target_id, event.step_id)
+                if value
+            )
+            suffix = f" ({location})" if location else ""
+            if event.kind == "action_execution_started":
+                self._io.line(f"FleetOps> 已授权计划开始执行：{event.plan_id}")
+            elif event.kind == "action_step_started":
+                action = "验证" if event.stage == "verification" else "写入"
+                self._io.line(f"FleetOps> 正在{action}{suffix}…")
+            elif event.kind == "action_verification_completed":
+                state = "通过" if event.assertion_passed else "失败"
+                self._io.line(f"FleetOps> 验证{state}{suffix}")
+            elif event.kind == "action_execution_stopped":
+                self._io.line(
+                    f"FleetOps> 执行已停止：{event.error_code or '受控停止'}"
+                )
+            elif event.kind == "action_step_completed":
+                self._io.line(f"FleetOps> 写入步骤完成{suffix}")
+        elif isinstance(event, CapabilityCompleted) and event.evidence_refs:
+            self._io.line(f"FleetOps> Evidence：{', '.join(event.evidence_refs)}")
+
+
+def render_action_plan(plan: ActionPlan) -> str:
+    """Render the exact frozen plan without reconstructing executable content."""
+
+    value = plan.validated_arguments
+    lines = [
+        f"目标：{value.get('goal', value.get('summary', '受控变更'))}",
+        f"服务：{plan.environment_id}/{value.get('service_id', 'unknown')}",
+        f"范围：{'、'.join(plan.target_ids)}",
+        f"预计影响：{value.get('expected_impact', '')}",
+        "",
+    ]
+    for index, batch in enumerate(value.get("batches", []), start=1):
+        label = "（canary）" if index == 1 else ""
+        lines.append(f"批次 {index}{label}：{batch.get('batch_id', '')}")
+        for target_id in batch.get("target_ids", []):
+            lines.append(f"  target: {target_id}")
+            for step in batch.get("write_steps", []):
+                if step.get("target_id") != target_id:
+                    continue
+                lines.extend(
+                    (
+                        f"  command: {step.get('command_text', '')}",
+                        f"  cwd: {step.get('working_directory', '')}",
+                        f"  timeout: {step.get('timeout_seconds')}s",
+                    )
+                )
+            for step in batch.get("verification_steps", []):
+                if step.get("target_id") != target_id:
+                    continue
+                lines.append(
+                    "  verify: "
+                    + json.dumps(
+                        {
+                            "argv": step.get("argv", []),
+                            "assertion": step.get("assertion", {}),
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                )
+        lines.append("")
+    lines.extend(
+        (
+            "固定停止条件：写失败、验证失败、unknown、Audit/Evidence 失败、取消或预算耗尽",
+            "附加停止条件："
+            + json.dumps(
+                value.get("additional_stop_conditions", []), ensure_ascii=False
+            ),
+            f"计划有效期：{plan.expires_at.isoformat()}",
+            f"plan_id: {plan.plan_id}",
+            f"hash: {plan.action_plan_hash}",
+            "输入 /approve 批准此精确计划，或 /deny 拒绝",
+        )
+    )
+    return "\n".join(lines)
+

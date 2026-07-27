@@ -3,9 +3,9 @@
 > 文档状态：已实现并完成 Phase 2.5 验收
 > 更新时间：2026-07-26
 > 适用范围：模型可见 Tool、Tool 文件组织、显式启用列表、Tool 加载与注册、统一 ToolRuntime、会话 Directive、环境发现、动态只读命令  
-> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)  
+> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)  
 > 关联文档：[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)  
-> 参考实现：[hello_agents/tools](../参考代码/hello_agents/tools)
+> 参考实现：[hello_agents/tools](../../参考代码/hello_agents/tools)
 
 本文是 Tool 插件体系的唯一实施基线。所有模型 Tool 均由 `ToolRuntime` 管理完整生命周期；`ReasonNode` 不识别具体 Tool 名称。Tool 通过同一 Registry、`InvokeToolNode` 和 `ToolOutcome` 合同执行，再由受信任的 `ToolDirective` 决定继续推理或暂停会话。
 

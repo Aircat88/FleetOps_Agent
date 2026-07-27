@@ -4,7 +4,7 @@
 > 参考源码：`design_guidelines/参考代码/hello_agents`（项目内快照）  
 > 原则：学习设计思想、独立实现；不把参考项目作为 FleetOps 运行时依赖
 
-本文只记录对 HelloAgents 源码的采用、改造和拒绝依据。参考代码是项目组自有产物，可以自由复制、拆分、修改和复用，不设置额外复用门槛。FleetOps 的产品范围以 [FLEETOPS_PRODUCT_BLUEPRINT.md](顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md) 为准，Runtime 接口以 [AGENT_RUNTIME_ARCHITECTURE.md](AGENT_RUNTIME_ARCHITECTURE.md) 为准，通用工程原则以 [DESIGN.md](顶层设计/DESIGN.md) 为准。本文不再重复 FleetOps 的目录、阶段计划、测试清单和完整接口定义。
+本文只记录对 HelloAgents 源码的采用、改造和拒绝依据。参考代码是项目组自有产物，可以自由复制、拆分、修改和复用，不设置额外复用门槛。FleetOps 的产品范围以 [FLEETOPS_PRODUCT_BLUEPRINT.md](../../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md) 为准，Runtime 接口以 [AGENT_RUNTIME_ARCHITECTURE.md](AGENT_RUNTIME_ARCHITECTURE.md) 为准，通用工程原则以 [DESIGN.md](../../顶层设计/DESIGN.md) 为准。本文不再重复 FleetOps 的目录、阶段计划、测试清单和完整接口定义。
 
 ## 1. 审阅边界
 

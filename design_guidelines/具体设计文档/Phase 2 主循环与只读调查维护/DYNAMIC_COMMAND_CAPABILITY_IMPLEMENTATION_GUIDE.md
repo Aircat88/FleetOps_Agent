@@ -2,9 +2,9 @@
 
 > 文档状态：Phase 2.5 已实现基线
 > 更新时间：2026-07-26
-> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)  
-> 配套测试：[REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)
-> 真实模型观测台：[live_agent_harness/README.md](../../fleetops/devtools/live_agent_harness/README.md)
+> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)  
+> 配套测试：[REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)
+> 真实模型观测台：[FleetOps Console README](../../../fleetops/console/README.md)
 
 ## 1. 决策结论
 
@@ -211,4 +211,4 @@ registration = ToolRegistration(definition, handler)
 - 真实模型与真实容器 SSH 已按 `Environment Context → 动态命令 → 回答` 完成验收；
 - Phase 3 写操作必须使用独立 ActionPlan/审批合同，不能复用此只读 Tool 偷渡写命令。
 
-真实模型联调统一使用 `fleetops-live-test`（或 `python -m fleetops.devtools.live_agent_harness.cli`）。该开发工具复用正式 LLM Adapter、Agent、ToolRuntime、Policy、Evidence 和 SSH，只增加终端观测，不建立第二套业务 Workflow。它打印供应商实际返回的文本与 Tool Calls，但不声称能够读取模型未返回的隐藏思维链。
+真实模型联调统一使用 `fleetops-console --environment demo`，在主菜单中开启调试模式后进入对话。调试观测复用正式 SessionService、LLM Adapter、Agent、ToolRuntime、Policy、Evidence 和 SSH，不建立第二套 CLI 或业务 Workflow。它打印供应商实际返回的文本与 Tool Calls，但不声称能够读取模型未返回的隐藏思维链。

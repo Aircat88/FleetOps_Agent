@@ -1,4 +1,14 @@
 from pathlib import Path
+import tomllib
+
+
+def test_operator_console_is_the_only_cli_entry_point():
+    with Path("pyproject.toml").open("rb") as stream:
+        scripts = tomllib.load(stream)["project"]["scripts"]
+    assert scripts == {"fleetops-console": "fleetops.console.cli:main"}
+    assert tuple(Path("fleetops").rglob("cli.py")) == (
+        Path("fleetops/console/cli.py"),
+    )
 
 
 def test_agent_runtime_does_not_import_product_application_or_provider_modules():
@@ -47,7 +57,10 @@ def test_session_boundaries_keep_runtime_agent_and_cli_responsibilities_separate
     service_source = Path(
         "fleetops/agents/fleetops/session_service.py"
     ).read_text(encoding="utf-8")
-    cli_source = Path("fleetops/interfaces/cli.py").read_text(encoding="utf-8")
+    cli_source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in Path("fleetops/console").rglob("*.py")
+    )
 
     assert "SessionService" not in runtime_source
     assert "asyncssh" not in service_source

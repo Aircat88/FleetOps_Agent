@@ -1,7 +1,7 @@
 version: fleetops-command-policy-v3-demo
 environment_id: demo
 environment_kind: test
-allowed_actor_ids: [fleetops-chat]
+allowed_actor_ids: [fleetops-console]
 rules:
   - rule_id: demo_order_supervisor_requires_approval
     disposition: require_approval

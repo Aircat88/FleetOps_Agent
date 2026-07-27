@@ -3,7 +3,7 @@
 > 文档状态：Phase 2.5 已完成验收，保留为回归测试方案
 > 更新时间：2026-07-26
 > 测试对象：Phase 3 之前的只读 FleetOps Agent  
-> 实现合同：[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](../具体设计文档/DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)
+> 实现合同：[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)
 
 ## 1. 测试目的
 
@@ -44,7 +44,7 @@
 先做只验证 Provider 的连通性检查：
 
 ```powershell
-fleetops llm-smoke --prompt "只回复 FleetOps LLM smoke OK"
+fleetops-console --environment demo
 ```
 
 通过标准：命令成功，输出指定文本；失败时先归类为模型连接/认证/配额问题，不进入 Agent 评价。
@@ -160,10 +160,10 @@ $env:FLEETOPS_RUN_SSH_INTEGRATION='1'
 ### 7.3 真实 LLM + 真实 SSH
 
 ```powershell
-.\.venv\Scripts\python.exe -m fleetops.devtools.live_agent_harness.cli --environment demo
+.\.venv\Scripts\fleetops-console.exe --environment demo
 ```
 
-进入交互观测台后手动输入正式测试问题。第一轮结束后继续输入“刚刚我们做了什么？”，验证同一个 `FleetOpsAgentState` 能跨 Run 保留历史；再执行 `/probe-rm`，验证 `rm -rf` 经正式 ToolRuntime 拒绝、拒绝消息写入历史并返回真实模型。观测台会打印 RuntimeEvent、每次 LLM 请求新增历史、LLM 可见响应、Tool 回执、Directive 和每轮完整 State。详细说明见 [观测台 README](../../fleetops/devtools/live_agent_harness/README.md)。
+在主菜单输入 `2` 开启调试模式，再输入 `1` 创建正式 Session 并手动输入测试问题。第一轮结束后继续输入“刚刚我们做了什么？”，验证同一个 Session 能跨 Run 保留历史；用 `/history` 检查用户可见对话，用调试输出检查 RuntimeEvent、LLM 请求/响应、Tool Specs 和 Tool 回执。高危命令拒绝由自动化安全测试覆盖，不在正式 Console 中保留注入式 `/probe-rm`。
 
 保存终端输出、Audit JSONL、Trace JSONL 和 Evidence 文件作为本次测试工件。不要在提交中保存 API key、SSH 私钥或未脱敏的秘密。
 

@@ -113,7 +113,7 @@ async def test_controlled_plan_enters_normalized_permission_and_demo_policy():
     request = FleetOpsPermissionRequestFactory(
         TreeSitterBashParser(), policy_version=policy.version, inventory=source
     ).build(
-        actor_id="fleetops-chat",
+        actor_id="fleetops-console",
         environment_id="demo",
         protocol=tool.get_definition().protocol,
         target_ids=value.target_ids,
@@ -185,7 +185,7 @@ async def test_unlisted_sudo_command_is_denied_by_declarative_policy():
     request = FleetOpsPermissionRequestFactory(
         TreeSitterBashParser(), policy_version=policy.version, inventory=source
     ).build(
-        actor_id="fleetops-chat",
+        actor_id="fleetops-console",
         environment_id="demo",
         protocol=ExecuteControlledCommandsTool(
             ControlledExecutionService(object(), MemoryAuditPort())  # type: ignore[arg-type]
@@ -213,7 +213,7 @@ async def test_non_inventory_service_target_is_rejected_by_governance():
     )
     with pytest.raises(ValueError) as caught:
         factory.build(
-            actor_id="fleetops-chat",
+            actor_id="fleetops-console",
             environment_id="demo",
             protocol=ExecuteControlledCommandsTool(
                 ControlledExecutionService(object(), MemoryAuditPort())  # type: ignore[arg-type]
@@ -299,7 +299,7 @@ async def test_runtime_freezes_then_executes_same_plan_with_full_correlation_and
 
     def run(revision: int) -> RunContext:
         return RunContext.create(
-            actor_id="fleetops-chat",
+            actor_id="fleetops-console",
             spec=spec,
             budget=BudgetTracker(BudgetLimits()),
             event_sink=MemoryEventSink(),
@@ -324,7 +324,7 @@ async def test_runtime_freezes_then_executes_same_plan_with_full_correlation_and
     assert plan.policy_rule_id == "demo_order_supervisor_requires_approval"
     approval, authorization = await runtime.approve_plan(
         plan,
-        actor_id="fleetops-chat",
+        actor_id="fleetops-console",
         action_plan_hash=plan.action_plan_hash,
         session_revision=1,
     )

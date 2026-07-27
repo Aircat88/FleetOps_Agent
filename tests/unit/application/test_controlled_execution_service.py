@@ -66,7 +66,7 @@ class ScriptedRemote:
 def context() -> ToolExecutionContext:
     return ToolExecutionContext(
         run_id="run-1",
-        actor_id="fleetops-chat",
+        actor_id="fleetops-console",
         environment_id="demo",
         target_ids=("app-01", "app-02"),
         attempt=1,

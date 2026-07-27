@@ -3,8 +3,8 @@
 > 文档状态：已实现基线
 > 更新时间：2026-07-26
 > 适用范围：FleetOps 单一产品 Agent、Agent Runtime、ToolRuntime、Context、Evidence、Audit 与装配
-> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)
-> Runtime 详细合同：[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md)
+> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)
+> Runtime 详细合同：[AGENT_RUNTIME_ARCHITECTURE.md](../Phase%200～1%20基础能力维护/AGENT_RUNTIME_ARCHITECTURE.md)
 > 动态命令合同：[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)
 
 本文只描述唯一有效的目标实现和下一步扩展边界。FleetOps 不维护固定诊断产品流程；Runtime、SSH、安全治理和 Evidence 由统一模型决策主循环与 `ToolRuntime` 使用。
@@ -326,15 +326,13 @@ Node 调用模型必须经过 `NodeContext.call_llm()`；Tool 调用必须按完
 
 FakeLLM、Fake Tool、Memory Audit 和 Memory Evidence 只用于测试替身，不拥有另一套产品 Workflow。
 
-CLI 只有：
+CLI 只有一个正式入口：
 
 ```powershell
-fleetops ask "问题"
-fleetops chat
-fleetops llm-smoke
+fleetops-console --environment demo
 ```
 
-`ask` 和 `chat` 使用同一正式装配；`llm-smoke` 只验证 Provider 连通性。不得恢复 `diagnose`、`diagnose-fake` 或独立 ReAct 示例作为产品入口。
+`fleetops-console` 使用正式 SessionService 和应用装配，同时承载多轮对话、调试观测和审批。不得恢复 `ask`、`chat`、`llm-smoke`、`diagnose`、`diagnose-fake` 或阶段性观测台作为第二个 CLI 入口。
 
 ## 10. 测试基线
 
@@ -373,7 +371,7 @@ git diff --check
 
 ### 11.1 先完善当前只读闭环
 
-1. 按 [REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md) 先验证 `Environment Context → 动态命令 → 回执 → 最终回答` 的真实模型闭环。
+1. 按 [REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md) 先验证 `Environment Context → 动态命令 → 回执 → 最终回答` 的真实模型闭环。
 2. 验证无新增信息、重复调用和预算终止时的回答质量。
 3. 根据评测结果改进 Tool 描述、Context 投影和错误观察，不增加固定业务路由。
 4. 只有原子能力组合产生稳定高频缺陷时，才增加确定性诊断 Playbook。

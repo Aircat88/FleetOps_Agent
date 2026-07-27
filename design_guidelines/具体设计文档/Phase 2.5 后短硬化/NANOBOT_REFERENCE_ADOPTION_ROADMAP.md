@@ -8,11 +8,11 @@
 >
 > 参考项目：`D:\CodexWorkSpace\nanobot-main`，`nanobot-ai 0.2.2`
 >
-> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)
+> 上位约束：[FLEETOPS_PRODUCT_BLUEPRINT.md](../../顶层设计/FLEETOPS_PRODUCT_BLUEPRINT.md)
 >
-> 当前 Session 基线：[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)
+> 当前 Session 基线：[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)
 >
-> 当前 Runtime 基线：[RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)
+> 当前 Runtime 基线：[RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](../Phase%202%20主循环与只读调查维护/RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)
 
 ---
 
@@ -400,7 +400,7 @@ MessageBus → Policy bypass
 
 ## 11. Phase 3 前：显式 Tool 插件合同
 
-借鉴 nanobot 的 Tool Registry 思想，但 FleetOps 使用自己的安全边界。具体实现以 [TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md) 为唯一基线：每个通用能力 Tool 一个独立入口文件，通过显式 allowlist 按名称加载，所有调用进入 ToolRuntime；单文件规则不允许被解释为“每个业务动作一个 Tool”。
+借鉴 nanobot 的 Tool Registry 思想，但 FleetOps 使用自己的安全边界。具体实现以 [TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](../Phase%202%20主循环与只读调查维护/TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md) 为唯一基线：每个通用能力 Tool 一个独立入口文件，通过显式 allowlist 按名称加载，所有调用进入 ToolRuntime；单文件规则不允许被解释为“每个业务动作一个 Tool”。
 
 Loader 必须校验：
 
