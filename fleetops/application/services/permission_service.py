@@ -49,6 +49,12 @@ _SENSITIVE_PATH = re.compile(
     re.IGNORECASE,
 )
 _SHELL_OPERATORS = frozenset({";", "&&", "||", "|", "&", ">", ">>", "<", "<<"})
+_PATH_GLOB = re.compile(r"[*?\[\]{}]")
+_PROGRAM_PATTERN_OPTIONS = {
+    "find": frozenset(
+        {"-name", "-iname", "-path", "-ipath", "-regex", "-iregex"}
+    ),
+}
 
 
 class CapabilityAnalysisError(ValueError):
@@ -303,6 +309,16 @@ class FleetOpsPermissionRequestFactory:
         executable_name = PurePosixPath(executable).name.lower()
         if executable_name in _BLOCKED_EXECUTABLES:
             deny("Command executable is blocked")
+        pattern_options = _PROGRAM_PATTERN_OPTIONS.get(executable_name, frozenset())
+        for index, argument in enumerate(argv[1:], start=1):
+            path_like = argument.startswith(("/", "./", "../"))
+            program_pattern = argv[index - 1].lower() in pattern_options
+            if path_like and _PATH_GLOB.search(argument) and not program_pattern:
+                raise CapabilityAnalysisError(
+                    "unexpanded_path_glob",
+                    "Pathname glob syntax is not expanded in direct argv; use concrete paths "
+                    "or a read-only program's explicit pattern option",
+                )
         lowered = tuple(item.lower() for item in argv[1:])
         if executable_name == "find" and any(item in {"-delete", "-exec", "-execdir", "-ok", "-okdir"} for item in lowered):
             deny("Find mutation and execution actions are forbidden")

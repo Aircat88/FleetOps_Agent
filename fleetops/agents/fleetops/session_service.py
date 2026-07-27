@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
+import logging
 from secrets import token_urlsafe
-from typing import Awaitable, Protocol
+from typing import Awaitable, Mapping, Protocol
 
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agent_runtime.workflow.types import RunOutcome, RunStatus
@@ -47,6 +48,12 @@ class RunContextFactory(Protocol):
     ) -> RunContext: ...
 
 
+class SessionRunObserver(Protocol):
+    async def observe_session_run(
+        self, snapshot: Mapping[str, object]
+    ) -> None: ...
+
+
 class FleetOpsSessionService:
     def __init__(
         self,
@@ -59,6 +66,7 @@ class FleetOpsSessionService:
         idle_ttl: timedelta = DEFAULT_SESSION_IDLE_TTL,
         clock: Callable[[], datetime] | None = None,
         session_id_factory: Callable[[], str] | None = None,
+        run_observer: SessionRunObserver | None = None,
     ) -> None:
         if idle_ttl <= timedelta(0):
             raise ValueError("session idle TTL must be positive")
@@ -72,6 +80,7 @@ class FleetOpsSessionService:
         self._session_id_factory = session_id_factory or (
             lambda: f"s-{token_urlsafe(24)}"
         )
+        self._run_observer = run_observer
         self._expired_audited: set[str] = set()
 
     async def start_session(
@@ -414,6 +423,7 @@ class FleetOpsSessionService:
             )
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
 
+        await self._observe_run(claimed, context, outcome)
         final = self._completed_record(claimed, context.run_id, outcome)
         if not await self._repository.compare_and_set(
             final,
@@ -448,6 +458,34 @@ class FleetOpsSessionService:
             session_status=final.status,
             response=response,
         )
+
+    async def _observe_run(
+        self,
+        claimed: SessionRecord[FleetOpsAgentState],
+        context: RunContext,
+        outcome: RunOutcome[FleetOpsAgentState],
+    ) -> None:
+        if self._run_observer is None:
+            return
+        snapshot = {
+            "session_id": claimed.session_id,
+            "session_revision": claimed.revision,
+            "run_id": context.run_id,
+            "status": outcome.status.value,
+            "last_node": outcome.last_node,
+            "error_code": outcome.error_code,
+            "error_message": outcome.error_message,
+            "budget": asdict(outcome.budget),
+            "state": outcome.state.model_dump(mode="json"),
+        }
+        try:
+            await self._run_observer.observe_session_run(snapshot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "optional Session run observer failed", exc_info=True
+            )
 
     def _completed_record(
         self,

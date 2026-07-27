@@ -163,7 +163,7 @@ def context_factory(
     )
 
 
-def make_service(agent, clock, *, audit=None):
+def make_service(agent, clock, *, audit=None, run_observer=None):
     repository = InMemorySessionRepository[FleetOpsAgentState](clock=clock)
     actual_audit = audit or MemoryAuditPort()
     service = FleetOpsSessionService(
@@ -174,8 +174,71 @@ def make_service(agent, clock, *, audit=None):
         audit=actual_audit,
         clock=clock,
         session_id_factory=lambda: "s-test",
+        run_observer=run_observer,
     )
     return service, repository, actual_audit
+
+
+@pytest.mark.asyncio
+async def test_run_observer_receives_complete_terminal_state_and_budget():
+    class Observer:
+        def __init__(self):
+            self.snapshots = []
+
+        async def observe_session_run(self, snapshot):
+            self.snapshots.append(snapshot)
+
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    observer = Observer()
+    service, _, _ = make_service(
+        ScriptedAgent([(RunStatus.COMPLETED, answered("done"))]),
+        clock,
+        run_observer=observer,
+    )
+
+    result = await service.start_session(
+        query="inspect",
+        environment_id="demo",
+        actor_id="actor-1",
+    )
+
+    assert result.response.answer == "done"
+    assert len(observer.snapshots) == 1
+    snapshot = observer.snapshots[0]
+    assert snapshot["session_id"] == "s-test"
+    assert snapshot["run_id"] == result.run_id
+    assert snapshot["budget"]["llm_calls"] == 1
+    assert snapshot["state"]["response"]["answer"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_run_observer_receives_state_before_budget_failure_is_raised():
+    class Observer:
+        def __init__(self):
+            self.snapshots = []
+
+        async def observe_session_run(self, snapshot):
+            self.snapshots.append(snapshot)
+
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    observer = Observer()
+    service, _, _ = make_service(
+        ScriptedAgent([(RunStatus.BUDGET_EXCEEDED, None)]),
+        clock,
+        run_observer=observer,
+    )
+
+    with pytest.raises(SessionServiceError):
+        await service.start_session(
+            query="inspect",
+            environment_id="demo",
+            actor_id="actor-1",
+        )
+
+    assert len(observer.snapshots) == 1
+    snapshot = observer.snapshots[0]
+    assert snapshot["status"] == "budget_exceeded"
+    assert snapshot["state"]["messages"][0]["content"] == "inspect"
 
 
 @pytest.mark.asyncio

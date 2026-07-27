@@ -29,6 +29,7 @@ htmlcov/
 /evidence/
 /audit/
 /trace/
+/conversation_history/
 /.fleetops/
 *.log
 

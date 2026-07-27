@@ -93,7 +93,11 @@ def fake_client(completions: FakeCompletions):
 def provider_response():
     function = SimpleNamespace(name="test_status", arguments='{"bad":')
     tool_call = SimpleNamespace(id="call-1", function=function)
-    message = SimpleNamespace(content="text too", tool_calls=[tool_call])
+    message = SimpleNamespace(
+        content="text too",
+        reasoning_content="provider-visible reasoning",
+        tool_calls=[tool_call],
+    )
     choice = SimpleNamespace(message=message, finish_reason="tool_calls")
     usage = SimpleNamespace(prompt_tokens=11, completion_tokens=7, total_tokens=18)
     return SimpleNamespace(
@@ -126,6 +130,7 @@ async def test_adapter_maps_chat_completions_without_repairing_arguments():
         )
     )
     assert response.text == "text too"
+    assert response.reasoning_text == "provider-visible reasoning"
     assert response.tool_calls[0].arguments_json == '{"bad":'
     assert response.usage.total_tokens == 18
     assert response.finish_reason is FinishReason.TOOL_CALLS

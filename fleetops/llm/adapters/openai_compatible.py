@@ -258,8 +258,12 @@ class OpenAICompatibleAdapter:
             input_tokens = int(_get(usage, "prompt_tokens", 0) or 0)
             output_tokens = int(_get(usage, "completion_tokens", 0) or 0)
             total = _get(usage, "total_tokens", None)
+            reasoning_text = _get(message, "reasoning_content")
             return LLMResponse(
                 text=_get(message, "content"),
+                reasoning_text=(
+                    reasoning_text if isinstance(reasoning_text, str) else None
+                ),
                 tool_calls=tool_calls,
                 usage=TokenUsage(
                     input_tokens=input_tokens,

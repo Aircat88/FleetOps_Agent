@@ -14,8 +14,8 @@ class RuntimeSettings(BaseSettings):
         extra="ignore",
     )
 
-    max_steps: int = Field(default=12, gt=0)
-    max_llm_calls: int = Field(default=6, gt=0)
+    max_steps: int = Field(default=64, gt=0)
+    max_llm_calls: int = Field(default=64, gt=0)
     max_tool_calls: int = Field(default=30, gt=0)
     max_wall_seconds: float = Field(default=120.0, gt=0)
     max_tokens: int | None = Field(default=None, gt=0)

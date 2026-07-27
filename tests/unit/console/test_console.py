@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta, timezone
 from io import StringIO
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from fleetops.application.services.action_plan_service import ActionPlan, Approv
 from fleetops.console.cli import PROGRAM_NAME, _parser, _startup_menu
 from fleetops.console.display import ConsoleIO, ConsoleTracePrinter, ObservedLLM, render_action_plan
 from fleetops.console.session import CONSOLE_ACTOR_ID, ConsoleExit, OperatorSession
+from fleetops.console.transcript import SessionTranscript
 from fleetops.config.policy import load_policy_config
 from fleetops.llm.types import (
     FinishReason,
@@ -149,6 +151,7 @@ def test_console_has_one_formal_parser_without_legacy_subcommands():
     args = parser.parse_args(["--environment", "demo"])
     assert parser.prog == PROGRAM_NAME == "fleetops-console"
     assert args.environment == "demo"
+    assert args.transcript_dir == Path("conversation_history")
     with pytest.raises(SystemExit):
         parser.parse_args(["chat"])
 
@@ -247,3 +250,52 @@ async def test_debug_observer_prints_real_llm_boundary():
     assert "LLM REQUEST #1" in output
     assert '"content": "hello"' in output
     assert "LLM RESPONSE #1" in output
+
+
+@pytest.mark.asyncio
+async def test_transcript_persists_model_boundaries_when_debug_is_disabled(tmp_path):
+    transcript = SessionTranscript(
+        tmp_path,
+        environment_id="demo",
+        debug=False,
+    )
+    stream = StringIO()
+    io = ConsoleIO(stream, transcript=transcript)
+    trace = ConsoleTracePrinter(
+        io,
+        debug=False,
+        transcript=transcript,
+    )
+    response = LLMResponse(
+        text="visible answer",
+        reasoning_text="provider-visible reasoning",
+        usage=TokenUsage(input_tokens=1, output_tokens=1, total_tokens=2),
+        finish_reason=FinishReason.STOP,
+        model="fake-model",
+        latency_ms=1,
+    )
+    llm = ObservedLLM(
+        FakeLLM(
+            [response],
+            capabilities=ModelCapabilities(True, False, False, None),
+        ),
+        trace,
+    )
+
+    await llm.generate(
+        LLMRequest(messages=(LLMMessage(role=LLMRole.USER, content="hello"),))
+    )
+    transcript.finish("menu")
+
+    assert stream.getvalue() == ""
+    records = [
+        json.loads(line)
+        for line in transcript.path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [item["sequence"] for item in records] == list(range(1, len(records) + 1))
+    events = {item["event"]: item["data"] for item in records}
+    assert events["llm_request"]["request"]["messages"][0]["content"] == "hello"
+    assert events["llm_response"]["response"]["reasoning_text"] == (
+        "provider-visible reasoning"
+    )
+    assert events["transcript_finished"]["status"] == "menu"

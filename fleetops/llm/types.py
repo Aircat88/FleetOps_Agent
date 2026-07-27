@@ -97,6 +97,7 @@ class LLMResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     text: str | None = Field(default=None, repr=False)
+    reasoning_text: str | None = Field(default=None, repr=False)
     tool_calls: tuple[LLMToolCall, ...] = ()
     usage: TokenUsage = Field(default_factory=TokenUsage)
     finish_reason: FinishReason = FinishReason.UNKNOWN

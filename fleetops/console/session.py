@@ -137,6 +137,15 @@ class OperatorSession:
         self._revision = metadata.revision
         self._pending_approval = None
         message = "Action plan was denied."
+        self._io.event(
+            "session_action_denied",
+            {
+                "session_id": self._session_id,
+                "revision": self._revision,
+                "plan_id": plan.plan_id,
+                "action_plan_hash": plan.action_plan_hash,
+            },
+        )
         self._history.append(ConversationEntry("FleetOps", message))
         self._io.line(f"FleetOps> {message}")
 
@@ -144,6 +153,16 @@ class OperatorSession:
         self._session_id = result.session_id
         self._revision = result.revision
         response = result.response
+        self._io.event(
+            "session_turn_result",
+            {
+                "session_id": result.session_id,
+                "run_id": result.run_id,
+                "revision": result.revision,
+                "session_status": result.session_status.value,
+                "response": response.model_dump(mode="json"),
+            },
+        )
         if response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
             assert response.user_input_request is not None
             message = response.user_input_request.question
@@ -197,6 +216,12 @@ class OperatorSession:
                 actor_id=self._actor_id,
                 expected_revision=metadata.revision,
             )
+            self._io.event(
+                "session_closed",
+                {
+                    "session_id": self._session_id,
+                    "revision": metadata.revision + 1,
+                },
+            )
         except SessionServiceError:
             pass
-

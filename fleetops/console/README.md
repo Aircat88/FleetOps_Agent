@@ -11,6 +11,14 @@ From the repository root:
 .\.venv\Scripts\fleetops-console.exe --environment demo
 ```
 
+Each Console Session immediately creates an append-only JSONL transcript under
+`conversation_history/`. It records Console input/output, exact provider-visible
+LLM requests and responses, Tool calls and model-visible Tool feedback, Runtime
+and Product events, final Agent State, and budget usage. A partial file remains
+readable after an abnormal exit. Provider-exposed reasoning is preserved when
+the API returns it; hidden model reasoning is not available and is never
+fabricated. Use `--transcript-dir <path>` to select another directory.
+
 The equivalent module invocation is useful before the editable install has
 refreshed its Windows launcher:
 
@@ -40,8 +48,9 @@ Console supports normal multi-turn messages plus:
 
 Debug mode uses the same Session and Workflow. It additionally prints the
 provider-visible LLM request and response, frozen Tool Specs, and Runtime
-events. It does not create a second execution path or expose hidden model
-reasoning.
+events to the terminal. Transcript persistence is active in both modes; the
+debug switch only controls terminal verbosity. It does not create a second
+execution path or expose hidden model reasoning.
 
 At Session startup the Console prints the assembled environment, Agent,
 Prompt, and Policy versions so an operator can verify that the interface and

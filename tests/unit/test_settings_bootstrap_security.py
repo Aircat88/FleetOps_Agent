@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from fleetops.agent_runtime.budgets import BudgetLimits
 from fleetops.agent_runtime.run_context import RunSpec
 from fleetops.bootstrap.runtime import (
     BootstrapConfigurationError,
@@ -106,6 +107,14 @@ def test_build_llm_client_uses_configured_model():
 def test_runtime_settings_reject_invalid_limits(kwargs):
     with pytest.raises(ValidationError):
         RuntimeSettings(**kwargs)
+
+
+def test_phase3_default_reasoning_budgets_are_64():
+    settings = RuntimeSettings(_env_file=None)
+    limits = BudgetLimits()
+
+    assert (settings.max_steps, settings.max_llm_calls) == (64, 64)
+    assert (limits.max_steps, limits.max_llm_calls) == (64, 64)
 
 
 def test_runtime_uses_frozen_registry_and_context_snapshots():

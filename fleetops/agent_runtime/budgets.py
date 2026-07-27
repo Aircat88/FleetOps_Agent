@@ -7,8 +7,8 @@ import time
 
 @dataclass(frozen=True, slots=True)
 class BudgetLimits:
-    max_steps: int = 12
-    max_llm_calls: int = 6
+    max_steps: int = 64
+    max_llm_calls: int = 64
     max_tool_calls: int = 30
     max_wall_seconds: float = 120.0
     max_tokens: int | None = None
@@ -107,4 +107,3 @@ class BudgetTracker:
             elapsed_seconds=elapsed,
             limits=self.limits,
         )
-

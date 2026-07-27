@@ -9,7 +9,10 @@ from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agents.fleetops.agent import FleetOpsAgent
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
-from fleetops.agents.fleetops.session_service import FleetOpsSessionService
+from fleetops.agents.fleetops.session_service import (
+    FleetOpsSessionService,
+    SessionRunObserver,
+)
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
 from fleetops.application.services.inventory_service import (
     InventoryService,
@@ -65,6 +68,7 @@ def build_fleetops_application(
     redaction_secrets: tuple[str, ...] = (),
     product_event_sink: ProductEventSink | None = None,
     runtime_event_sink: EventSink | None = None,
+    session_run_observer: SessionRunObserver | None = None,
 ) -> FleetOpsApplication:
     runtime_config = runtime_settings or RuntimeSettings()
     context_config = context_settings or ContextSettings()
@@ -171,6 +175,7 @@ def build_fleetops_application(
         run_spec_factory=run_spec_factory,
         context_factory=context_factory,
         audit=audit,
+        run_observer=session_run_observer,
     )
     return FleetOpsApplication(
         runtime=runtime,

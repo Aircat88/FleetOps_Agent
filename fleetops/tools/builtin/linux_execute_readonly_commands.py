@@ -37,7 +37,11 @@ TOOL_DESCRIPTION = (
     "commands plan whose commands use argv arrays, never shell strings; commands may differ "
     "by target. The Tool validates every target and command, executes through governed SSH, "
     "and returns exit status, stdout, stderr and duration for the next reasoning step. Shell "
-    "operators, interpreters, privilege escalation, file writes, process or service control, "
+    "expansion does not occur: pathname arguments containing *, ?, [] or {} are rejected "
+    "instead of being expanded. To enumerate dynamic paths, use a read-only program such "
+    "as find with non-mutating predicates so that the program interprets its own pattern; "
+    "never wrap commands in sh or bash. Shell operators, interpreters, privilege escalation, "
+    "file writes, process or service control, "
     "package management, external network access and secret paths are forbidden. If exact "
     "target IDs are unknown, call fleetops_get_environment_context first. Wait for this Tool "
     "result to enter history before deciding whether to investigate further or answer."
@@ -49,7 +53,14 @@ class ReadOnlyCommandSpec(BaseModel):
     command_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
     purpose: str = Field(min_length=1, max_length=500)
     target_ids: tuple[str, ...] = Field(min_length=1, max_length=32)
-    argv: tuple[str, ...] = Field(min_length=1, max_length=32)
+    argv: tuple[str, ...] = Field(
+        min_length=1,
+        max_length=32,
+        description=(
+            "Direct-exec argv. Shell pathname expansion is unavailable; pass concrete paths "
+            "or use a read-only program's explicit pattern option."
+        ),
+    )
     timeout_seconds: float = Field(default=10.0, ge=1.0, le=30.0)
 
     @field_validator("target_ids")

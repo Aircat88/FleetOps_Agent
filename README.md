@@ -10,7 +10,8 @@ It opens the permanent FleetOps Operator Console with the 1/2/3 startup menu,
 formal multi-turn Sessions, conversation history, debug observation, and the
 Phase 3 `/approve` and `/deny` flow. See `fleetops/console/README.md` for the
 complete operator contract. No other product or test-specific CLI entry point
-is maintained.
+is maintained. Every Console Session writes a detailed incremental JSONL record
+to `conversation_history/` (or the directory selected with `--transcript-dir`).
 
 The repeatable local test baseline has one entry point from the repository root:
 

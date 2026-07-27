@@ -8,7 +8,16 @@ from fleetops.application.ports.policy import (
     ResourceKind,
     ResourceRef,
 )
-from fleetops.application.services.permission_service import CommandPolicyRule, FleetOpsPolicy
+from fleetops.application.services.permission_service import (
+    CapabilityAnalysisError,
+    CommandPolicyRule,
+    FleetOpsPermissionRequestFactory,
+    FleetOpsPolicy,
+)
+from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
+from fleetops.tools.builtin.linux_execute_readonly_commands import (
+    ExecuteReadOnlyCommandsInput,
+)
 
 
 def request(*, environment="demo", actor="actor", effect=EffectClass.READ):
@@ -96,3 +105,52 @@ async def test_declarative_deny_wins_over_matching_approval_rule():
     )
     assert decision.disposition is PolicyDisposition.DENY
     assert decision.reason_code == "deny"
+
+
+def _build_readonly_argv(argv: tuple[str, ...]):
+    value = ExecuteReadOnlyCommandsInput.model_validate(
+        {
+            "target_ids": ["app-01"],
+            "commands": [
+                {
+                    "command_id": "inspect",
+                    "purpose": "inspect a dynamic path safely",
+                    "target_ids": ["app-01"],
+                    "argv": list(argv),
+                }
+            ],
+        }
+    )
+    return FleetOpsPermissionRequestFactory(
+        TreeSitterBashParser(),
+        policy_version="policy-v1",
+    ).build(
+        actor_id="actor",
+        environment_id="demo",
+        protocol=CapabilityProtocol.SHELL_ARGV,
+        target_ids=("app-01",),
+        validated_input=value,
+        read_only=True,
+        risk="medium",
+        timeout_seconds=10,
+        concurrency_safe=True,
+        tool_name="linux_execute_readonly_commands",
+        tool_schema_hash="0" * 64,
+    )
+
+
+def test_direct_argv_rejects_unexpanded_path_globs():
+    with pytest.raises(CapabilityAnalysisError) as caught:
+        _build_readonly_argv(
+            ("grep", "-rl", "order", "/proc/[0-9]*/cmdline")
+        )
+
+    assert caught.value.code == "unexpanded_path_glob"
+
+
+def test_direct_argv_allows_program_owned_find_patterns():
+    permission = _build_readonly_argv(
+        ("find", "/proc", "-path", "/proc/[0-9]*/cmdline", "-print")
+    )
+
+    assert permission.normalized_patterns

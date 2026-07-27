@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 import sys
 from typing import Callable, TextIO
 
@@ -20,6 +21,7 @@ from fleetops.console.display import (
     ObservedLLM,
 )
 from fleetops.console.session import ConsoleExit, OperatorSession
+from fleetops.console.transcript import SessionTranscript
 
 
 PROGRAM_NAME = "fleetops-console"
@@ -31,6 +33,12 @@ def _parser() -> argparse.ArgumentParser:
         description="Start the FleetOps Operator Console.",
     )
     parser.add_argument("--environment", default="demo")
+    parser.add_argument(
+        "--transcript-dir",
+        type=Path,
+        default=Path("conversation_history"),
+        help="Directory for one detailed JSONL transcript per Console Session.",
+    )
     return parser
 
 
@@ -68,17 +76,33 @@ async def _interactive(
     stream: TextIO = sys.stdout,
     input_fn: Callable[[str], str] | None = None,
 ) -> ConsoleExit:
-    io = ConsoleIO(stream, input_fn=input_fn)
-    trace = ConsoleTracePrinter(io, debug=debug)
-    settings = LLMSettings()
-    observed_llm = ObservedLLM(build_llm_client(settings), trace)
-    application = build_fleetops_application(
-        observed_llm,
-        redaction_secrets=(settings.api_key.get_secret_value(),),
-        product_event_sink=ConsoleProductEventSink(io),
-        runtime_event_sink=ConsoleRuntimeEventSink(io) if debug else None,
+    transcript = SessionTranscript(
+        args.transcript_dir,
+        environment_id=args.environment,
+        debug=debug,
     )
+    io = ConsoleIO(stream, input_fn=input_fn, transcript=transcript)
+    trace = ConsoleTracePrinter(io, debug=debug, transcript=transcript)
+    io.line(f"FleetOps> 本次完整会话记录：{transcript.path}")
+    application = None
+    finish_status = "failed"
+    finish_error = None
     try:
+        settings = LLMSettings()
+        observed_llm = ObservedLLM(build_llm_client(settings), trace)
+        application = build_fleetops_application(
+            observed_llm,
+            redaction_secrets=(settings.api_key.get_secret_value(),),
+            product_event_sink=ConsoleProductEventSink(
+                io, transcript=transcript
+            ),
+            runtime_event_sink=ConsoleRuntimeEventSink(
+                io,
+                debug=debug,
+                transcript=transcript,
+            ),
+            session_run_observer=transcript,
+        )
         io.line(
             "FleetOps> "
             f"environment={args.environment} | "
@@ -92,13 +116,44 @@ async def _interactive(
                 "请勿在共享终端中暴露敏感信息。"
             )
         trace.show_tool_specs(application)
-        return await OperatorSession(
+        result = await OperatorSession(
             application,
             io,
             environment_id=args.environment,
         ).run()
+        finish_status = result.value
+        return result
+    except asyncio.CancelledError:
+        finish_status = "cancelled"
+        finish_error = "CancelledError"
+        raise
+    except Exception as exc:
+        finish_error = f"{type(exc).__name__}: {exc}"
+        transcript.record(
+            "console_session_error",
+            {"error_type": type(exc).__name__, "message": str(exc)},
+        )
+        raise
     finally:
-        await application.close()
+        try:
+            if application is not None:
+                await application.close()
+        except Exception as exc:
+            finish_status = "failed"
+            finish_error = f"{type(exc).__name__}: {exc}"
+            transcript.record(
+                "application_close_error",
+                {"error_type": type(exc).__name__, "message": str(exc)},
+            )
+            raise
+        finally:
+            transcript.finish(finish_status, error=finish_error)
+            if transcript.write_error is not None:
+                print(
+                    "FleetOps Operator Console transcript warning: "
+                    f"{transcript.write_error}",
+                    file=sys.stderr,
+                )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

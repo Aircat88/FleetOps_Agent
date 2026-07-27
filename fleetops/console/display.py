@@ -20,6 +20,7 @@ from fleetops.interfaces.events import (
 )
 from fleetops.llm.client import LLMClient
 from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
+from fleetops.console.transcript import SessionTranscript
 
 
 class ConsoleIO:
@@ -28,15 +29,24 @@ class ConsoleIO:
         stream: TextIO = sys.stdout,
         *,
         input_fn: Callable[[str], str] | None = None,
+        transcript: SessionTranscript | None = None,
     ) -> None:
         self.stream = stream
         self._input = input if input_fn is None else input_fn
+        self._transcript = transcript
 
     async def read(self, prompt: str) -> str:
-        return await asyncio.to_thread(self._input, prompt)
+        value = await asyncio.to_thread(self._input, prompt)
+        self.event("console_input", {"prompt": prompt, "value": value})
+        return value
 
     def line(self, value: str = "") -> None:
         print(value, file=self.stream, flush=True)
+        self.event("console_output", {"value": value})
+
+    def event(self, event: str, data: dict[str, object]) -> None:
+        if self._transcript is not None:
+            self._transcript.record(event, data)
 
     def heading(self, title: str) -> None:
         self.line(f"\n{'=' * 18} {title} {'=' * 18}")
@@ -46,27 +56,42 @@ class ConsoleIO:
 
 
 class ConsoleTracePrinter:
-    """Show provider-visible boundaries only when Console debug mode is enabled."""
+    """Persist every model boundary and optionally render it in debug mode."""
 
-    def __init__(self, io: ConsoleIO, *, debug: bool) -> None:
+    def __init__(
+        self,
+        io: ConsoleIO,
+        *,
+        debug: bool,
+        transcript: SessionTranscript | None = None,
+    ) -> None:
         self._io = io
+        self._transcript = transcript
         self.debug = debug
         self._llm_call = 0
         self._system_printed = False
 
     def show_tool_specs(self, application: FleetOpsApplication) -> None:
-        if not self.debug:
-            return
-        self._io.heading("本次 Session 对模型可见的 Tool Specs")
         specs = application.runtime.registry.get_llm_specs(
             application.runtime.toolset.names
         )
-        self._io.json_value([spec.model_dump(mode="json") for spec in specs])
+        values = [spec.model_dump(mode="json") for spec in specs]
+        if self._transcript is not None:
+            self._transcript.record("llm_tool_specs", {"tools": values})
+        if self.debug:
+            self._io.heading("本次 Session 对模型可见的 Tool Specs")
+            self._io.json_value(values)
 
     def observe_request(self, request: LLMRequest) -> None:
+        self._llm_call += 1
+        value = request.model_dump(mode="json")
+        if self._transcript is not None:
+            self._transcript.record(
+                "llm_request",
+                {"llm_call": self._llm_call, "request": value},
+            )
         if not self.debug:
             return
-        self._llm_call += 1
         self._io.heading(f"LLM REQUEST #{self._llm_call}")
         if not self._system_printed:
             system_messages = [
@@ -87,10 +112,26 @@ class ConsoleTracePrinter:
         )
 
     def observe_response(self, response: LLMResponse) -> None:
-        if not self.debug:
-            return
-        self._io.heading(f"LLM RESPONSE #{self._llm_call}")
-        self._io.json_value(response.model_dump(mode="json"))
+        value = response.model_dump(mode="json")
+        if self._transcript is not None:
+            self._transcript.record(
+                "llm_response",
+                {"llm_call": self._llm_call, "response": value},
+            )
+        if self.debug:
+            self._io.heading(f"LLM RESPONSE #{self._llm_call}")
+            self._io.json_value(value)
+
+    def observe_error(self, exc: BaseException) -> None:
+        if self._transcript is not None:
+            self._transcript.record(
+                "llm_error",
+                {
+                    "llm_call": self._llm_call,
+                    "error_type": type(exc).__name__,
+                    "message": str(exc),
+                },
+            )
 
 
 class ObservedLLM:
@@ -108,25 +149,52 @@ class ObservedLLM:
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
         self._trace.observe_request(request)
-        response = await self._inner.generate(request)
+        try:
+            response = await self._inner.generate(request)
+        except asyncio.CancelledError as exc:
+            self._trace.observe_error(exc)
+            raise
+        except Exception as exc:
+            self._trace.observe_error(exc)
+            raise
         self._trace.observe_response(response)
         return response
 
 
 class ConsoleRuntimeEventSink:
-    def __init__(self, io: ConsoleIO) -> None:
+    def __init__(
+        self,
+        io: ConsoleIO,
+        *,
+        debug: bool,
+        transcript: SessionTranscript | None = None,
+    ) -> None:
         self._io = io
+        self._debug = debug
+        self._transcript = transcript
 
     async def emit(self, event: RuntimeEvent) -> None:
-        self._io.heading(f"RUNTIME EVENT #{event.sequence}: {event.type.value}")
-        self._io.json_value(event.to_dict())
+        value = event.to_dict()
+        if self._transcript is not None:
+            self._transcript.record("runtime_event", {"event": value})
+        if self._debug:
+            self._io.heading(f"RUNTIME EVENT #{event.sequence}: {event.type.value}")
+            self._io.json_value(value)
 
 
 class ConsoleProductEventSink:
-    def __init__(self, io: ConsoleIO) -> None:
+    def __init__(
+        self,
+        io: ConsoleIO,
+        *,
+        transcript: SessionTranscript | None = None,
+    ) -> None:
         self._io = io
+        self._transcript = transcript
 
     async def emit(self, event: ProductEvent) -> None:
+        if self._transcript is not None:
+            self._transcript.record("product_event", {"event": event.to_dict()})
         if isinstance(event, ProgressUpdated):
             suffix = f"：{event.capability_name}" if event.capability_name else ""
             self._io.line(f"FleetOps> {event.message}{suffix}…")
@@ -217,4 +285,3 @@ def render_action_plan(plan: ActionPlan) -> str:
         )
     )
     return "\n".join(lines)
-
