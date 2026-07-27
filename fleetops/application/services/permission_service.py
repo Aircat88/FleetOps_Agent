@@ -12,8 +12,10 @@ from pydantic import BaseModel
 
 from fleetops.application.ports.command_parser import CommandParseError, CommandParser, ShellDialect
 from fleetops.application.ports.policy import (
+    CapabilityClause,
     CapabilityProtocol,
     EffectClass,
+    PlanStage,
     PermissionRequest,
     PolicyDecision,
     PolicyDisposition,
@@ -67,7 +69,7 @@ class CapabilityAnalysisError(ValueError):
 class FleetOpsPermissionRequestFactory:
     """Translate protocol-shaped inputs into one policy request without Tool-name branches."""
 
-    executor_version = "fleetops-tool-executor-v3"
+    executor_version = "fleetops-tool-executor-v4"
 
     def __init__(
         self,
@@ -95,66 +97,59 @@ class FleetOpsPermissionRequestFactory:
         tool_name: str,
         tool_schema_hash: str,
     ) -> PermissionRequest:
-        parsed_commands = ()
-        patterns = ()
-        paths = ()
-        working_directories = ()
-        service_ids = ()
-        inventory_snapshot_id = None
-        requested_timeout = timeout_seconds
-        purpose = None
         if protocol is CapabilityProtocol.SHELL_ARGV:
-            parsed_commands, purpose = self._analyze_argv_plan(validated_input)
-            patterns = tuple(
-                pattern
-                for command in parsed_commands
-                for pattern in command.permission_patterns
-            )
-            paths = tuple(
-                dict.fromkeys(path for command in parsed_commands for path in command.path_scope)
-            )
+            clauses = self._readonly_clauses(validated_input)
+            service_ids: tuple[str, ...] = ()
+            inventory_snapshot_id = None
         elif protocol is CapabilityProtocol.CONTROLLED_SHELL:
-            (
-                parsed_commands,
-                purpose,
-                working_directories,
-                service_ids,
-                inventory_snapshot_id,
-                requested_timeout,
-            ) = self._analyze_shell_plan(validated_input, target_ids, timeout_seconds)
-            patterns = tuple(
-                pattern
-                for command in parsed_commands
-                for pattern in command.permission_patterns
+            clauses, service_ids, inventory_snapshot_id = self._controlled_clauses(
+                validated_input, target_ids
             )
-            paths = tuple(
-                dict.fromkeys(path for command in parsed_commands for path in command.path_scope)
+        else:
+            effect = (
+                EffectClass.NONE
+                if protocol is CapabilityProtocol.INTERNAL and read_only
+                else EffectClass.READ
+                if read_only
+                else EffectClass.WRITE
             )
-            paths = tuple(dict.fromkeys((*paths, *working_directories)))
+            clauses = tuple(
+                CapabilityClause(
+                    stage=None,
+                    batch_id=None,
+                    step_id=None,
+                    target_id=target_id,
+                    effect_class=effect,
+                    normalized_pattern=tool_name,
+                    path_scope=(),
+                    timeout_seconds=timeout_seconds,
+                )
+                for target_id in (target_ids or (None,))
+            )
+            service_ids = ()
+            inventory_snapshot_id = None
 
-        effect = EffectClass.READ if read_only else EffectClass.WRITE
-        if protocol is CapabilityProtocol.INTERNAL:
-            effect = EffectClass.NONE if read_only else EffectClass.WRITE
+        paths = tuple(
+            dict.fromkeys(path for clause in clauses for path in clause.path_scope)
+        )
         resources = [ResourceRef(ResourceKind.ENVIRONMENT, environment_id)]
         resources.extend(ResourceRef(ResourceKind.HOST, item) for item in target_ids)
         resources.extend(ResourceRef(ResourceKind.SERVICE, item) for item in service_ids)
         resources.extend(ResourceRef(ResourceKind.PATH, item) for item in paths)
-        parser_id = self._parser.parser_id if parsed_commands else None
-        parser_version = self._parser.version if parsed_commands else None
+        parsed = protocol in {
+            CapabilityProtocol.SHELL_ARGV,
+            CapabilityProtocol.CONTROLLED_SHELL,
+        }
+        parser_id = self._parser.parser_id if parsed else None
+        parser_version = self._parser.version if parsed else None
         return PermissionRequest(
             actor_id=actor_id,
             environment_id=environment_id,
             protocol=protocol,
             resources=tuple(resources),
             target_ids=target_ids,
-            normalized_patterns=patterns,
-            parsed_commands=parsed_commands,
-            working_directory=None,
-            path_scope=paths,
-            network_scope=(),
-            effect_class=effect,
+            clauses=clauses,
             risk=risk,
-            timeout_seconds=requested_timeout,
             target_count=len(target_ids),
             concurrency_safe=concurrency_safe,
             tool_name=tool_name,
@@ -163,20 +158,17 @@ class FleetOpsPermissionRequestFactory:
             parser_version=parser_version,
             policy_version=self._policy_version,
             executor_version=self.executor_version,
-            model_declared_purpose=purpose,
             service_ids=service_ids,
-            working_directories=working_directories,
             inventory_snapshot_id=inventory_snapshot_id,
         )
 
-    def _analyze_argv_plan(self, value: BaseModel):
+    def _readonly_clauses(self, value: BaseModel) -> tuple[CapabilityClause, ...]:
         commands = getattr(value, "commands", None)
         if not isinstance(commands, tuple) or not commands:
             raise CapabilityAnalysisError(
                 "invalid_protocol_input", "Shell argv input does not contain commands"
             )
-        parsed = []
-        purposes = []
+        clauses = []
         for command in commands:
             argv = getattr(command, "argv", None)
             if not isinstance(argv, tuple):
@@ -185,114 +177,127 @@ class FleetOpsPermissionRequestFactory:
                 )
             self._analyze_readonly_argv(argv)
             try:
-                parsed.append(self._parser.parse(shlex.join(argv), ShellDialect.BASH))
+                parsed = self._parser.parse(shlex.join(argv), ShellDialect.BASH)
             except CommandParseError as exc:
                 raise CapabilityAnalysisError(exc.code, exc.safe_message) from exc
+            target_ids = getattr(command, "target_ids", None)
+            if not isinstance(target_ids, tuple) or not target_ids:
+                raise CapabilityAnalysisError(
+                    "invalid_protocol_input", "Shell argv targets are invalid"
+                )
+            timeout = float(getattr(command, "timeout_seconds", 0))
             purpose = getattr(command, "purpose", None)
-            if isinstance(purpose, str):
-                purposes.append(purpose)
-        return tuple(parsed), "; ".join(purposes) or None
+            command_id = getattr(command, "command_id", None)
+            for target_id in target_ids:
+                for pattern in parsed.permission_patterns:
+                    clauses.append(
+                        CapabilityClause(
+                            stage=None,
+                            batch_id=None,
+                            step_id=str(command_id) if command_id else None,
+                            target_id=target_id,
+                            effect_class=EffectClass.READ,
+                            normalized_pattern=pattern,
+                            path_scope=parsed.path_scope,
+                            timeout_seconds=timeout,
+                            model_declared_purpose=(
+                                purpose if isinstance(purpose, str) else None
+                            ),
+                        )
+                    )
+        return tuple(clauses)
 
-    def _analyze_shell_plan(
+    def _controlled_clauses(
         self,
         value: BaseModel,
         target_ids: tuple[str, ...],
-        default_timeout: float,
-    ):
+    ) -> tuple[tuple[CapabilityClause, ...], tuple[str, ...], str]:
         batches = getattr(value, "batches", None)
-        if isinstance(batches, tuple) and batches:
-            if self._inventory is None:
-                raise CapabilityAnalysisError(
-                    "inventory_required", "Controlled Shell requires trusted inventory"
-                )
-            service_id = getattr(value, "service_id", None)
-            if not isinstance(service_id, str) or not service_id:
-                raise CapabilityAnalysisError(
-                    "invalid_protocol_input", "Controlled Shell service is invalid"
-                )
-            try:
-                self._inventory.validate_service_targets(service_id, target_ids)
-            except (KeyError, ValueError) as exc:
-                raise CapabilityAnalysisError(
-                    "service_target_mismatch",
-                    "Controlled Shell targets do not belong to the requested service",
-                ) from exc
-            parsed = []
-            purposes = []
-            working_directories = []
-            timeouts = []
-            for batch in batches:
-                for step in getattr(batch, "write_steps", ()):
-                    text = getattr(step, "command_text", None)
-                    dialect = getattr(step, "shell_dialect", ShellDialect.BASH)
-                    cwd = getattr(step, "working_directory", None)
-                    if not isinstance(text, str) or not isinstance(cwd, str):
-                        raise CapabilityAnalysisError(
-                            "invalid_protocol_input", "Controlled Shell step is invalid"
-                        )
-                    try:
-                        parsed.append(self._parser.parse(text, ShellDialect(dialect)))
-                    except (CommandParseError, ValueError) as exc:
-                        raise CapabilityAnalysisError(
-                            getattr(exc, "code", "unsupported_shell_dialect"),
-                            getattr(exc, "safe_message", "Shell dialect is not supported"),
-                        ) from exc
-                    working_directories.append(cwd)
-                    timeouts.append(float(getattr(step, "timeout_seconds", default_timeout)))
-                    purposes.append(str(getattr(step, "purpose", "")))
-                for step in getattr(batch, "verification_steps", ()):
-                    argv = getattr(step, "argv", None)
-                    if not isinstance(argv, tuple):
-                        raise CapabilityAnalysisError(
-                            "invalid_protocol_input", "Verification argv is invalid"
-                        )
-                    self._analyze_readonly_argv(argv)
-                    try:
-                        parsed.append(self._parser.parse(shlex.join(argv), ShellDialect.BASH))
-                    except CommandParseError as exc:
-                        raise CapabilityAnalysisError(exc.code, exc.safe_message) from exc
-                    timeouts.append(float(getattr(step, "timeout_seconds", default_timeout)))
-                    purposes.append(str(getattr(step, "purpose", "")))
-            return (
-                tuple(parsed),
-                "; ".join(item for item in purposes if item) or None,
-                tuple(dict.fromkeys(working_directories)),
-                (service_id,),
-                self._inventory.snapshot_id,
-                max(timeouts, default=default_timeout),
-            )
-
-        commands = getattr(value, "commands", None)
-        if not isinstance(commands, tuple) or not commands:
+        if not isinstance(batches, tuple) or not batches:
             raise CapabilityAnalysisError(
-                "invalid_protocol_input", "Controlled Shell input does not contain commands"
+                "invalid_protocol_input", "Controlled Shell input does not contain batches"
             )
-        parsed = []
-        purposes = []
-        for command in commands:
-            text = getattr(command, "command_text", None)
-            dialect = getattr(command, "shell_dialect", ShellDialect.BASH)
-            if not isinstance(text, str):
-                raise CapabilityAnalysisError(
-                    "invalid_protocol_input", "Controlled Shell command text is invalid"
-                )
-            try:
-                parsed.append(self._parser.parse(text, ShellDialect(dialect)))
-            except (CommandParseError, ValueError) as exc:
-                code = getattr(exc, "code", "unsupported_shell_dialect")
-                message = getattr(exc, "safe_message", "Shell dialect is not supported")
-                raise CapabilityAnalysisError(code, message) from exc
-            purpose = getattr(command, "purpose", None)
-            if isinstance(purpose, str):
-                purposes.append(purpose)
-        return (
-            tuple(parsed),
-            "; ".join(purposes) or None,
-            (),
-            (),
-            self._inventory.snapshot_id if self._inventory else None,
-            default_timeout,
-        )
+        if self._inventory is None:
+            raise CapabilityAnalysisError(
+                "inventory_required", "Controlled Shell requires trusted inventory"
+            )
+        service_id = getattr(value, "service_id", None)
+        if not isinstance(service_id, str) or not service_id:
+            raise CapabilityAnalysisError(
+                "invalid_protocol_input", "Controlled Shell service is invalid"
+            )
+        try:
+            self._inventory.validate_service_targets(service_id, target_ids)
+        except (KeyError, ValueError) as exc:
+            raise CapabilityAnalysisError(
+                "service_target_mismatch",
+                "Controlled Shell targets do not belong to the requested service",
+            ) from exc
+
+        clauses = []
+        cwd = self._inventory.inventory.ssh.working_directory
+        for batch in batches:
+            batch_id = str(getattr(batch, "batch_id", ""))
+            for step in getattr(batch, "write_steps", ()):
+                text = getattr(step, "command_text", None)
+                dialect = getattr(step, "shell_dialect", ShellDialect.BASH)
+                if not isinstance(text, str):
+                    raise CapabilityAnalysisError(
+                        "invalid_protocol_input", "Controlled Shell step is invalid"
+                    )
+                try:
+                    parsed = self._parser.parse(text, ShellDialect(dialect))
+                except (CommandParseError, ValueError) as exc:
+                    raise CapabilityAnalysisError(
+                        getattr(exc, "code", "unsupported_shell_dialect"),
+                        getattr(exc, "safe_message", "Shell dialect is not supported"),
+                    ) from exc
+                for pattern in parsed.permission_patterns:
+                    clauses.append(
+                        CapabilityClause(
+                            stage=PlanStage.WRITE,
+                            batch_id=batch_id,
+                            step_id=str(getattr(step, "step_id", "")),
+                            target_id=str(getattr(step, "target_id", "")),
+                            effect_class=EffectClass.WRITE,
+                            normalized_pattern=pattern,
+                            path_scope=tuple(
+                                dict.fromkeys((*parsed.path_scope, cwd))
+                            ),
+                            timeout_seconds=float(getattr(step, "timeout_seconds", 0)),
+                            working_directory=cwd,
+                            model_declared_purpose=str(getattr(step, "purpose", "")),
+                        )
+                    )
+            for step in getattr(batch, "verification_steps", ()):
+                argv = getattr(step, "argv", None)
+                if not isinstance(argv, tuple):
+                    raise CapabilityAnalysisError(
+                        "invalid_protocol_input", "Verification argv is invalid"
+                    )
+                try:
+                    self._analyze_readonly_argv(argv)
+                    parsed = self._parser.parse(shlex.join(argv), ShellDialect.BASH)
+                except (CapabilityAnalysisError, CommandParseError) as exc:
+                    raise CapabilityAnalysisError(
+                        "verification_command_not_allowed",
+                        "Verification command is not allowed",
+                    ) from exc
+                for pattern in parsed.permission_patterns:
+                    clauses.append(
+                        CapabilityClause(
+                            stage=PlanStage.VERIFICATION,
+                            batch_id=batch_id,
+                            step_id=str(getattr(step, "step_id", "")),
+                            target_id=str(getattr(step, "target_id", "")),
+                            effect_class=EffectClass.READ,
+                            normalized_pattern=pattern,
+                            path_scope=parsed.path_scope,
+                            timeout_seconds=float(getattr(step, "timeout_seconds", 0)),
+                            model_declared_purpose=str(getattr(step, "purpose", "")),
+                        )
+                    )
+        return tuple(clauses), (service_id,), self._inventory.snapshot_id
 
     @staticmethod
     def _analyze_readonly_argv(argv: tuple[str, ...]) -> None:
@@ -336,7 +341,7 @@ class FleetOpsPolicy:
         environment_id: str,
         *,
         environment_kind: str | None = None,
-        version: str = "fleetops-command-policy-v2",
+        version: str = "fleetops-command-policy-v4",
         allowed_actor_ids: frozenset[str] | None = None,
         rules: tuple[CommandPolicyRule, ...] = (),
     ) -> None:
@@ -355,33 +360,133 @@ class FleetOpsPolicy:
             return self._deny("environment_denied", "Environment is not allowed")
         if self._allowed_actor_ids is not None and request.actor_id not in self._allowed_actor_ids:
             return self._deny("actor_denied", "Actor is not allowed")
-        if request.effect_class is EffectClass.UNKNOWN:
+        if any(clause.effect_class is EffectClass.UNKNOWN for clause in request.clauses):
             return self._deny("unknown_effect", "Command effect could not be determined")
-        if request.effect_class is EffectClass.WRITE:
-            if self._environment_kind != "test":
-                return self._deny("production_write_denied", "Production writes are denied")
-            matches = tuple(rule for rule in self._rules if rule.matches(request))
-            for disposition in (
-                PolicyDisposition.DENY,
-                PolicyDisposition.REQUIRE_APPROVAL,
-                PolicyDisposition.ALLOW,
-            ):
-                selected = tuple(
-                    rule for rule in matches if rule.disposition is disposition
+        write_clauses = tuple(
+            clause for clause in request.clauses
+            if clause.effect_class is EffectClass.WRITE
+        )
+        if not write_clauses:
+            if request.protocol is CapabilityProtocol.CONTROLLED_SHELL:
+                return self._deny(
+                    "write_command_not_allowed",
+                    "Controlled Shell requires at least one write clause",
                 )
-                if selected:
-                    rule = sorted(selected, key=lambda item: (-item.priority, item.rule_id))[0]
-                    return PolicyDecision(disposition, rule.rule_id, rule.safe_reason)
+            return PolicyDecision(
+                PolicyDisposition.ALLOW,
+                "governed_read",
+                "Normalized read-only capability is allowed",
+            )
+        if request.protocol is not CapabilityProtocol.CONTROLLED_SHELL:
             return self._deny("write_disabled", "Write capabilities are disabled")
+        if self._environment_kind != "test":
+            return self._deny("production_write_denied", "Production writes are denied")
+        if any(
+            clause.stage is not PlanStage.VERIFICATION
+            for clause in request.clauses
+            if clause.effect_class is EffectClass.READ
+        ):
+            return self._deny(
+                "verification_command_not_allowed",
+                "Controlled-plan reads must be frozen verification steps",
+            )
+
+        candidates = tuple(
+            rule for rule in self._rules if rule.matches_envelope(request)
+        )
+        if not candidates:
+            same_capability = tuple(
+                rule for rule in self._rules
+                if rule.matches_capability(request)
+            )
+            if not same_capability:
+                return self._deny("write_disabled", "Write capabilities are disabled")
+            same_service = tuple(
+                rule for rule in same_capability if rule.matches_service(request)
+            )
+            if not same_service:
+                return self._deny(
+                    "service_target_mismatch",
+                    "Controlled Shell service does not match an allowed capability",
+                )
+            return self._deny("target_not_allowed", "Target set is not allowed")
+
+        matched_ids = []
+        for clause in write_clauses:
+            matches = tuple(
+                rule for rule in candidates if rule.matches_clause(clause)
+            )
+            denied = self._select(matches, PolicyDisposition.DENY)
+            if denied is not None:
+                return PolicyDecision(
+                    PolicyDisposition.DENY,
+                    denied.rule_id,
+                    denied.safe_reason,
+                    (denied.rule_id,),
+                    clause.stage,
+                    clause.batch_id,
+                    clause.step_id,
+                    clause.target_id,
+                )
+            approval = self._select(matches, PolicyDisposition.REQUIRE_APPROVAL)
+            if approval is None:
+                return self._deny_clause(clause, candidates)
+            matched_ids.append(approval.rule_id)
         return PolicyDecision(
-            PolicyDisposition.ALLOW,
-            "governed_read",
-            "Normalized read-only capability is allowed",
+            PolicyDisposition.REQUIRE_APPROVAL,
+            "controlled_plan_requires_approval",
+            "Exact controlled plan requires approval",
+            tuple(dict.fromkeys(matched_ids)),
         )
 
     @staticmethod
-    def _deny(code: str, reason: str) -> PolicyDecision:
-        return PolicyDecision(PolicyDisposition.DENY, code, reason)
+    def _select(
+        rules: tuple[CommandPolicyRule, ...], disposition: PolicyDisposition
+    ) -> CommandPolicyRule | None:
+        selected = tuple(rule for rule in rules if rule.disposition is disposition)
+        if not selected:
+            return None
+        return sorted(selected, key=lambda item: (-item.priority, item.rule_id))[0]
+
+    @classmethod
+    def _deny_clause(
+        cls,
+        clause: CapabilityClause,
+        candidates: tuple[CommandPolicyRule, ...],
+    ) -> PolicyDecision:
+        if not any(rule.matches_target(clause) for rule in candidates):
+            return cls._deny("target_not_allowed", "Target is not allowed", clause)
+        target_rules = tuple(rule for rule in candidates if rule.matches_target(clause))
+        if not any(rule.matches_timeout(clause) for rule in target_rules):
+            return cls._deny(
+                "timeout_exceeded", "Step timeout exceeds the allowed limit", clause
+            )
+        timeout_rules = tuple(
+            rule for rule in target_rules if rule.matches_timeout(clause)
+        )
+        if not any(rule.matches_paths(clause) for rule in timeout_rules):
+            return cls._deny(
+                "path_not_allowed", "Step path scope is not allowed", clause
+            )
+        return cls._deny(
+            "write_command_not_allowed", "Write command is not allowed", clause
+        )
+
+    @staticmethod
+    def _deny(
+        code: str,
+        reason: str,
+        clause: CapabilityClause | None = None,
+    ) -> PolicyDecision:
+        return PolicyDecision(
+            PolicyDisposition.DENY,
+            code,
+            reason,
+            stage=clause.stage if clause else None,
+            batch_id=clause.batch_id if clause else None,
+            step_id=clause.step_id if clause else None,
+            target_id=clause.target_id if clause else None,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,33 +516,66 @@ class CommandPolicyRule:
         if self.max_timeout_seconds is not None and self.max_timeout_seconds <= 0:
             raise ValueError("policy rule max timeout must be positive")
 
-    def matches(self, request: PermissionRequest) -> bool:
+    def matches_capability(self, request: PermissionRequest) -> bool:
         if self.environments and request.environment_id not in self.environments:
             return False
         if self.actor_ids and request.actor_id not in self.actor_ids:
             return False
         if self.protocols and request.protocol not in self.protocols:
             return False
-        if self.effects and request.effect_class not in self.effects:
+        return True
+
+    def matches_envelope(self, request: PermissionRequest) -> bool:
+        if not self.matches_capability(request):
             return False
-        if self.target_ids and not set(request.target_ids) <= self.target_ids:
+        if not self.matches_service(request):
             return False
+        if not self.matches_target_count(request):
+            return False
+        return True
+
+    def matches_service(self, request: PermissionRequest) -> bool:
         if self.service_ids and not set(request.service_ids) <= self.service_ids:
             return False
         if self.service_ids and not request.service_ids:
             return False
+        return True
+
+    def matches_target_count(self, request: PermissionRequest) -> bool:
         if self.max_target_count is not None and request.target_count > self.max_target_count:
             return False
-        if self.max_timeout_seconds is not None and request.timeout_seconds > self.max_timeout_seconds:
+        return True
+
+    def matches_target(self, clause: CapabilityClause) -> bool:
+        return not self.target_ids or clause.target_id in self.target_ids
+
+    def matches_timeout(self, clause: CapabilityClause) -> bool:
+        return (
+            self.max_timeout_seconds is None
+            or clause.timeout_seconds <= self.max_timeout_seconds
+        )
+
+    def matches_paths(self, clause: CapabilityClause) -> bool:
+        if not self.path_prefixes:
+            return True
+        return all(
+            any(
+                path == prefix or path.startswith(prefix.rstrip("/") + "/")
+                for prefix in self.path_prefixes
+            )
+            for path in clause.path_scope
+        )
+
+    def matches_clause(self, clause: CapabilityClause) -> bool:
+        if self.effects and clause.effect_class not in self.effects:
             return False
-        if self.path_prefixes and any(
-            not any(path == prefix or path.startswith(prefix.rstrip("/") + "/") for prefix in self.path_prefixes)
-            for path in request.path_scope
-        ):
+        if not self.matches_target(clause) or not self.matches_timeout(clause):
             return False
-        if self.command_patterns and any(
-            not any(fnmatchcase(pattern, rule_pattern) for rule_pattern in self.command_patterns)
-            for pattern in request.normalized_patterns
+        if not self.matches_paths(clause):
+            return False
+        if self.command_patterns and not any(
+            fnmatchcase(clause.normalized_pattern, rule_pattern)
+            for rule_pattern in self.command_patterns
         ):
             return False
         return True

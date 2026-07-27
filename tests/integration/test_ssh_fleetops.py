@@ -246,7 +246,6 @@ def controlled_payload(service_id: str) -> dict:
                             "step_id": "reload-gateway",
                             "target_id": "gateway-01",
                             "command_text": "sudo -n /usr/sbin/nginx -s reload",
-                            "working_directory": "/home/fleetops",
                             "timeout_seconds": 10,
                             "purpose": "reload the discovered gateway manager",
                             "expected_effect": "Nginx reloads configuration",
@@ -274,8 +273,7 @@ def controlled_payload(service_id: str) -> dict:
                 {
                     "step_id": f"restart-{target_id}",
                     "target_id": target_id,
-                    "command_text": "supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
-                    "working_directory": "/home/fleetops",
+                    "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
                     "timeout_seconds": 10,
                     "purpose": "restart the discovered Supervisor process",
                     "expected_effect": "order-service restarts",

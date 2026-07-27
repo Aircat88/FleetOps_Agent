@@ -112,7 +112,7 @@ def pending_plan(now: datetime) -> ApprovalRequest:
     return ApprovalRequest(
         plan=ActionPlan(
             plan_id="plan-1",
-            plan_version="action-plan-v1",
+            plan_version="action-plan-v3",
             created_at=now,
             expires_at=now + timedelta(minutes=10),
             actor_id="actor-1",
@@ -130,6 +130,7 @@ def pending_plan(now: datetime) -> ApprovalRequest:
             parser_version="v1",
             policy_version="policy-v1",
             executor_version="executor-v1",
+            policy_rule_ids=("rule-1",),
             action_plan_hash="2" * 64,
         )
     )
@@ -212,7 +213,7 @@ async def test_run_observer_receives_complete_terminal_state_and_budget():
 
 
 @pytest.mark.asyncio
-async def test_run_observer_receives_state_before_budget_failure_is_raised():
+async def test_budget_stop_returns_safe_response_and_observer_sees_same_state():
     class Observer:
         def __init__(self):
             self.snapshots = []
@@ -228,17 +229,20 @@ async def test_run_observer_receives_state_before_budget_failure_is_raised():
         run_observer=observer,
     )
 
-    with pytest.raises(SessionServiceError):
-        await service.start_session(
-            query="inspect",
-            environment_id="demo",
-            actor_id="actor-1",
-        )
+    result = await service.start_session(
+        query="inspect",
+        environment_id="demo",
+        actor_id="actor-1",
+    )
 
     assert len(observer.snapshots) == 1
+    assert result.response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+    assert result.response.error_code == "budget_exceeded"
+    assert result.session_status is SessionStatus.OPEN
     snapshot = observer.snapshots[0]
     assert snapshot["status"] == "budget_exceeded"
     assert snapshot["state"]["messages"][0]["content"] == "inspect"
+    assert snapshot["state"]["response"]["error_code"] == "budget_exceeded"
 
 
 @pytest.mark.asyncio

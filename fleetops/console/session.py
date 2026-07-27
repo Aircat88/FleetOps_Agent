@@ -175,6 +175,16 @@ class OperatorSession:
             message = response.answer
         self._history.append(ConversationEntry("FleetOps", message))
         self._io.line(f"FleetOps> {message}")
+        if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE:
+            assert response.termination is not None
+            self._io.line(
+                "FleetOps> 安全终止详情："
+                f"error={response.error_code} | run={result.run_id} | "
+                f"session={result.session_id}/{result.revision} | "
+                f"action_plan={response.termination.action_plan_created} | "
+                f"remote_write={response.termination.remote_write_state.value} | "
+                f"transcript={self._io.transcript_path or 'unavailable'}"
+            )
 
     def _show_help(self) -> None:
         self._io.line("/history  打印本 Session 的用户可见对话历史")

@@ -8,9 +8,9 @@ from enum import StrEnum
 import re
 import hashlib
 import json
-from typing import Any
+from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from fleetops.agent_runtime.events import JSONValue
 from fleetops.agent_runtime.events import EventEmitter
@@ -70,15 +70,43 @@ class UserInputRequest(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class ToolValidationIssue:
+    code: str
+    path: tuple[str | int, ...]
+    message: str
+    correction: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.code or not self.message:
+            raise ValueError("validation issue code and message must not be empty")
+
+
+class ValidationErrorProjector(Protocol):
+    def __call__(self, error: ValidationError) -> tuple[ToolValidationIssue, ...]: ...
+
+
+@dataclass(frozen=True, slots=True)
 class ToolErrorInfo:
     code: str
     category: ToolErrorCategory
     safe_message: str
     retryable: bool
+    issues: tuple[ToolValidationIssue, ...] = ()
+    stage: str | None = None
+    batch_id: str | None = None
+    step_id: str | None = None
+    target_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.code or not self.safe_message:
             raise ValueError("tool error code and safe_message must not be empty")
+        if self.category is not ToolErrorCategory.VALIDATION and self.issues:
+            raise ValueError("only validation errors may contain validation issues")
+        location = (self.batch_id, self.step_id, self.target_id)
+        if self.stage is None and any(location):
+            raise ValueError("tool error location requires a stage")
+        if self.stage is not None and not all(location):
+            raise ValueError("tool error stage requires a complete location")
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +283,7 @@ class ToolDefinition:
         {ToolDirective.CONTINUE_REASONING}
     )
     max_attempts: int = 1
+    validation_error_projector: ValidationErrorProjector | None = None
 
     def __post_init__(self) -> None:
         validate_tool_name(self.name)

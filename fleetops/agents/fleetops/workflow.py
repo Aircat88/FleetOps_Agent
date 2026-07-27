@@ -14,7 +14,7 @@ from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.tools.core.registry import ToolRegistry
 
 WORKFLOW_ID = "fleetops.main"
-WORKFLOW_VERSION = "3.0.0"
+WORKFLOW_VERSION = "4.0.0"
 
 
 def build_fleetops_workflow(
@@ -27,8 +27,8 @@ def build_fleetops_workflow(
         version=WORKFLOW_VERSION,
         entry_node="reason",
         nodes={
-            "reason": ReasonNode(tool_registry, tool_names),
-            "invoke_tool": InvokeToolNode(assembler),
+            "reason": ReasonNode(tool_registry, tool_names, assembler),
+            "invoke_tool": InvokeToolNode(tool_registry, assembler),
             "await_user_input": AwaitUserInputNode(),
             "await_approval": AwaitApprovalNode(),
             "respond": RespondNode(),
@@ -40,6 +40,8 @@ def build_fleetops_workflow(
             ("invoke_tool", "observed"): "reason",
             ("invoke_tool", "await_user_input"): "await_user_input",
             ("invoke_tool", "await_approval"): "await_approval",
+            ("invoke_tool", "terminated"): "respond",
+            ("invoke_tool", "stalled"): "respond",
             ("await_user_input", "done"): END,
             ("await_approval", "done"): END,
             ("respond", "done"): END,

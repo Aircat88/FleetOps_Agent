@@ -16,6 +16,8 @@ class RunStatus(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     BUDGET_EXCEEDED = "budget_exceeded"
+    DEADLINE_INSUFFICIENT = "deadline_insufficient"
+    MODEL_RETRY_EXHAUSTED = "model_retry_exhausted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,4 +50,3 @@ class UnknownRouteError(Exception):
 
 class RuntimeConfigurationError(ValueError):
     """Raised before run_started when frozen runtime inputs disagree."""
-

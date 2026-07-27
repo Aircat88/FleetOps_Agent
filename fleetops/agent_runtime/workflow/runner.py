@@ -6,7 +6,11 @@ import asyncio
 from contextlib import suppress
 from typing import TypeVar
 
-from fleetops.agent_runtime.budgets import BudgetExceeded
+from fleetops.agent_runtime.budgets import (
+    BudgetExceeded,
+    DeadlineInsufficient,
+    ModelRetryExhausted,
+)
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
 from fleetops.agent_runtime.workflow.node import NodeContext, WorkflowNode
@@ -125,6 +129,32 @@ class WorkflowRunner:
                 last_node=last_node,
                 error_code="budget_exceeded",
                 error_message=f"Budget exceeded: {exc.dimension}",
+                budget=run.budget.snapshot(),
+            )
+        except DeadlineInsufficient:
+            await run.events.emit(
+                RuntimeEventType.DEADLINE_INSUFFICIENT,
+                {"last_node": last_node},
+            )
+            return RunOutcome(
+                status=RunStatus.DEADLINE_INSUFFICIENT,
+                state=state,
+                last_node=last_node,
+                error_code="deadline_insufficient",
+                error_message="Insufficient time to start another model call",
+                budget=run.budget.snapshot(),
+            )
+        except ModelRetryExhausted:
+            await run.events.emit(
+                RuntimeEventType.MODEL_RETRY_EXHAUSTED,
+                {"error_code": "model_retry_exhausted", "last_node": last_node},
+            )
+            return RunOutcome(
+                status=RunStatus.MODEL_RETRY_EXHAUSTED,
+                state=state,
+                last_node=last_node,
+                error_code="model_retry_exhausted",
+                error_message="Model provider retries were exhausted",
                 budget=run.budget.snapshot(),
             )
         except Exception as exc:

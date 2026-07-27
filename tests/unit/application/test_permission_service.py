@@ -1,8 +1,10 @@
 import pytest
 
 from fleetops.application.ports.policy import (
+    CapabilityClause,
     CapabilityProtocol,
     EffectClass,
+    PlanStage,
     PermissionRequest,
     PolicyDisposition,
     ResourceKind,
@@ -21,27 +23,37 @@ from fleetops.tools.builtin.linux_execute_readonly_commands import (
 
 
 def request(*, environment="demo", actor="actor", effect=EffectClass.READ):
+    controlled = effect is EffectClass.WRITE
     return PermissionRequest(
         actor_id=actor,
         environment_id=environment,
-        protocol=CapabilityProtocol.SHELL_ARGV,
+        protocol=(
+            CapabilityProtocol.CONTROLLED_SHELL
+            if controlled
+            else CapabilityProtocol.SHELL_ARGV
+        ),
         resources=(ResourceRef(ResourceKind.HOST, "app-01"),),
         target_ids=("app-01",),
-        normalized_patterns=("uname -a",),
-        parsed_commands=(),
-        working_directory=None,
-        path_scope=(),
-        network_scope=(),
-        effect_class=effect,
+        clauses=(
+            CapabilityClause(
+                stage=PlanStage.WRITE if controlled else None,
+                batch_id="canary" if controlled else None,
+                step_id="change" if controlled else None,
+                target_id="app-01",
+                effect_class=effect,
+                normalized_pattern="uname -a",
+                path_scope=(),
+                timeout_seconds=10,
+            ),
+        ),
         risk="medium",
-        timeout_seconds=10,
         target_count=1,
         concurrency_safe=True,
         tool_name="linux_execute_readonly_commands",
         tool_schema_hash="0" * 64,
         parser_id=None,
         parser_version=None,
-        policy_version="fleetops-command-policy-v2",
+        policy_version="fleetops-command-policy-v4",
         executor_version="test-executor-v1",
     )
 
@@ -53,7 +65,7 @@ async def test_policy_uses_normalized_request_and_denies_before_broad_allow():
         disposition=PolicyDisposition.REQUIRE_APPROVAL,
         safe_reason="Exact test Shell write requires approval",
         environments=frozenset({"demo"}),
-        protocols=frozenset({CapabilityProtocol.SHELL_ARGV}),
+        protocols=frozenset({CapabilityProtocol.CONTROLLED_SHELL}),
         target_ids=frozenset({"app-01"}),
         command_patterns=("uname *",),
         effects=frozenset({EffectClass.WRITE}),
@@ -153,4 +165,4 @@ def test_direct_argv_allows_program_owned_find_patterns():
         ("find", "/proc", "-path", "/proc/[0-9]*/cmdline", "-print")
     )
 
-    assert permission.normalized_patterns
+    assert permission.clauses[0].normalized_pattern

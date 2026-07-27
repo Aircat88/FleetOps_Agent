@@ -92,7 +92,14 @@ def build_runtime(
         action_plans=ActionPlanService(),
         approvals=ApprovalService(),
     )
-    runtime = AgentRuntime(WorkflowRunner(), llm, tools)
+    runtime = AgentRuntime(
+        WorkflowRunner(),
+        llm,
+        tools,
+        min_llm_start_seconds=runtime_settings.min_llm_start_seconds,
+        finalization_reserve_seconds=runtime_settings.finalization_reserve_seconds,
+        provider_timeout_seconds=runtime_settings.provider_timeout_seconds,
+    )
     limits = runtime_settings.to_budget_limits()
     return RuntimeBundle(
         runtime=runtime,

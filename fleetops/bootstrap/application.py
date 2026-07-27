@@ -94,7 +94,9 @@ def build_fleetops_application(
         version=policy_config.version,
         rules=policy_config.command_rules(),
     )
-    controlled_execution = ControlledExecutionService(remote, audit)
+    controlled_execution = ControlledExecutionService(
+        remote, audit, inventory.inventory.ssh.working_directory
+    )
     agent_config = load_agent_tool_config(app_config.agent_config_path)
     registry = ToolLoader().load(
         agent_config.tools,

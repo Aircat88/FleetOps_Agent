@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import PurePosixPath
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from fleetops.application.ports.policy import CapabilityProtocol
 from fleetops.application.services.controlled_execution_service import (
@@ -26,18 +26,34 @@ from fleetops.tools.core.types import (
     ToolRisk,
     ToolStatus,
     ToolTargetKind,
+    ToolValidationIssue,
 )
 
 
 TOOL_NAME = "linux_execute_controlled_commands"
+PLAN_LEVEL_INVARIANTS = (
+    "step_id values are globally unique across every write and verification step in all batches.",
+    "batch_id values are globally unique.",
+    "the first batch contains exactly one canary target.",
+    "ordered batch targets exactly equal top-level target_ids.",
+    "every target has 1..4 write steps and 1..4 verification steps.",
+    "the whole plan has at most 12 remote steps and at most 100 seconds of summed step timeouts.",
+)
+
 TOOL_DESCRIPTION = (
     "Submit one complete, approval-gated Shell change plan for exact trusted demo host "
-    "IDs. Investigate inventory and deployment facts first. Include every write command, "
-    "an absolute working directory, a single-target first canary batch, all later targets, "
-    "and structured argv verification with assertions. Commands are limited to the governed "
-    "Bash subset and are frozen before approval; approval never permits changing them. This "
+    "IDs. Investigate inventory and deployment facts first. Include every write command with "
+    "its confirmed absolute executable path, a single-target "
+    "first canary batch, all later targets, and structured argv verification with assertions "
+    "covering every user-requested acceptance condition. Verification executable paths must "
+    "come from successful investigation, not platform assumptions. Existing healthy state "
+    "alone does not prove that a requested restart occurred. Commands are limited to the governed "
+    "Bash subset; the trusted Inventory supplies the working directory, and the complete "
+    "execution scope is frozen before approval. Approval never permits changing it. This "
     "Tool is only for an explicit user-requested test-environment change and must be called "
-    "alone. It does not reveal which concrete service-manager commands Policy permits."
+    "alone. It does not reveal which concrete service-manager commands Policy permits. "
+    "Plan-level invariants: "
+    + " ".join(f"- {item}" for item in PLAN_LEVEL_INVARIANTS)
 )
 
 _ID_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
@@ -46,11 +62,16 @@ _ID_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 class ControlledWriteStep(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    step_id: str = Field(pattern=_ID_PATTERN)
+    step_id: str = Field(
+        pattern=_ID_PATTERN,
+        description=(
+            "Globally unique across the entire plan, including write and verification "
+            "steps in every batch; for example change_app01 or verify_process_app01."
+        ),
+    )
     target_id: str = Field(min_length=1, max_length=128)
     shell_dialect: Literal["bash"] = "bash"
     command_text: str = Field(min_length=1, max_length=4096)
-    working_directory: str = Field(min_length=1, max_length=2048)
     timeout_seconds: float = Field(ge=1, le=30)
     purpose: str = Field(min_length=1, max_length=500)
     expected_effect: str = Field(min_length=1, max_length=500)
@@ -61,14 +82,6 @@ class ControlledWriteStep(BaseModel):
         if not value.strip() or "\x00" in value:
             raise ValueError("controlled step text must not be blank or contain null bytes")
         return value
-
-    @field_validator("working_directory")
-    @classmethod
-    def require_absolute_posix_path(cls, value: str) -> str:
-        if "\x00" in value or not PurePosixPath(value).is_absolute():
-            raise ValueError("working_directory must be an absolute POSIX path")
-        return value
-
 
 class VerificationAssertion(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -88,7 +101,13 @@ class VerificationAssertion(BaseModel):
 class VerificationStep(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    step_id: str = Field(pattern=_ID_PATTERN)
+    step_id: str = Field(
+        pattern=_ID_PATTERN,
+        description=(
+            "Globally unique across the entire plan, including write and verification "
+            "steps in every batch; for example verify_process_app01."
+        ),
+    )
     target_id: str = Field(min_length=1, max_length=128)
     argv: tuple[str, ...] = Field(min_length=1, max_length=32)
     timeout_seconds: float = Field(ge=1, le=15)
@@ -114,20 +133,32 @@ class ExecutionBatchSpec(BaseModel):
     @model_validator(mode="after")
     def validate_batch(self) -> "ExecutionBatchSpec":
         if len(set(self.target_ids)) != len(self.target_ids):
-            raise ValueError("batch target_ids must be unique")
+            raise PydanticCustomError(
+                "batch_target_id_not_unique", "batch target_ids must be unique"
+            )
         allowed = set(self.target_ids)
         if any(step.target_id not in allowed for step in (*self.write_steps, *self.verification_steps)):
-            raise ValueError("batch steps must reference a target in the same batch")
+            raise PydanticCustomError(
+                "batch_step_target_mismatch",
+                "batch steps must reference a target in the same batch",
+            )
         for target_id in self.target_ids:
             writes = sum(step.target_id == target_id for step in self.write_steps)
             verifies = sum(step.target_id == target_id for step in self.verification_steps)
             if not 1 <= writes <= 4 or not 1 <= verifies <= 4:
-                raise ValueError("every target requires one to four write and verification steps")
+                raise PydanticCustomError(
+                    "batch_target_step_count_invalid",
+                    "every target requires one to four write and verification steps",
+                )
         return self
 
 
 class ExecuteControlledCommandsInput(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        json_schema_extra={"x-fleetops-invariants": list(PLAN_LEVEL_INVARIANTS)},
+    )
 
     goal: str = Field(min_length=1, max_length=1000)
     summary: str = Field(min_length=1, max_length=2000)
@@ -140,29 +171,44 @@ class ExecuteControlledCommandsInput(BaseModel):
     @model_validator(mode="after")
     def validate_plan(self) -> "ExecuteControlledCommandsInput":
         if len(set(self.target_ids)) != len(self.target_ids):
-            raise ValueError("target_ids must be unique")
+            raise PydanticCustomError(
+                "plan_target_id_not_unique", "target_ids must be unique"
+            )
         if len(self.batches[0].target_ids) != 1:
-            raise ValueError("the first batch must contain exactly one canary target")
+            raise PydanticCustomError(
+                "plan_first_batch_not_single_canary",
+                "the first batch must contain exactly one canary target",
+            )
         batch_ids = tuple(batch.batch_id for batch in self.batches)
         if len(set(batch_ids)) != len(batch_ids):
-            raise ValueError("batch_id values must be unique")
+            raise PydanticCustomError(
+                "plan_batch_id_not_unique", "batch_id values must be unique"
+            )
         ordered_targets = tuple(target for batch in self.batches for target in batch.target_ids)
         if ordered_targets != self.target_ids or len(set(ordered_targets)) != len(ordered_targets):
-            raise ValueError("ordered batch targets must exactly equal target_ids")
+            raise PydanticCustomError(
+                "plan_target_order_mismatch",
+                "ordered batch targets must exactly equal target_ids",
+            )
         step_ids = tuple(
             step.step_id
             for batch in self.batches
             for step in (*batch.write_steps, *batch.verification_steps)
         )
         if len(set(step_ids)) != len(step_ids):
-            raise ValueError("step_id values must be unique")
+            raise PydanticCustomError(
+                "plan_step_id_not_unique", "step_id values must be globally unique"
+            )
         steps = tuple(
             step
             for batch in self.batches
             for step in (*batch.write_steps, *batch.verification_steps)
         )
         if len(steps) > 12 or sum(step.timeout_seconds for step in steps) > 100:
-            raise ValueError("controlled plan exceeds the independent execution budget")
+            raise PydanticCustomError(
+                "plan_execution_budget_exceeded",
+                "controlled plan exceeds the independent execution budget",
+            )
         if any(not item.strip() or len(item) > 500 for item in self.additional_stop_conditions):
             raise ValueError("additional stop conditions must be non-empty and bounded")
         return self
@@ -221,6 +267,7 @@ class ExecuteControlledCommandsTool(FleetOpsTool):
                 {ToolDirective.CONTINUE_REASONING, ToolDirective.AWAIT_APPROVAL}
             ),
             max_attempts=1,
+            validation_error_projector=_project_validation_error,
         )
 
     async def execute(
@@ -289,6 +336,64 @@ def _target_results(
             )
         )
     return tuple(results)
+
+
+_PLAN_VALIDATION_GUIDANCE = {
+    "plan_target_id_not_unique": (
+        "target_ids must be unique across the plan",
+        "Remove duplicate top-level targets and assign each target to one batch.",
+    ),
+    "plan_first_batch_not_single_canary": (
+        "the first batch must contain exactly one canary target",
+        "Put exactly one target in the first batch and all remaining targets later.",
+    ),
+    "plan_batch_id_not_unique": (
+        "batch_id must be globally unique across the plan",
+        "Give every batch a distinct batch_id.",
+    ),
+    "plan_target_order_mismatch": (
+        "ordered batch targets must exactly equal top-level target_ids",
+        "List each top-level target once in the same order as the batches.",
+    ),
+    "plan_step_id_not_unique": (
+        "step_id must be globally unique across the entire plan",
+        "Give every write and verification step a distinct ID, including different batches.",
+    ),
+    "plan_execution_budget_exceeded": (
+        "the plan exceeds the remote-step or summed-timeout budget",
+        "Use at most 12 remote steps and at most 100 seconds of summed step timeouts.",
+    ),
+    "batch_step_target_mismatch": (
+        "each batch step must reference a target in that batch",
+        "Move the step to its target batch or correct its target_id.",
+    ),
+    "batch_target_step_count_invalid": (
+        "every target needs one to four write and verification steps",
+        "Provide 1..4 write steps and 1..4 verification steps for each target.",
+    ),
+}
+
+
+def _project_validation_error(error: ValidationError) -> tuple[ToolValidationIssue, ...]:
+    issues = []
+    for item in error.errors(
+        include_url=False,
+        include_input=False,
+        include_context=False,
+    ):
+        guidance = _PLAN_VALIDATION_GUIDANCE.get(str(item["type"]))
+        if guidance is None:
+            continue
+        message, correction = guidance
+        issues.append(
+            ToolValidationIssue(
+                code=str(item["type"]),
+                path=tuple(item["loc"]),
+                message=message,
+                correction=correction,
+            )
+        )
+    return tuple(issues)
 
 
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:

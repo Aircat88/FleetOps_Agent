@@ -28,6 +28,9 @@ class AgentRuntime:
     llm: LLMClient
     tools: ToolRuntime
     llm_retry: LLMRetryPolicy = LLMRetryPolicy()
+    min_llm_start_seconds: float = 15.0
+    finalization_reserve_seconds: float = 2.0
+    provider_timeout_seconds: float = 60.0
 
     def _validate_admission(
         self, definition: WorkflowDefinition[StateT], context: RunContext
@@ -53,6 +56,9 @@ class AgentRuntime:
             tools=self.tools,
             _llm=self.llm,
             _llm_retry=self.llm_retry,
+            min_llm_start_seconds=self.min_llm_start_seconds,
+            finalization_reserve_seconds=self.finalization_reserve_seconds,
+            provider_timeout_seconds=self.provider_timeout_seconds,
         )
         workflow_task = asyncio.create_task(
             self.runner.run(definition, initial_state, node_context)

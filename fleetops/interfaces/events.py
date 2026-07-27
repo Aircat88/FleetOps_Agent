@@ -274,6 +274,8 @@ class RuntimeProductEventProjector:
             RuntimeEventType.RUN_FAILED: "failed",
             RuntimeEventType.RUN_CANCELLED: "cancelled",
             RuntimeEventType.BUDGET_EXCEEDED: "budget_exceeded",
+            RuntimeEventType.DEADLINE_INSUFFICIENT: "deadline_insufficient",
+            RuntimeEventType.MODEL_RETRY_EXHAUSTED: "model_retry_exhausted",
         }.get(event.type)
         if terminal_status is not None:
             return TurnCompleted(**common, status=terminal_status)

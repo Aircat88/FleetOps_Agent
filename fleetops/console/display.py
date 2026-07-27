@@ -35,6 +35,10 @@ class ConsoleIO:
         self._input = input if input_fn is None else input_fn
         self._transcript = transcript
 
+    @property
+    def transcript_path(self) -> str | None:
+        return str(self._transcript.path) if self._transcript is not None else None
+
     async def read(self, prompt: str) -> str:
         value = await asyncio.to_thread(self._input, prompt)
         self.event("console_input", {"prompt": prompt, "value": value})
@@ -234,6 +238,11 @@ def render_action_plan(plan: ActionPlan) -> str:
     """Render the exact frozen plan without reconstructing executable content."""
 
     value = plan.validated_arguments
+    write_directories = {
+        clause.get("step_id"): clause.get("working_directory")
+        for clause in plan.permission_snapshot.get("clauses", [])
+        if clause.get("stage") == "write"
+    }
     lines = [
         f"目标：{value.get('goal', value.get('summary', '受控变更'))}",
         f"服务：{plan.environment_id}/{value.get('service_id', 'unknown')}",
@@ -252,7 +261,7 @@ def render_action_plan(plan: ActionPlan) -> str:
                 lines.extend(
                     (
                         f"  command: {step.get('command_text', '')}",
-                        f"  cwd: {step.get('working_directory', '')}",
+                        f"  cwd: {write_directories.get(step.get('step_id'), '')}",
                         f"  timeout: {step.get('timeout_seconds')}s",
                     )
                 )

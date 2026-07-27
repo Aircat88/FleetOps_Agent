@@ -8,6 +8,7 @@ ssh:
   username: fleetops
   identity_file: .fleetops/demo/keys/id_ed25519
   known_hosts_file: .fleetops/demo/known_hosts
+  working_directory: /home/fleetops
   connect_timeout_seconds: 5
   command_timeout_seconds: 10
 

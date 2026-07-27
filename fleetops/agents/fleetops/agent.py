@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import json
 
 from fleetops.agent_runtime.agent import AgentDescriptor
 from fleetops.agent_runtime.run_context import RunContext
@@ -14,17 +15,23 @@ from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.agents.fleetops.schemas import CapabilityObservation
+from fleetops.agents.fleetops.convergence import (
+    argument_digest,
+    has_unknown_effect,
+    record_attempt,
+)
+from fleetops.agents.fleetops.run_termination import project_run_termination
 from fleetops.application.services.action_plan_service import (
     ApprovalRecord,
     ExecutionAuthorization,
 )
 from fleetops.agents.fleetops.workflow import build_fleetops_workflow
 from fleetops.application.services.run_audit import RunAuditService
-from fleetops.llm.types import LLMMessage, LLMRole
+from fleetops.llm.types import LLMMessage, LLMRole, LLMToolCall
 from fleetops.tools.core.registry import ToolRegistry
 
 AGENT_ID = "fleetops"
-AGENT_VERSION = "3.1.0"
+AGENT_VERSION = "4.0.0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +131,7 @@ class FleetOpsAgent:
                 "final_answer": None,
                 "error_code": None,
                 "response": None,
+                "tool_attempts": (),
             }
         )
         return await self._run_state(continued, context)
@@ -164,13 +172,29 @@ class FleetOpsAgent:
             status=outcome.result.status,
             summary=outcome.result.summary,
             model_context=model_context,
-            error_code=outcome.result.error.code if outcome.result.error else None,
+            error=self.assembler.project_tool_error(outcome.result.error),
             evidence_refs=outcome.result.evidence_refs,
             truncated=truncated,
         )
         observations = tuple(
             observation if item.call_id == call_id else item
             for item in state.capability_observations
+        )
+        frozen_call = LLMToolCall(
+            id=call_id,
+            name=request.plan.tool_name,
+            arguments_json=json.dumps(
+                request.plan.validated_arguments,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ),
+        )
+        attempts = record_attempt(
+            state.tool_attempts,
+            frozen_call,
+            outcome,
+            argument_digest(frozen_call),
         )
         resumed = state.model_copy(
             update={
@@ -181,8 +205,13 @@ class FleetOpsAgent:
                 ),
                 "awaiting_approval": None,
                 "final_answer": None,
-                "error_code": None,
                 "response": None,
+                "tool_attempts": attempts,
+                "error_code": (
+                    "controlled_execution_unknown"
+                    if has_unknown_effect(outcome)
+                    else None
+                ),
             }
         )
         return await self._run_state(resumed, context)
@@ -191,6 +220,25 @@ class FleetOpsAgent:
         self, state: FleetOpsAgentState, context: RunContext
     ) -> RunOutcome[FleetOpsAgentState]:
         outcome = await self.runtime.run_workflow(self.workflow, state, context)
+        if (
+            outcome.state.response is None
+            and outcome.error_code in {
+                "budget_exceeded",
+                "deadline_insufficient",
+                "model_retry_exhausted",
+            }
+        ):
+            response = project_run_termination(
+                outcome.state,
+                run_id=context.run_id,
+                error_code=outcome.error_code,
+            )
+            outcome = replace(
+                outcome,
+                state=outcome.state.model_copy(
+                    update={"response": response, "error_code": outcome.error_code}
+                ),
+            )
         if self.run_audit is not None:
             response = outcome.state.response
             await self.run_audit.record(

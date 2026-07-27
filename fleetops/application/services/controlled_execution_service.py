@@ -24,9 +24,12 @@ from fleetops.tools.core.types import ToolExecutionContext
 
 
 class ControlledExecutionService:
-    def __init__(self, remote: RemoteAccess, audit: AuditPort) -> None:
+    def __init__(
+        self, remote: RemoteAccess, audit: AuditPort, working_directory: str
+    ) -> None:
         self._remote = remote
         self._audit = audit
+        self._working_directory = working_directory
 
     async def execute(self, plan: Any, context: ToolExecutionContext) -> dict[str, Any]:
         completed: list[str] = []
@@ -64,7 +67,7 @@ class ControlledExecutionService:
                                 step.step_id,
                                 step.command_text,
                                 step.shell_dialect,
-                                step.working_directory,
+                                self._working_directory,
                             ),
                             timeout_seconds=step.timeout_seconds,
                         )

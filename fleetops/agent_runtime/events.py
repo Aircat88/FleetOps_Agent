@@ -26,6 +26,8 @@ class RuntimeEventType(StrEnum):
     RUN_FAILED = "run_failed"
     RUN_CANCELLED = "run_cancelled"
     BUDGET_EXCEEDED = "budget_exceeded"
+    DEADLINE_INSUFFICIENT = "deadline_insufficient"
+    MODEL_RETRY_EXHAUSTED = "model_retry_exhausted"
     USER_INPUT_REQUESTED = "user_input_requested"
     APPROVAL_REQUESTED = "approval_requested"
     ACTION_EXECUTION_STARTED = "action_execution_started"
@@ -43,6 +45,7 @@ class RuntimeEventType(StrEnum):
     TOOL_STARTED = "tool_started"
     TOOL_COMPLETED = "tool_completed"
     TOOL_DENIED = "tool_denied"
+    TOOL_STALLED = "tool_stalled"
     CONTEXT_PACKET_DROPPED = "context_packet_dropped"
     CONTEXT_PROTOCOL_REPAIRED = "context_protocol_repaired"
 

@@ -29,12 +29,15 @@ from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.types import (
     ToolDefinition,
     ToolDirective,
+    ToolErrorCategory,
+    ToolErrorInfo,
     ToolExecutionContext,
     ToolHandlerOutcome,
     ToolOutcome,
     ToolResult,
     ToolRisk,
     ToolTargetKind,
+    ToolValidationIssue,
     UserInputRequest,
 )
 from tests.conftest import make_context
@@ -75,9 +78,33 @@ class LookupTool(FleetOpsTool):
         raise AssertionError("FakeToolRuntime owns execution in these node tests")
 
 
-def registry() -> ToolRegistry:
+class ChangeTool(LookupTool):
+    name = "test_change"
+    description = "Apply one governed test change for workflow contract tests."
+
+    def get_definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            input_model=self.input_model,
+            output_model=self.output_model,
+            read_only=False,
+            concurrency_safe=False,
+            exclusive=True,
+            idempotent=False,
+            risk=ToolRisk.HIGH,
+            timeout_seconds=1,
+            target_kind=ToolTargetKind.NONE,
+        )
+
+
+class ReadOnlyCommandsTool(LookupTool):
+    name = "linux_execute_readonly_commands"
+
+
+def registry(tool: FleetOpsTool | None = None) -> ToolRegistry:
     value = ToolRegistry()
-    value.register(LookupTool())
+    value.register(tool or LookupTool())
     return value.freeze()
 
 
@@ -112,8 +139,13 @@ def spec(names: tuple[str, ...]) -> RunSpec:
     )
 
 
-def make_agent(llm: FakeLLM, runtime: FakeToolRuntime) -> FleetOpsAgent:
-    tools = registry()
+def make_agent(
+    llm: FakeLLM,
+    runtime: FakeToolRuntime,
+    *,
+    tool_registry: ToolRegistry | None = None,
+) -> FleetOpsAgent:
+    tools = tool_registry or registry()
     return FleetOpsAgent.create(
         runtime=AgentRuntime(WorkflowRunner(), llm, runtime),
         tool_names=tools.snapshot().names,
@@ -195,3 +227,148 @@ async def test_admission_rejects_tool_snapshot_mismatch():
         await agent.run(
             FleetOpsRequest(query="question", environment_id="demo"), context
         )
+
+
+def validation_failure() -> ToolResult:
+    return ToolResult.failed(
+        ToolErrorInfo(
+            code="invalid_arguments",
+            category=ToolErrorCategory.VALIDATION,
+            safe_message="Tool arguments failed validation",
+            retryable=True,
+            issues=(
+                ToolValidationIssue(
+                    code="plan_step_id_not_unique",
+                    path=("batches",),
+                    message="step_id must be globally unique",
+                    correction="Give every step a distinct ID.",
+                ),
+            ),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_failed_call_is_not_reexecuted():
+    first = LLMToolCall(
+        id="call-1", name="test_lookup", arguments_json='{"value":1}'
+    )
+    duplicate = LLMToolCall(
+        id="call-2", name="test_lookup", arguments_json='{"value":1}'
+    )
+    llm = FakeLLM(
+        [
+            llm_response(tool_calls=(first,)),
+            llm_response(tool_calls=(duplicate,)),
+            llm_response(text="stopped retrying the same call"),
+        ],
+        capabilities=capabilities(),
+    )
+    tools = FakeToolRuntime([validation_failure()])
+    agent = make_agent(llm, tools)
+    context, _ = make_context(spec=spec(agent.tool_names), run_id="duplicate")
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="inspect", environment_id="demo"), context
+    )
+
+    assert len(tools.calls) == 1
+    assert outcome.state.tool_attempts[-1].error_code == "duplicate_failed_tool_call"
+    duplicate_payload = json.loads(outcome.state.messages[-2].content)
+    assert duplicate_payload["error"]["code"] == "duplicate_failed_tool_call"
+
+
+@pytest.mark.asyncio
+async def test_three_semantically_equal_failures_stop_before_fourth_model_call():
+    calls = tuple(
+        LLMToolCall(
+            id=f"call-{index}",
+            name="test_lookup",
+            arguments_json=json.dumps({"value": index}),
+        )
+        for index in range(1, 4)
+    )
+    llm = FakeLLM(
+        [llm_response(tool_calls=(call,)) for call in calls],
+        capabilities=capabilities(),
+    )
+    tools = FakeToolRuntime([validation_failure() for _ in calls])
+    agent = make_agent(llm, tools)
+    context, _ = make_context(spec=spec(agent.tool_names), run_id="stalled")
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="inspect", environment_id="demo"), context
+    )
+
+    assert len(llm.requests) == 3
+    assert len(tools.calls) == 3
+    assert outcome.state.response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+    assert outcome.state.response.error_code == "agent_stalled_on_tool_validation"
+    assert outcome.state.response.termination.remote_write_state.value == "not_started"
+
+
+@pytest.mark.asyncio
+async def test_write_policy_denial_stops_before_another_model_call():
+    call = LLMToolCall(id="call-denied", name="test_change", arguments_json="{}")
+    denied = ToolResult.denied(
+        ToolErrorInfo(
+            code="write_command_not_allowed",
+            category=ToolErrorCategory.PERMISSION,
+            safe_message="Write command is not allowed",
+            retryable=False,
+        )
+    )
+    llm = FakeLLM(
+        [llm_response(tool_calls=(call,))],
+        capabilities=capabilities(),
+    )
+    tools = FakeToolRuntime([denied])
+    agent = make_agent(llm, tools, tool_registry=registry(ChangeTool()))
+    context, _ = make_context(spec=spec(agent.tool_names), run_id="policy-denied")
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="change", environment_id="demo"), context
+    )
+
+    assert len(llm.requests) == 1
+    assert len(tools.calls) == 1
+    assert outcome.state.response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+    assert outcome.state.response.error_code == "write_command_not_allowed"
+
+
+@pytest.mark.asyncio
+async def test_read_only_investigation_limit_returns_control_to_model():
+    calls = tuple(
+        LLMToolCall(
+            id=f"read-{index}",
+            name="linux_execute_readonly_commands",
+            arguments_json="{}",
+        )
+        for index in range(6)
+    )
+    llm = FakeLLM(
+        [
+            *(llm_response(tool_calls=(call,)) for call in calls),
+            llm_response(text="converged from the collected evidence"),
+        ],
+        capabilities=capabilities(),
+    )
+    tools = FakeToolRuntime(
+        [ToolResult.success(f"observation-{index}") for index in range(5)]
+    )
+    agent = make_agent(llm, tools, tool_registry=registry(ReadOnlyCommandsTool()))
+    context, _ = make_context(spec=spec(agent.tool_names), run_id="bounded-read-only")
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="investigate then act", environment_id="demo"), context
+    )
+
+    assert len(tools.calls) == 5
+    assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
+    assert outcome.state.tool_attempts[-1].error_code == (
+        "read_only_investigation_limit_reached"
+    )
+    projected = json.loads(outcome.state.messages[-2].content)
+    assert projected["error"]["issues"][0]["correction"].startswith(
+        "Use the collected evidence now"
+    )

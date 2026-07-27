@@ -27,11 +27,13 @@ class ScriptedRemote:
 
     def __post_init__(self) -> None:
         self.write_calls: list[tuple[str, str]] = []
+        self.write_directories: list[str] = []
         self.read_calls: list[tuple[str, str]] = []
 
     async def run_shell(self, host_id, command, *, timeout_seconds):
         del timeout_seconds
         self.write_calls.append((host_id, command.command_id))
+        self.write_directories.append(command.working_directory)
         if self.unknown_first_write and len(self.write_calls) == 1:
             return ControlledShellResult(
                 host_id,
@@ -85,7 +87,9 @@ def context() -> ToolExecutionContext:
 @pytest.mark.asyncio
 async def test_canary_verification_failure_stops_before_second_write():
     remote = ScriptedRemote(verification_exit=1)
-    result = await ControlledExecutionService(remote, MemoryAuditPort()).execute(
+    result = await ControlledExecutionService(
+        remote, MemoryAuditPort(), "/home/fleetops"
+    ).execute(
         ExecuteControlledCommandsInput.model_validate(plan_payload()), context()
     )
 
@@ -98,7 +102,9 @@ async def test_canary_verification_failure_stops_before_second_write():
 @pytest.mark.asyncio
 async def test_unknown_canary_is_single_attempt_and_stops_spread():
     remote = ScriptedRemote(unknown_first_write=True)
-    result = await ControlledExecutionService(remote, MemoryAuditPort()).execute(
+    result = await ControlledExecutionService(
+        remote, MemoryAuditPort(), "/home/fleetops"
+    ).execute(
         ExecuteControlledCommandsInput.model_validate(plan_payload()), context()
     )
 
@@ -111,7 +117,9 @@ async def test_unknown_canary_is_single_attempt_and_stops_spread():
 @pytest.mark.asyncio
 async def test_all_targets_run_serially_only_after_canary_verification():
     remote = ScriptedRemote()
-    result = await ControlledExecutionService(remote, MemoryAuditPort()).execute(
+    result = await ControlledExecutionService(
+        remote, MemoryAuditPort(), "/home/fleetops"
+    ).execute(
         ExecuteControlledCommandsInput.model_validate(plan_payload()), context()
     )
 
@@ -121,6 +129,7 @@ async def test_all_targets_run_serially_only_after_canary_verification():
         ("app-01", "write-app-01"),
         ("app-02", "write-app-02"),
     ]
+    assert remote.write_directories == ["/home/fleetops", "/home/fleetops"]
     assert remote.read_calls == [
         ("app-01", "verify-app-01"),
         ("app-02", "verify-app-02"),
@@ -131,7 +140,9 @@ async def test_all_targets_run_serially_only_after_canary_verification():
 async def test_write_step_started_audit_failure_prevents_remote_dispatch():
     remote = ScriptedRemote()
     result = await ControlledExecutionService(
-        remote, MemoryAuditPort(fail_on_event="write_step_started")
+        remote,
+        MemoryAuditPort(fail_on_event="write_step_started"),
+        "/home/fleetops",
     ).execute(ExecuteControlledCommandsInput.model_validate(plan_payload()), context())
 
     assert result["stop_reason"] == "controlled_step_audit_failed"

@@ -6,7 +6,11 @@ import asyncio
 from dataclasses import dataclass
 from typing import Generic, Protocol, TypeVar
 
-from fleetops.agent_runtime.budgets import BudgetExceeded
+from fleetops.agent_runtime.budgets import (
+    BudgetExceeded,
+    DeadlineInsufficient,
+    ModelRetryExhausted,
+)
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.tools.core.runtime import ToolRuntime
@@ -32,6 +36,17 @@ class NodeContext:
     tools: ToolRuntime
     _llm: LLMClient
     _llm_retry: LLMRetryPolicy = LLMRetryPolicy()
+    min_llm_start_seconds: float = 15.0
+    finalization_reserve_seconds: float = 2.0
+    provider_timeout_seconds: float = 60.0
+
+    def __post_init__(self) -> None:
+        if min(
+            self.min_llm_start_seconds,
+            self.finalization_reserve_seconds,
+            self.provider_timeout_seconds,
+        ) <= 0:
+            raise ValueError("LLM timing settings must be positive")
 
     async def call_llm(self, request: LLMRequest) -> LLMResponse:
         run = self.run
@@ -52,6 +67,10 @@ class NodeContext:
         while True:
             run.cancellation.raise_if_cancelled()
             run.budget.check_wall_time()
+            remaining = run.budget.remaining_wall_seconds()
+            required = self.min_llm_start_seconds + self.finalization_reserve_seconds
+            if remaining < required:
+                raise DeadlineInsufficient
             run.budget.consume_llm_call()
             await run.events.emit(
                 RuntimeEventType.LLM_STARTED,
@@ -63,23 +82,48 @@ class NodeContext:
                 },
             )
             try:
-                response = await self._llm.generate(request)
+                deadline_timeout = remaining - self.finalization_reserve_seconds
+                timeout = min(
+                    self.provider_timeout_seconds,
+                    deadline_timeout,
+                )
+                response = await asyncio.wait_for(
+                    self._llm.generate(request), timeout=timeout
+                )
             except asyncio.CancelledError:
                 raise
+            except TimeoutError as exc:
+                await run.events.emit(
+                    RuntimeEventType.LLM_FAILED,
+                    {
+                        "category": "timeout",
+                        "status_code": None,
+                        "attempt": attempt,
+                        "will_retry": False,
+                    },
+                )
+                if deadline_timeout < self.provider_timeout_seconds:
+                    raise DeadlineInsufficient from exc
+                raise ModelRetryExhausted from exc
             except LLMCallError as exc:
                 retry_number = attempt
                 delay = self._llm_retry.delay_for(exc.info, retry_number)
+                deadline_blocked = (
+                    delay is not None and delay > self._retry_wait_available()
+                )
                 await run.events.emit(
                     RuntimeEventType.LLM_FAILED,
                     {
                         "category": exc.info.category.value,
                         "status_code": exc.info.status_code,
                         "attempt": attempt,
-                        "will_retry": delay is not None,
+                        "will_retry": delay is not None and not deadline_blocked,
                     },
                 )
+                if deadline_blocked:
+                    raise DeadlineInsufficient from exc
                 if delay is None:
-                    raise
+                    raise ModelRetryExhausted from exc
                 await run.events.emit(
                     RuntimeEventType.LLM_RETRY_WAIT_STARTED,
                     {
@@ -107,7 +151,10 @@ class NodeContext:
         run = self.run
         run.cancellation.raise_if_cancelled()
         run.budget.check_wall_time()
-        wait_seconds = min(delay, run.budget.remaining_wall_seconds())
+        available = self._retry_wait_available()
+        if available <= 0 or delay > available:
+            raise DeadlineInsufficient
+        wait_seconds = delay
         if wait_seconds <= 0:
             run.budget.check_wall_time()
             return
@@ -117,6 +164,11 @@ class NodeContext:
             run.budget.check_wall_time()
             return
         run.cancellation.raise_if_cancelled()
+
+    def _retry_wait_available(self) -> float:
+        return self.run.budget.remaining_wall_seconds() - (
+            self.min_llm_start_seconds + self.finalization_reserve_seconds
+        )
 
     async def _emit_llm_completed(
         self, response: LLMResponse, token_count: int, *, over_budget: bool

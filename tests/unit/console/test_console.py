@@ -54,9 +54,9 @@ def _plan() -> ActionPlan:
                     "target_ids": ["app-01"],
                     "write_steps": [
                         {
+                            "step_id": "restart-app-01",
                             "target_id": "app-01",
                             "command_text": "exact command --arg",
-                            "working_directory": "/home/fleetops",
                             "timeout_seconds": 10,
                         }
                     ],
@@ -70,10 +70,19 @@ def _plan() -> ActionPlan:
                 }
             ],
         },
-        permission_snapshot={},
+        permission_snapshot={
+            "clauses": [
+                {
+                    "stage": "write",
+                    "step_id": "restart-app-01",
+                    "working_directory": "/home/fleetops",
+                }
+            ]
+        },
         tool_schema_hash="1" * 64,
         policy_version="policy-v1",
         executor_version="executor-v1",
+        policy_rule_ids=("rule-1",),
         action_plan_hash="2" * 64,
     )
 

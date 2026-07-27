@@ -6,9 +6,10 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from fleetops.application.ports.policy import PolicyDisposition
+from fleetops.application.ports.policy import PlanStage, PolicyDisposition
 from fleetops.application.services.inventory_service import InventoryService
 from fleetops.application.services.permission_service import (
+    CapabilityAnalysisError,
     FleetOpsPermissionRequestFactory,
     FleetOpsPolicy,
 )
@@ -30,6 +31,9 @@ from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.testing.fake_event_sink import MemoryEventSink
 from fleetops.testing.fake_ports import FakeRedactor, MemoryAuditPort, MemoryEvidencePort
+from fleetops.testing.fake_ports import StaticPolicy
+from fleetops.agents.fleetops.context import FleetOpsContextAssembler
+from fleetops.config.context import ContextSettings
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.tools.core.types import ToolCallIntent, ToolDirective, ToolStatus
@@ -46,8 +50,7 @@ def plan_payload() -> dict:
                 {
                     "step_id": f"write-{target_id}",
                     "target_id": target_id,
-                    "command_text": "supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
-                    "working_directory": "/home/fleetops",
+                    "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
                     "timeout_seconds": 10,
                     "purpose": "restart the discovered service manager entry",
                     "expected_effect": "order-service receives a lifecycle restart",
@@ -81,12 +84,61 @@ def inventory() -> InventoryService:
     )
 
 
-def test_schema_freezes_complete_canary_plan_and_rejects_invalid_shape():
+async def validation_outcome(arguments_json: str):
+    source = inventory()
+    tool = ExecuteControlledCommandsTool(
+        ControlledExecutionService(  # type: ignore[arg-type]
+            object(), MemoryAuditPort(), "/home/fleetops"
+        )
+    )
+    registry = ToolRegistry()
+    registry.register(tool)
+    registry.freeze()
+    policy = StaticPolicy()
+    runtime = ToolRuntime(
+        registry,
+        policy,
+        InventoryTargetResolver(source),
+        MemoryAuditPort(),
+        MemoryEvidencePort(),
+        FakeRedactor(),
+        environment_id="demo",
+        max_concurrent_tools=1,
+        permission_requests=FleetOpsPermissionRequestFactory(
+            TreeSitterBashParser(), policy_version=policy.version, inventory=source
+        ),
+        action_plans=ActionPlanService(),
+        approvals=ApprovalService(),
+    )
+    context = RunContext.create(
+        actor_id="fleetops-console",
+        spec=RunSpec(
+            agent_id="fleetops",
+            agent_version="test",
+            workflow_id="test",
+            workflow_version="test",
+            environment_id="demo",
+            model_id="fake",
+            tool_names=(tool.name,),
+            prompt_version="test",
+            policy_version=policy.version,
+        ),
+        budget=BudgetTracker(BudgetLimits()),
+        event_sink=MemoryEventSink(),
+    )
+    return (
+        await runtime.invoke_many(
+            (ToolCallIntent("invalid", tool.name, arguments_json),), context
+        )
+    )[0]
+
+
+def test_schema_freezes_complete_canary_plan_and_rejects_model_supplied_cwd():
     value = ExecuteControlledCommandsInput.model_validate(plan_payload())
     assert value.batches[0].target_ids == ("app-01",)
 
     invalid = plan_payload()
-    invalid["batches"][0]["write_steps"][0]["working_directory"] = "relative"
+    invalid["batches"][0]["write_steps"][0]["working_directory"] = "/"
     with pytest.raises(ValidationError):
         ExecuteControlledCommandsInput.model_validate(invalid)
 
@@ -94,6 +146,62 @@ def test_schema_freezes_complete_canary_plan_and_rejects_invalid_shape():
     missing_verification["batches"][0]["verification_steps"] = []
     with pytest.raises(ValidationError):
         ExecuteControlledCommandsInput.model_validate(missing_verification)
+
+
+@pytest.mark.asyncio
+async def test_runtime_projects_safe_stable_plan_validation_issue():
+    payload = plan_payload()
+    payload["batches"][1]["verification_steps"][0]["step_id"] = "write-app-01"
+    outcome = await validation_outcome(json.dumps(payload))
+
+    assert outcome.result.error.code == "invalid_arguments"
+    assert outcome.result.error.retryable is True
+    assert [issue.code for issue in outcome.result.error.issues] == [
+        "plan_step_id_not_unique"
+    ]
+    model_context, _ = FleetOpsContextAssembler(ContextSettings()).project_tool_outcome(
+        outcome
+    )
+    projected = json.loads(model_context)
+    assert projected["error"]["issues"][0]["correction"]
+    assert "supervisorctl" not in model_context
+    assert "errors.pydantic.dev" not in model_context
+
+
+@pytest.mark.asyncio
+async def test_json_field_and_issue_limits_have_distinct_codes():
+    malformed = await validation_outcome("{")
+    missing = await validation_outcome("{}")
+    extra_payload = plan_payload()
+    extra_payload["unexpected"] = "secret command text"
+    extra = await validation_outcome(json.dumps(extra_payload))
+
+    assert malformed.result.error.code == "invalid_json"
+    assert malformed.result.error.issues[0].code == "invalid_json"
+    assert missing.result.error.code == "invalid_arguments"
+    assert len(missing.result.error.issues) == 5
+    assert {issue.code for issue in missing.result.error.issues} == {"missing_field"}
+    assert extra.result.error.issues[0].code == "extra_field_not_allowed"
+    assert extra.result.error.issues[0].path == ("*",)
+    assert "secret command text" not in extra.result.error.issues[0].message
+
+
+def test_tool_contract_exposes_plan_invariants_in_description_and_schema():
+    tool = ExecuteControlledCommandsTool(
+        ControlledExecutionService(  # type: ignore[arg-type]
+            object(), MemoryAuditPort(), "/home/fleetops"
+        )
+    )
+    spec = tool.get_llm_spec()
+
+    assert "globally unique" in spec.description
+    assert "x-fleetops-invariants" in spec.input_schema
+    assert any(
+        "step_id" in invariant
+        for invariant in spec.input_schema["x-fleetops-invariants"]
+    )
+    write_step_schema = spec.input_schema["$defs"]["ControlledWriteStep"]
+    assert "working_directory" not in write_step_schema["properties"]
 
 
 @pytest.mark.asyncio
@@ -107,7 +215,9 @@ async def test_controlled_plan_enters_normalized_permission_and_demo_policy():
         rules=config.command_rules(),
     )
     tool = ExecuteControlledCommandsTool(
-        ControlledExecutionService(object(), MemoryAuditPort())  # type: ignore[arg-type]
+        ControlledExecutionService(  # type: ignore[arg-type]
+            object(), MemoryAuditPort(), "/home/fleetops"
+        )
     )
     value = ExecuteControlledCommandsInput.model_validate(plan_payload())
     request = FleetOpsPermissionRequestFactory(
@@ -128,9 +238,17 @@ async def test_controlled_plan_enters_normalized_permission_and_demo_policy():
     decision = await policy.evaluate(request)
 
     assert request.service_ids == ("order-service",)
-    assert request.working_directories == ("/home/fleetops",)
+    assert {clause.stage for clause in request.clauses} == {
+        PlanStage.WRITE,
+        PlanStage.VERIFICATION,
+    }
+    assert {
+        clause.working_directory
+        for clause in request.clauses
+        if clause.stage is PlanStage.WRITE
+    } == {"/home/fleetops"}
     assert request.inventory_snapshot_id == source.snapshot_id
-    assert request.timeout_seconds == 10
+    assert max(clause.timeout_seconds for clause in request.clauses) == 10
     assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
 
     production = FleetOpsPolicy(
@@ -163,7 +281,6 @@ async def test_unlisted_sudo_command_is_denied_by_declarative_policy():
                     "step_id": "write-gateway",
                     "target_id": "gateway-01",
                     "command_text": "sudo -n /usr/bin/id",
-                    "working_directory": "/home/fleetops",
                     "timeout_seconds": 10,
                     "purpose": "attempt an unlisted sudo command",
                     "expected_effect": "none",
@@ -188,7 +305,9 @@ async def test_unlisted_sudo_command_is_denied_by_declarative_policy():
         actor_id="fleetops-console",
         environment_id="demo",
         protocol=ExecuteControlledCommandsTool(
-            ControlledExecutionService(object(), MemoryAuditPort())  # type: ignore[arg-type]
+            ControlledExecutionService(  # type: ignore[arg-type]
+                object(), MemoryAuditPort(), "/home/fleetops"
+            )
         ).get_definition().protocol,
         target_ids=value.target_ids,
         validated_input=value,
@@ -199,7 +318,45 @@ async def test_unlisted_sudo_command_is_denied_by_declarative_policy():
         tool_name="linux_execute_controlled_commands",
         tool_schema_hash="0" * 64,
     )
-    assert (await policy.evaluate(request)).disposition is PolicyDisposition.DENY
+    decision = await policy.evaluate(request)
+    assert decision.disposition is PolicyDisposition.DENY
+    assert decision.stage is PlanStage.WRITE
+    assert decision.step_id == "write-gateway"
+    assert decision.target_id == "gateway-01"
+
+
+def test_mutating_verification_is_rejected_with_stage_specific_code():
+    source = inventory()
+    payload = plan_payload()
+    payload["batches"][0]["verification_steps"][0]["argv"] = [
+        "rm",
+        "/tmp/service",
+    ]
+    value = ExecuteControlledCommandsInput.model_validate(payload)
+    tool = ExecuteControlledCommandsTool(
+        ControlledExecutionService(  # type: ignore[arg-type]
+            object(), MemoryAuditPort(), "/home/fleetops"
+        )
+    )
+
+    with pytest.raises(CapabilityAnalysisError) as caught:
+        FleetOpsPermissionRequestFactory(
+            TreeSitterBashParser(), policy_version="policy-v1", inventory=source
+        ).build(
+            actor_id="fleetops-console",
+            environment_id="demo",
+            protocol=tool.get_definition().protocol,
+            target_ids=value.target_ids,
+            validated_input=value,
+            read_only=False,
+            risk="high",
+            timeout_seconds=110,
+            concurrency_safe=False,
+            tool_name=tool.name,
+            tool_schema_hash=tool.get_definition().schema_hash,
+        )
+
+    assert caught.value.code == "verification_command_not_allowed"
 
 
 @pytest.mark.asyncio
@@ -216,7 +373,9 @@ async def test_non_inventory_service_target_is_rejected_by_governance():
             actor_id="fleetops-console",
             environment_id="demo",
             protocol=ExecuteControlledCommandsTool(
-                ControlledExecutionService(object(), MemoryAuditPort())  # type: ignore[arg-type]
+                ControlledExecutionService(  # type: ignore[arg-type]
+                    object(), MemoryAuditPort(), "/home/fleetops"
+                )
             ).get_definition().protocol,
             target_ids=value.target_ids,
             validated_input=value,
@@ -266,7 +425,9 @@ async def test_runtime_freezes_then_executes_same_plan_with_full_correlation_and
     remote = RuntimeRemote()
     audit = MemoryAuditPort()
     evidence = MemoryEvidencePort()
-    tool = ExecuteControlledCommandsTool(ControlledExecutionService(remote, audit))
+    tool = ExecuteControlledCommandsTool(
+        ControlledExecutionService(remote, audit, "/home/fleetops")
+    )
     registry = ToolRegistry()
     registry.register(tool)
     registry.freeze()
@@ -321,7 +482,16 @@ async def test_runtime_freezes_then_executes_same_plan_with_full_correlation_and
     assert remote.write_calls == 0
     plan = proposal.directive_payload.plan
     assert plan.inventory_snapshot_id == source.snapshot_id
-    assert plan.policy_rule_id == "demo_order_supervisor_requires_approval"
+    assert plan.policy_rule_ids == ("demo_order_supervisor_requires_approval",)
+    assert {
+        (item["stage"], item["batch_id"], item["step_id"], item["target_id"])
+        for item in plan.permission_snapshot["clauses"]
+    } == {
+        ("write", "canary", "write-app-01", "app-01"),
+        ("verification", "canary", "verify-app-01", "app-01"),
+        ("write", "remaining", "write-app-02", "app-02"),
+        ("verification", "remaining", "verify-app-02", "app-02"),
+    }
     approval, authorization = await runtime.approve_plan(
         plan,
         actor_id="fleetops-console",

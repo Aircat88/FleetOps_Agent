@@ -1,0 +1,83 @@
+"""Project expected runtime stops into one safe FleetOps product response."""
+
+from __future__ import annotations
+
+from fleetops.agents.fleetops.schemas import (
+    FleetOpsResponse,
+    FleetOpsResponseStatus,
+    RemoteWriteState,
+    RunTerminationPayload,
+)
+from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.tools.builtin.linux_execute_controlled_commands import TOOL_NAME
+from fleetops.tools.core.types import ToolStatus
+
+
+def project_run_termination(
+    state: FleetOpsAgentState,
+    *,
+    run_id: str,
+    error_code: str,
+) -> FleetOpsResponse:
+    remote_write_state = _remote_write_state(state, error_code)
+    controlled_attempts = tuple(
+        attempt for attempt in state.tool_attempts if attempt.tool_name == TOOL_NAME
+    )
+    return FleetOpsResponse(
+        status=FleetOpsResponseStatus.UNABLE_TO_COMPLETE,
+        answer=_answer(error_code, run_id, remote_write_state),
+        evidence_refs=state.evidence_refs,
+        capability_observations=state.capability_observations,
+        error_code=error_code,
+        termination=RunTerminationPayload(
+            run_id=run_id,
+            action_plan_created=(
+                state.awaiting_approval is not None
+                or any(
+                    attempt.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
+                    for attempt in controlled_attempts
+                )
+            ),
+            remote_write_state=remote_write_state,
+        ),
+    )
+
+
+def _remote_write_state(
+    state: FleetOpsAgentState, error_code: str
+) -> RemoteWriteState:
+    if error_code == "controlled_execution_unknown":
+        return RemoteWriteState.UNKNOWN
+    controlled = tuple(
+        attempt for attempt in state.tool_attempts if attempt.tool_name == TOOL_NAME
+    )
+    if (
+        controlled
+        and state.awaiting_approval is None
+        and controlled[-1].status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
+    ):
+        return RemoteWriteState.COMPLETED
+    return RemoteWriteState.NOT_STARTED
+
+
+def _answer(
+    error_code: str,
+    run_id: str,
+    remote_write_state: RemoteWriteState,
+) -> str:
+    if remote_write_state is RemoteWriteState.UNKNOWN:
+        reason = (
+            "受控动作结果未知，系统已停止后续批次并禁止自动重放；"
+            "请先执行只读核验。"
+        )
+    elif error_code == "agent_stalled_on_tool_validation":
+        reason = "工具参数在同一校验约束上连续失败，系统已安全停止。"
+    elif error_code in {"budget_exceeded", "deadline_insufficient"}:
+        reason = "本次运行因预算不足而安全停止，未继续启动新的模型调用。"
+    elif error_code == "model_retry_exhausted":
+        reason = "模型服务重试已耗尽，本次运行已安全停止。"
+    elif error_code == "write_command_not_allowed":
+        reason = "受控写计划被策略拒绝，系统已停止且未尝试替代写命令。"
+    else:
+        reason = "无法可靠完成当前请求，本次运行已安全停止。"
+    return f"{reason}\n错误码：{error_code}\nRun ID：{run_id}"

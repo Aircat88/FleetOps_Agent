@@ -33,7 +33,7 @@ class ActionPlan(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     plan_id: str = Field(min_length=1)
-    plan_version: str = "2"
+    plan_version: str = "action-plan-v3"
     created_at: datetime
     expires_at: datetime
     actor_id: str = Field(min_length=1)
@@ -52,7 +52,7 @@ class ActionPlan(BaseModel):
     policy_version: str = Field(min_length=1)
     executor_version: str = Field(min_length=1)
     inventory_snapshot_id: str | None = None
-    policy_rule_id: str = Field(default="legacy_requires_approval", min_length=1)
+    policy_rule_ids: tuple[str, ...] = Field(min_length=1)
     policy_disposition: str = Field(default="require_approval", pattern="^require_approval$")
     action_plan_hash: str = Field(min_length=64, max_length=64)
 
@@ -144,7 +144,7 @@ class ApprovalError(RuntimeError):
 
 
 class ActionPlanService:
-    version = "action-plan-v2"
+    version = "action-plan-v3"
 
     def __init__(
         self,
@@ -197,7 +197,7 @@ class ActionPlanService:
             policy_version=permission.policy_version,
             executor_version=permission.executor_version,
             inventory_snapshot_id=permission.inventory_snapshot_id,
-            policy_rule_id=decision.reason_code,
+            policy_rule_ids=decision.matched_rule_ids,
             policy_disposition=decision.disposition.value,
         )
         provisional = ActionPlan(**payload, action_plan_hash="0" * 64)

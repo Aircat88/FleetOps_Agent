@@ -4,7 +4,7 @@
 >
 > 产品阶段：面向秋招作品的两个月 MVP
 >
-> 当前里程碑：Phase 0～2.5、阶段间硬化和 Phase 3 前置重构已完成；当前实施 Phase 3 首个受控写闭环
+> 当前里程碑：Phase 0～3 已完成；下一阶段为 Phase 4 评测与作品化
 >
 > 最近更新：2026-07-27
 >
@@ -421,7 +421,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图与文档索引
 
-Phase 0～2.5、阶段间硬化和 Phase 3 开工前置重构均已完成；当前进入 Phase 3 受控执行。阶段状态以本节为准，数据结构、实现步骤和验收证据只在对应具体设计文档维护。
+Phase 0～3 均已完成；下一阶段为 Phase 4 评测与作品化。阶段状态以本节为准，数据结构、实现步骤和验收证据只在对应具体设计文档维护。
 
 ### 9.1 新任务阅读规则
 
@@ -437,8 +437,8 @@ Phase 0～2.5、阶段间硬化和 Phase 3 开工前置重构均已完成；当�
 | Phase 2.5 Session v1（已完成） | [Session 实施](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)、[技术流程评审](../具体设计文档/Phase%202.5%20Session%20v1/FLEETOPS_PHASE2_5_TECHNICAL_FLOW_REVIEW.md)、[nanobot 路线图第 5 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#5-phase-25session-v1-收口已完成) | 内存 Session、revision/CAS、跨 Run 续接、身份与环境绑定、审计关联；不引入持久化和消息队列 |
 | Phase 2.5 后短硬化（已完成） | [nanobot 路线图第 6、12 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#6-phase-25-完成后的短硬化窗口已完成) | Context 自愈、LLM 有界重试、类型化产品事件和参考模板改造边界 |
 | Phase 3 开工前置重构（已完成） | [成熟 Agent 命令执行升级方案第 6 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites) | Schema/Policy 分离、Shell AST、PermissionRequest、两阶段 Runtime、冻结计划、一次性授权、unknown 与低权限环境 |
-| Phase 3 受控执行（当前） | [Phase 3 实施指南](../具体设计文档/Phase%203%20受控执行/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、[成熟方案第 7 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[Session 第 25 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#25-phase-3-如何复用-session-v1)、[nanobot 第 7 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#7-phase-3受控写操作闭环) | 通用受控 Shell、动态精确命令、计划冻结审批、canary、恢复验证、失败/unknown 收口和全过程审计 |
-| Phase 4 评测与作品化 | [成熟方案第 8 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase4-evaluation)、[nanobot 第 8 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#8-phase-4评测可靠性和作品化) | 命令生成质量、安全治理、对比基线、故障注入、CLI 反馈、威胁模型和可重复评测 |
+| Phase 3 受控执行（已完成） | [Phase 3 实施指南](../具体设计文档/Phase%203%20受控执行/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、[成熟方案第 7 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[Session 第 25 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#25-phase-3-如何复用-session-v1)、[nanobot 第 7 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#7-phase-3受控写操作闭环)、[OpenCode 源码研究与修复设计](../具体设计文档/Phase%203%20受控执行/OPENCODE_SOURCE_RESEARCH_AND_FLEETOPS_REMEDIATION_DESIGN_20260727.md) | 通用受控 Shell、动态精确命令、计划冻结审批、canary、恢复验证、失败/unknown 收口和全过程审计 |
+| Phase 4 评测与作品化（下一阶段） | [成熟方案第 8 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase4-evaluation)、[nanobot 第 8 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#8-phase-4评测可靠性和作品化) | 命令生成质量、安全治理、对比基线、故障注入、CLI 反馈、威胁模型和可重复评测 |
 | MVP 后持久化与产品化 | [成熟方案第 9 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#post-mvp-evolution)、[Session 第 26 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#26-mvp-后持久化演进)、[nanobot 第 9～12 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#9-mvp-后持久-session-与恢复) | 持久审批恢复和按协议/信任边界扩展 Patch、SQL、HTTP/API、平台 SDK；不按业务动作扩展 Tool |
 
 跨阶段文档只存放在首要责任阶段，其他阶段通过章节链接复用，不复制文件。阶段评审记录与其评审对象归档在同一目录。
@@ -451,9 +451,15 @@ Phase 0～2.5、阶段间硬化和 Phase 3 开工前置重构均已完成；当�
 | Phase 2 | 已完成 | 单一 Reason → Tool → Reason 主循环、原生 Tool Calling 和动态只读调查 |
 | Phase 2.5 与短硬化 | 已完成 | 内存 Session、统一 ToolRuntime、Context 自愈、重试和类型化事件；不做跨进程恢复 |
 | Phase 3 前置重构 | 已完成 | 写操作治理底座和开工门禁；不单独形成业务能力 |
-| Phase 3 | 当前 | 测试环境完成一个通用受控写闭环；生产环境只读，不新增专用业务动作 Tool |
+| Phase 3 | 已完成 | 测试环境完成一个通用受控写闭环；生产环境只读，不新增专用业务动作 Tool |
 | Phase 4 | 待开始 | 可重复故障评测、基线对比、CLI Demo、威胁模型和作品化 |
 | MVP 后 | 待规划 | RAG、事件记忆、持久恢复和新协议能力；不得反向阻塞 MVP |
+
+### 9.3 Phase 3 收口记录（2026-07-27）
+
+本阶段在完成受控执行初版后，进一步研究 OpenCode 源码（参考提交 `bc2d3df05f882dcc3291208e69881e625fd55c31`），并按“权限拒绝终止 Agent 循环、Provider 重试与模型纠错分离、Tool Call/Result 成对保留、上下文确定性压缩”的思路进行替换式重构，不保留旧执行分支或兼容层。详见 [OpenCode 源码研究与 FleetOps 修复设计](../具体设计文档/Phase%203%20受控执行/OPENCODE_SOURCE_RESEARCH_AND_FLEETOPS_REMEDIATION_DESIGN_20260727.md)。
+
+收口重构解决了受控写 Policy 拒绝后继续尝试、模型猜测工作目录、上下文伪压缩、截止时间与 Provider 重试错误混淆、策略错误缺少安全定位和只读调查不收敛等根因；受控命令改为确认过的绝对路径，工作目录由可信 Inventory 注入并随权限快照冻结。最终通过全量自动化测试、真实 Docker/SSH 集成测试和真实模型端到端验收：模型调查 Supervisor 部署与当前状态，生成计划哈希，等待人工批准，先重启并验证 app-01 的新进程、服务状态和监听端口，再处理 app-02，两个批次均成功并生成 Evidence。由此 Phase 3 的通用受控写闭环判定为已完成；外部模型服务的偶发超时作为运行风险进入 Phase 4 评测，不阻塞本阶段收口。
 
 ## 10. MVP 完成定义
 

@@ -7,7 +7,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from fleetops.tools.core.types import ToolDirective, ToolStatus, UserInputRequest
+from fleetops.tools.core.types import (
+    ToolDirective,
+    ToolErrorCategory,
+    ToolStatus,
+    UserInputRequest,
+)
 from fleetops.application.services.action_plan_service import ApprovalRequest
 
 
@@ -52,7 +57,7 @@ class CapabilityObservation(BaseModel):
     status: ToolStatus
     summary: str
     model_context: str
-    error_code: str | None = None
+    error: ToolErrorPayload | None = None
     evidence_refs: tuple[str, ...] = ()
     truncated: bool = False
 
@@ -62,6 +67,20 @@ class FleetOpsResponseStatus(StrEnum):
     NEEDS_USER_INPUT = "needs_user_input"
     NEEDS_APPROVAL = "needs_approval"
     UNABLE_TO_COMPLETE = "unable_to_complete"
+
+
+class RemoteWriteState(StrEnum):
+    NOT_STARTED = "not_started"
+    COMPLETED = "completed"
+    UNKNOWN = "unknown"
+
+
+class RunTerminationPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str = Field(min_length=1)
+    action_plan_created: bool
+    remote_write_state: RemoteWriteState
 
 
 class FleetOpsResponse(BaseModel):
@@ -74,6 +93,7 @@ class FleetOpsResponse(BaseModel):
     evidence_refs: tuple[str, ...] = ()
     capability_observations: tuple[CapabilityObservation, ...] = ()
     error_code: str | None = None
+    termination: RunTerminationPayload | None = None
 
     @model_validator(mode="after")
     def validate_status_payload(self) -> FleetOpsResponse:
@@ -98,11 +118,33 @@ class FleetOpsResponse(BaseModel):
         ):
             raise ValueError("terminal responses require only an answer")
         if self.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE:
-            if self.error_code is None:
-                raise ValueError("unable_to_complete requires an error code")
-        elif self.error_code is not None:
-            raise ValueError("only unable_to_complete may expose an error code")
+            if self.error_code is None or self.termination is None:
+                raise ValueError("unable_to_complete requires error and termination details")
+        elif self.error_code is not None or self.termination is not None:
+            raise ValueError("only unable_to_complete may expose termination details")
         return self
+
+
+class ToolValidationIssuePayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code: str = Field(min_length=1, max_length=256)
+    path: tuple[str | int, ...] = Field(max_length=12)
+    message: str = Field(min_length=1, max_length=256)
+    correction: str | None = Field(default=None, max_length=256)
+
+
+class ToolErrorPayload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code: str = Field(min_length=1)
+    category: ToolErrorCategory
+    retryable: bool
+    issues: tuple[ToolValidationIssuePayload, ...] = Field(default=(), max_length=5)
+    stage: str | None = None
+    batch_id: str | None = None
+    step_id: str | None = None
+    target_id: str | None = None
 
 
 class CapabilityResultPayload(BaseModel):
@@ -114,5 +156,5 @@ class CapabilityResultPayload(BaseModel):
     directive: ToolDirective
     summary: str
     data: dict[str, Any] = Field(default_factory=dict)
-    error_code: str | None = None
+    error: ToolErrorPayload | None = None
     evidence_refs: tuple[str, ...] = ()

@@ -102,3 +102,23 @@ async def test_runtime_projection_produces_typed_safe_correlated_events():
     assert "secret-model" not in serialized
     assert "must not appear" not in serialized
     assert "secret output" not in serialized
+
+
+@pytest.mark.parametrize(
+    ("event_type", "status"),
+    [
+        (RuntimeEventType.DEADLINE_INSUFFICIENT, "deadline_insufficient"),
+        (RuntimeEventType.MODEL_RETRY_EXHAUSTED, "model_retry_exhausted"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_expected_runtime_stop_projects_to_terminal_product_event(
+    event_type, status
+):
+    sink = MemoryProductSink()
+    projector = RuntimeProductEventProjector("s-1", sink)
+
+    await projector.emit(runtime_event(event_type, 1))
+
+    assert isinstance(sink.events[0], TurnCompleted)
+    assert sink.events[0].status == status

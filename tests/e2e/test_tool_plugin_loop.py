@@ -58,7 +58,13 @@ def build_agent(responses):
     config = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
     registry = ToolLoader().load(
         config.tools,
-        ToolDependencies(source, remote, ControlledExecutionService(remote, audit)),
+        ToolDependencies(
+            source,
+            remote,
+            ControlledExecutionService(
+                remote, audit, source.inventory.ssh.working_directory
+            ),
+        ),
     )
     llm = FakeLLM(
         responses,
@@ -275,7 +281,7 @@ async def test_dangerous_rejection_enters_history_before_final_answer():
 
     payload = json.loads(outcome.state.messages[-2].content)
     assert payload["status"] == "denied"
-    assert payload["error_code"] == "command_not_allowed"
+    assert payload["error"]["code"] == "command_not_allowed"
     assert llm.requests[1].messages[-1].role.value == "tool"
     assert remote.calls == []
 

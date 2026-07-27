@@ -275,7 +275,7 @@ async def test_llm_usage_over_budget_emits_completed_once_then_raises():
         max_steps=2,
         max_llm_calls=1,
         max_tool_calls=1,
-        max_wall_seconds=10,
+        max_wall_seconds=20,
         max_tokens=5,
     )
     _, sink, node_context = context_for(

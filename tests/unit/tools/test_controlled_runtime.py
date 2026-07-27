@@ -5,11 +5,16 @@ import json
 from pathlib import Path
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 
 from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
-from fleetops.application.ports.policy import CapabilityProtocol, PolicyDecision, PolicyDisposition
+from fleetops.application.ports.policy import (
+    CapabilityProtocol,
+    PlanStage,
+    PolicyDecision,
+    PolicyDisposition,
+)
 from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalError, ApprovalService
 from fleetops.application.services.inventory_service import InventoryService, InventoryTargetResolver
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
@@ -31,20 +36,9 @@ from fleetops.tools.core.types import (
     ToolStatus,
     ToolTargetKind,
 )
-
-
-class ControlledCommand(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    target_ids: tuple[str, ...] = Field(min_length=1)
-    shell_dialect: str = "bash"
-    command_text: str = Field(min_length=1)
-    purpose: str = Field(min_length=1)
-
-
-class ControlledInput(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    target_ids: tuple[str, ...] = Field(min_length=1)
-    commands: tuple[ControlledCommand, ...] = Field(min_length=1)
+from fleetops.tools.builtin.linux_execute_controlled_commands import (
+    ExecuteControlledCommandsInput,
+)
 
 
 class ControlledOutput(BaseModel):
@@ -54,7 +48,7 @@ class ControlledOutput(BaseModel):
 class RecordingWriteTool(FleetOpsTool):
     name = "linux_controlled_test"
     description = "Test-only generic controlled Shell capability"
-    input_model = ControlledInput
+    input_model = ExecuteControlledCommandsInput
     output_model = ControlledOutput
 
     def __init__(self) -> None:
@@ -88,7 +82,7 @@ class RecordingWriteTool(FleetOpsTool):
         )
 
 
-def setup_runtime(*, audit=None):
+def setup_runtime(*, audit=None, decision: PolicyDecision | None = None):
     inventory = InventoryService(
         YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
     )
@@ -97,10 +91,11 @@ def setup_runtime(*, audit=None):
     registry.register(tool)
     registry.freeze()
     policy = StaticPolicy(
-        PolicyDecision(
+        decision or PolicyDecision(
             PolicyDisposition.REQUIRE_APPROVAL,
             "write_requires_approval",
             "Exact plan requires approval",
+            ("write_requires_approval",),
         )
     )
     approvals = ApprovalService()
@@ -114,7 +109,7 @@ def setup_runtime(*, audit=None):
         environment_id="demo",
         max_concurrent_tools=2,
         permission_requests=FleetOpsPermissionRequestFactory(
-            TreeSitterBashParser(), policy_version=policy.version
+            TreeSitterBashParser(), policy_version=policy.version, inventory=inventory
         ),
         action_plans=ActionPlanService(),
         approvals=approvals,
@@ -140,18 +135,63 @@ def setup_runtime(*, audit=None):
     )
     arguments = json.dumps(
         {
+            "goal": "restore service",
+            "summary": "restart one canary",
+            "service_id": "order-service",
             "target_ids": ["app-01"],
-            "commands": [
+            "expected_impact": "brief interruption",
+            "batches": [
                 {
+                    "batch_id": "canary",
                     "target_ids": ["app-01"],
-                    "shell_dialect": "bash",
-                    "command_text": "supervisorctl restart order-service",
-                    "purpose": "restart the unhealthy service",
+                    "write_steps": [
+                        {
+                            "step_id": "change-app-01",
+                            "target_id": "app-01",
+                            "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                            "timeout_seconds": 10,
+                            "purpose": "restart the unhealthy service",
+                            "expected_effect": "service restarts",
+                        }
+                    ],
+                    "verification_steps": [
+                        {
+                            "step_id": "verify-app-01",
+                            "target_id": "app-01",
+                            "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
+                            "timeout_seconds": 5,
+                            "purpose": "verify service process",
+                            "assertion": {"expected_exit_status": 0},
+                        }
+                    ],
                 }
             ],
         }
     )
     return runtime, tool, context, ToolCallIntent("write-1", tool.name, arguments)
+
+
+@pytest.mark.asyncio
+async def test_policy_denial_exposes_only_safe_step_location():
+    decision = PolicyDecision(
+        PolicyDisposition.DENY,
+        "write_command_not_allowed",
+        "Write command is not allowed",
+        stage=PlanStage.WRITE,
+        batch_id="canary",
+        step_id="change-app-01",
+        target_id="app-01",
+    )
+    runtime, tool, context, intent = setup_runtime(decision=decision)
+
+    outcome = (await runtime.invoke_many((intent,), context))[0]
+
+    assert outcome.result.status is ToolStatus.DENIED
+    assert outcome.result.error.stage == "write"
+    assert outcome.result.error.batch_id == "canary"
+    assert outcome.result.error.step_id == "change-app-01"
+    assert outcome.result.error.target_id == "app-01"
+    assert tool.calls == 0
 
 
 @pytest.mark.asyncio

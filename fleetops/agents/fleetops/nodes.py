@@ -9,6 +9,15 @@ from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.types import NodeResult
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
+from fleetops.agents.fleetops.convergence import (
+    READ_ONLY_COMMAND_TOOL,
+    READ_ONLY_INVESTIGATION_LIMIT,
+    argument_digest,
+    is_duplicate_failed_call,
+    read_only_investigation_count,
+    record_attempt,
+    stalled_error_code,
+)
 from fleetops.agents.fleetops.prompts import SYSTEM_PROMPT
 from fleetops.agents.fleetops.schemas import (
     CapabilityObservation,
@@ -16,19 +25,42 @@ from fleetops.agents.fleetops.schemas import (
     FleetOpsResponseStatus,
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.agents.fleetops.run_termination import project_run_termination
 from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
 from fleetops.tools.core.registry import ToolRegistry
-from fleetops.tools.core.types import ToolCallIntent, ToolDirective
+from fleetops.tools.core.types import (
+    ToolCallIntent,
+    ToolDirective,
+    ToolErrorCategory,
+    ToolErrorInfo,
+    ToolOutcome,
+    ToolResult,
+    ToolStatus,
+    ToolValidationIssue,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class ReasonNode:
     tool_registry: ToolRegistry
     tool_names: tuple[str, ...]
+    assembler: FleetOpsContextAssembler
 
     async def run(
         self, state: FleetOpsAgentState, context: NodeContext
     ) -> NodeResult[FleetOpsAgentState]:
+        if state.error_code is not None:
+            return NodeResult(state=state, route="invalid_response")
+        history, compacted = self.assembler.select_history(
+            state.messages,
+            state.tool_attempts,
+            state.evidence_refs,
+        )
+        if compacted:
+            await context.run.events.emit(
+                RuntimeEventType.CONTEXT_PACKET_DROPPED,
+                {"reason_code": "deterministic_history_compaction"},
+            )
         response = await context.call_llm(
             LLMRequest(
                 messages=(
@@ -44,7 +76,7 @@ class ReasonNode:
                             )
                         ),
                     ),
-                    *state.messages,
+                    *history,
                 ),
                 tools=self.tool_registry.get_llm_specs(self.tool_names),
                 tool_choice="auto",
@@ -87,6 +119,7 @@ class ReasonNode:
 
 @dataclass(frozen=True, slots=True)
 class InvokeToolNode:
+    tool_registry: ToolRegistry
     assembler: FleetOpsContextAssembler
 
     async def run(
@@ -95,18 +128,59 @@ class InvokeToolNode:
         calls = state.pending_tool_calls
         if not calls:
             return NodeResult(state=state, route="observed")
-        outcomes = await context.tools.invoke_many(
-            tuple(
-                ToolCallIntent(
-                    call_id=call.id,
-                    tool_name=call.name,
-                    arguments_json=call.arguments_json,
-                    requested_by_model=True,
-                )
-                for call in calls
-            ),
-            context.run,
+        digests = tuple(argument_digest(call) for call in calls)
+        outcomes_by_id: dict[str, ToolOutcome] = {}
+        fresh = []
+        remaining_read_only = max(
+            0,
+            READ_ONLY_INVESTIGATION_LIMIT
+            - read_only_investigation_count(state.tool_attempts),
         )
+        for call, digest in zip(calls, digests, strict=True):
+            if is_duplicate_failed_call(state.tool_attempts, digest):
+                outcomes_by_id[call.id] = _duplicate_failure()
+                await context.run.events.emit(
+                    RuntimeEventType.TOOL_COMPLETED,
+                    {
+                        "call_id": call.id,
+                        "tool_name": call.name,
+                        "status": "failed",
+                        "error_code": "duplicate_failed_tool_call",
+                        "evidence_refs": [],
+                        "execution_skipped": True,
+                    },
+                )
+            elif call.name == READ_ONLY_COMMAND_TOOL and remaining_read_only == 0:
+                outcomes_by_id[call.id] = _investigation_limit_failure()
+                await context.run.events.emit(
+                    RuntimeEventType.TOOL_COMPLETED,
+                    {
+                        "call_id": call.id,
+                        "tool_name": call.name,
+                        "status": "failed",
+                        "error_code": "read_only_investigation_limit_reached",
+                        "evidence_refs": [],
+                        "execution_skipped": True,
+                    },
+                )
+            else:
+                fresh.append(
+                    ToolCallIntent(
+                        call_id=call.id,
+                        tool_name=call.name,
+                        arguments_json=call.arguments_json,
+                        requested_by_model=True,
+                    )
+                )
+                if call.name == READ_ONLY_COMMAND_TOOL:
+                    remaining_read_only -= 1
+        if fresh:
+            fresh_outcomes = await context.tools.invoke_many(tuple(fresh), context.run)
+            outcomes_by_id.update(
+                (intent.call_id, outcome)
+                for intent, outcome in zip(fresh, fresh_outcomes, strict=True)
+            )
+        outcomes = tuple(outcomes_by_id[call.id] for call in calls)
         if len(outcomes) != len(calls):
             return _invalid(state, "tool_outcome_count_mismatch")
 
@@ -115,7 +189,10 @@ class InvokeToolNode:
         evidence_refs = list(state.evidence_refs)
         awaiting = None
         awaiting_approval = None
-        for call, outcome in zip(calls, outcomes, strict=True):
+        terminal_error = None
+        attempts = state.tool_attempts
+        for call, outcome, digest in zip(calls, outcomes, digests, strict=True):
+            attempts = record_attempt(attempts, call, outcome, digest)
             model_context, truncated = self.assembler.project_tool_outcome(outcome)
             result = outcome.result
             messages.append(
@@ -132,7 +209,7 @@ class InvokeToolNode:
                     status=result.status,
                     summary=result.summary,
                     model_context=model_context,
-                    error_code=result.error.code if result.error else None,
+                    error=self.assembler.project_tool_error(result.error),
                     evidence_refs=result.evidence_refs,
                     truncated=truncated,
                 )
@@ -142,6 +219,15 @@ class InvokeToolNode:
                 awaiting = outcome.directive_payload
             elif outcome.directive is ToolDirective.AWAIT_APPROVAL:
                 awaiting_approval = outcome.directive_payload
+            registration = self.tool_registry.resolve(call.name)
+            if (
+                registration is not None
+                and not registration.definition.read_only
+                and result.status is ToolStatus.DENIED
+                and result.error is not None
+                and result.error.category is ToolErrorCategory.PERMISSION
+            ):
+                terminal_error = result.error.code
 
         updated = state.model_copy(
             update={
@@ -151,6 +237,7 @@ class InvokeToolNode:
                 "evidence_refs": tuple(dict.fromkeys(evidence_refs)),
                 "awaiting_user_input": awaiting,
                 "awaiting_approval": awaiting_approval,
+                "tool_attempts": attempts,
             }
         )
         if awaiting is not None:
@@ -158,6 +245,25 @@ class InvokeToolNode:
             return NodeResult(state=updated, route="await_user_input")
         if awaiting_approval is not None:
             return NodeResult(state=updated, route="await_approval")
+        if terminal_error is not None:
+            return NodeResult(
+                state=updated.model_copy(update={"error_code": terminal_error}),
+                route="terminated",
+            )
+        stalled = stalled_error_code(attempts)
+        if stalled is not None:
+            await context.run.events.emit(
+                RuntimeEventType.TOOL_STALLED,
+                {
+                    "error_code": stalled,
+                    "failure_fingerprint": attempts[-1].failure_fingerprint,
+                    "tool_name": attempts[-1].tool_name,
+                },
+            )
+            return NodeResult(
+                state=updated.model_copy(update={"error_code": stalled}),
+                route="stalled",
+            )
         return NodeResult(state=updated, route="observed")
 
 
@@ -203,7 +309,6 @@ class RespondNode:
     async def run(
         self, state: FleetOpsAgentState, context: NodeContext
     ) -> NodeResult[FleetOpsAgentState]:
-        del context
         if state.final_answer is not None:
             response = FleetOpsResponse(
                 status=FleetOpsResponseStatus.ANSWERED,
@@ -212,12 +317,11 @@ class RespondNode:
                 capability_observations=state.capability_observations,
             )
         else:
-            response = FleetOpsResponse(
-                status=FleetOpsResponseStatus.UNABLE_TO_COMPLETE,
-                answer="无法可靠完成当前请求，请补充信息或稍后重试。",
-                evidence_refs=state.evidence_refs,
-                capability_observations=state.capability_observations,
-                error_code=state.error_code or "invalid_agent_state",
+            error_code = state.error_code or "invalid_agent_state"
+            response = project_run_termination(
+                state,
+                run_id=context.run.run_id,
+                error_code=error_code,
             )
         return NodeResult(
             state=state.model_copy(update={"response": response}),
@@ -230,3 +334,35 @@ def _invalid(state: FleetOpsAgentState, code: str) -> NodeResult[FleetOpsAgentSt
         state=state.model_copy(update={"error_code": code}),
         route="invalid_response",
     )
+
+
+def _duplicate_failure() -> ToolOutcome:
+    error = ToolErrorInfo(
+        code="duplicate_failed_tool_call",
+        category=ToolErrorCategory.VALIDATION,
+        safe_message="The same failed Tool call was not executed again",
+        retryable=False,
+    )
+    return ToolOutcome(ToolResult.failed(error), ToolDirective.CONTINUE_REASONING)
+
+
+def _investigation_limit_failure() -> ToolOutcome:
+    error = ToolErrorInfo(
+        code="read_only_investigation_limit_reached",
+        category=ToolErrorCategory.VALIDATION,
+        safe_message="The bounded read-only investigation phase is complete",
+        retryable=False,
+        issues=(
+            ToolValidationIssue(
+                code="read_only_investigation_limit_reached",
+                path=(),
+                message="No more remote investigation calls are available before a change proposal",
+                correction=(
+                    "Use the collected evidence now: submit the complete controlled plan "
+                    "when the requested change is supported, otherwise answer with the "
+                    "specific fact that remains unknown."
+                ),
+            ),
+        ),
+    )
+    return ToolOutcome(ToolResult.failed(error), ToolDirective.CONTINUE_REASONING)

@@ -25,6 +25,7 @@ from fleetops.agents.fleetops.session_schemas import (
     SessionTurnResult,
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.agents.fleetops.run_termination import project_run_termination
 from fleetops.application.ports.audit import (
     AuditPort,
     SessionLifecycleAuditRecord,
@@ -423,6 +424,26 @@ class FleetOpsSessionService:
             )
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
 
+        if outcome.state.response is None and outcome.status in {
+            RunStatus.BUDGET_EXCEEDED,
+            RunStatus.DEADLINE_INSUFFICIENT,
+            RunStatus.MODEL_RETRY_EXHAUSTED,
+        }:
+            code = outcome.status.value
+            outcome = replace(
+                outcome,
+                error_code=code,
+                state=outcome.state.model_copy(
+                    update={
+                        "error_code": code,
+                        "response": project_run_termination(
+                            outcome.state,
+                            run_id=context.run_id,
+                            error_code=code,
+                        ),
+                    }
+                ),
+            )
         await self._observe_run(claimed, context, outcome)
         final = self._completed_record(claimed, context.run_id, outcome)
         if not await self._repository.compare_and_set(
@@ -668,7 +689,7 @@ class FleetOpsSessionService:
         run_status: RunStatus,
         response: FleetOpsResponse | None,
     ) -> SessionStatus:
-        if run_status is RunStatus.BUDGET_EXCEEDED or response is None:
+        if run_status is RunStatus.FAILED or response is None:
             return SessionStatus.FAILED
         if response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
             return SessionStatus.AWAITING_USER_INPUT

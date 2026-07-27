@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-from fleetops.application.ports.command_parser import ParsedCommand
-
 
 class PolicyDisposition(StrEnum):
     ALLOW = "allow"
@@ -29,6 +27,11 @@ class EffectClass(StrEnum):
     UNKNOWN = "unknown"
 
 
+class PlanStage(StrEnum):
+    WRITE = "write"
+    VERIFICATION = "verification"
+
+
 class ResourceKind(StrEnum):
     ENVIRONMENT = "environment"
     HOST = "host"
@@ -48,20 +51,43 @@ class ResourceRef:
 
 
 @dataclass(frozen=True, slots=True)
+class CapabilityClause:
+    stage: PlanStage | None
+    batch_id: str | None
+    step_id: str | None
+    target_id: str | None
+    effect_class: EffectClass
+    normalized_pattern: str
+    path_scope: tuple[str, ...]
+    timeout_seconds: float
+    working_directory: str | None = None
+    model_declared_purpose: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.normalized_pattern or self.timeout_seconds <= 0:
+            raise ValueError("capability clause is incomplete")
+        if self.stage is not None and not all(
+            (self.batch_id, self.step_id, self.target_id)
+        ):
+            raise ValueError("plan clauses require batch, step, and target IDs")
+        if self.stage is PlanStage.WRITE and self.effect_class is not EffectClass.WRITE:
+            raise ValueError("write clause must have write effect")
+        if (
+            self.stage is PlanStage.VERIFICATION
+            and self.effect_class is not EffectClass.READ
+        ):
+            raise ValueError("verification clause must have read effect")
+
+
+@dataclass(frozen=True, slots=True)
 class PermissionRequest:
     actor_id: str
     environment_id: str
     protocol: CapabilityProtocol
     resources: tuple[ResourceRef, ...]
     target_ids: tuple[str, ...]
-    normalized_patterns: tuple[str, ...]
-    parsed_commands: tuple[ParsedCommand, ...]
-    working_directory: str | None
-    path_scope: tuple[str, ...]
-    network_scope: tuple[str, ...]
-    effect_class: EffectClass
+    clauses: tuple[CapabilityClause, ...]
     risk: str
-    timeout_seconds: float
     target_count: int
     concurrency_safe: bool
     tool_name: str
@@ -70,9 +96,7 @@ class PermissionRequest:
     parser_version: str | None
     policy_version: str
     executor_version: str
-    model_declared_purpose: str | None = None
     service_ids: tuple[str, ...] = ()
-    working_directories: tuple[str, ...] = ()
     inventory_snapshot_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -85,7 +109,7 @@ class PermissionRequest:
             self.policy_version,
             self.executor_version,
         )
-        if not all(required) or self.timeout_seconds <= 0 or self.target_count < 0:
+        if not all(required) or self.target_count < 0 or not self.clauses:
             raise ValueError("permission request is incomplete")
         if self.target_count != len(self.target_ids):
             raise ValueError("permission target count does not match target IDs")
@@ -96,10 +120,20 @@ class PolicyDecision:
     disposition: PolicyDisposition
     reason_code: str
     safe_reason: str
+    matched_rule_ids: tuple[str, ...] = ()
+    stage: PlanStage | None = None
+    batch_id: str | None = None
+    step_id: str | None = None
+    target_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.reason_code or not self.safe_reason:
             raise ValueError("policy decision reason must not be empty")
+        location = (self.batch_id, self.step_id, self.target_id)
+        if self.stage is None and any(location):
+            raise ValueError("policy decision location requires a stage")
+        if self.stage is not None and not all(location):
+            raise ValueError("policy decision stage requires a complete location")
 
 
 class PolicyEvaluator(Protocol):

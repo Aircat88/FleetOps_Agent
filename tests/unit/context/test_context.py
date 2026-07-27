@@ -18,8 +18,11 @@ from fleetops.context.types import (
     TrustLevel,
 )
 from fleetops.tools.core.types import ToolDirective, ToolOutcome, ToolResult
+from fleetops.tools.core.types import ToolErrorCategory, ToolStatus
+from fleetops.agents.fleetops.state import ToolAttemptRecord
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.config.context import ContextSettings
+from fleetops.llm.types import LLMMessage, LLMRole, LLMToolCall
 
 
 def packet(packet_id: str, content: str, **changes) -> ContextPacket:
@@ -134,3 +137,102 @@ def test_truncated_tool_result_remains_valid_json():
     assert payload["data"]["truncated"] is True
     assert payload["data"]["original_bytes"] > len(content.encode("utf-8"))
     assert payload["evidence_refs"] == ["ev-large"]
+
+
+def test_history_compaction_protects_inventory_recent_turns_and_failure_facts():
+    assembler = FleetOpsContextAssembler(ContextSettings(max_tokens=257))
+    inventory_call = LLMToolCall(
+        id="inventory-1",
+        name="fleetops_get_environment_context",
+        arguments_json="{}",
+    )
+    messages = (
+        LLMMessage(role=LLMRole.USER, content="old " + "x" * 2000),
+        LLMMessage(role=LLMRole.ASSISTANT, tool_calls=(inventory_call,)),
+        LLMMessage(
+            role=LLMRole.TOOL,
+            tool_call_id="inventory-1",
+            content='{"environment":"demo"}',
+        ),
+        LLMMessage(role=LLMRole.USER, content="recent one"),
+        LLMMessage(role=LLMRole.ASSISTANT, content="noted"),
+        LLMMessage(role=LLMRole.USER, content="recent two"),
+        LLMMessage(role=LLMRole.ASSISTANT, content="noted"),
+        LLMMessage(role=LLMRole.USER, content="recent three"),
+    )
+    attempts = (
+        ToolAttemptRecord(
+            call_id="failed-1",
+            tool_name="linux_execute_controlled_commands",
+            argument_digest="a" * 64,
+            status=ToolStatus.FAILED,
+            error_category=ToolErrorCategory.VALIDATION,
+            error_code="invalid_arguments",
+            issue_codes=("plan_step_id_not_unique",),
+            failure_fingerprint="b" * 64,
+        ),
+    )
+
+    selected, compacted = assembler.select_history(
+        messages, attempts, ("ev-plan",)
+    )
+
+    assert compacted is True
+    assert all("old " not in (message.content or "") for message in selected)
+    assert any(message.tool_call_id == "inventory-1" for message in selected)
+    assert sum(message.role is LLMRole.USER for message in selected) == 3
+    assert "plan_step_id_not_unique" in selected[0].content
+    assert "invalid_arguments" in selected[0].content
+    assert "ev-plan" in selected[0].content
+
+
+def test_single_turn_compaction_drops_old_tool_exchanges_without_dangling_calls():
+    messages = [LLMMessage(role=LLMRole.USER, content="one long operator request")]
+    for index in range(6):
+        name = "fleetops_get_environment_context" if index == 0 else "test_lookup"
+        call = LLMToolCall(
+            id=f"call-{index}",
+            name=name,
+            arguments_json="{}",
+        )
+        messages.extend(
+            (
+                LLMMessage(role=LLMRole.ASSISTANT, tool_calls=(call,)),
+                LLMMessage(
+                    role=LLMRole.TOOL,
+                    tool_call_id=call.id,
+                    content=f'{{"index":{index},"payload":"' + "x" * 500 + '"}',
+                ),
+            )
+        )
+    assembler = FleetOpsContextAssembler(ContextSettings(max_tokens=257))
+
+    selected, compacted = assembler.select_history(tuple(messages), (), ())
+
+    assert compacted is True
+    assert len(selected) < len(messages) + 1
+    selected_call_ids = {
+        call.id for message in selected for call in message.tool_calls
+    }
+    selected_result_ids = {
+        message.tool_call_id
+        for message in selected
+        if message.role is LLMRole.TOOL
+    }
+    assert selected_call_ids == selected_result_ids
+    assert "call-0" in selected_call_ids
+    assert "call-5" in selected_call_ids
+    assert "call-1" not in selected_call_ids
+
+
+def test_history_compaction_returns_original_when_no_block_can_be_dropped():
+    messages = (
+        LLMMessage(role=LLMRole.USER, content="x" * 2000),
+        LLMMessage(role=LLMRole.ASSISTANT, content="recent response"),
+    )
+    assembler = FleetOpsContextAssembler(ContextSettings(max_tokens=257))
+
+    selected, compacted = assembler.select_history(messages, (), ())
+
+    assert selected is messages
+    assert compacted is False

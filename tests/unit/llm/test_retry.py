@@ -5,6 +5,11 @@ import asyncio
 import pytest
 
 from fleetops.agent_runtime.workflow.node import NodeContext
+from fleetops.agent_runtime.budgets import (
+    BudgetLimits,
+    DeadlineInsufficient,
+    ModelRetryExhausted,
+)
 from fleetops.llm.errors import LLMCallError, LLMErrorCategory, LLMErrorInfo
 from fleetops.llm.retry import LLMRetryPolicy
 from fleetops.llm.types import FinishReason, LLMMessage, LLMRequest, LLMResponse, LLMRole
@@ -73,10 +78,9 @@ async def test_non_retryable_failure_fails_immediately():
     run, _ = make_context()
     node = NodeContext(run=run, tools=FakeToolRuntime([]), _llm=llm)
 
-    with pytest.raises(LLMCallError) as caught:
+    with pytest.raises(ModelRetryExhausted):
         await node.call_llm(request())
 
-    assert caught.value is failure
     assert len(llm.requests) == 1
 
 
@@ -92,11 +96,50 @@ async def test_retry_exhaustion_stops_after_two_retries():
         _llm_retry=LLMRetryPolicy((0.0, 0.0)),
     )
 
-    with pytest.raises(LLMCallError):
+    with pytest.raises(ModelRetryExhausted):
         await node.call_llm(request())
 
     assert len(llm.requests) == 3
     assert run.budget.llm_calls == 3
+
+
+@pytest.mark.asyncio
+async def test_deadline_admission_rejects_before_starting_model_call():
+    now = [0.0]
+    llm = FakeLLM([success()])
+    run, _ = make_context(
+        limits=BudgetLimits(max_wall_seconds=10),
+        clock=lambda: now[0],
+    )
+    now[0] = 4.0
+    node = NodeContext(run=run, tools=FakeToolRuntime([]), _llm=llm)
+
+    with pytest.raises(DeadlineInsufficient):
+        await node.call_llm(request())
+
+    assert llm.requests == []
+    assert run.budget.llm_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_wall_limited_model_timeout_is_deadline_insufficient():
+    llm = FakeLLM([success()], gate=asyncio.Event())
+    run, sink = make_context(limits=BudgetLimits(max_wall_seconds=0.05))
+    node = NodeContext(
+        run=run,
+        tools=FakeToolRuntime([]),
+        _llm=llm,
+        min_llm_start_seconds=0.01,
+        finalization_reserve_seconds=0.01,
+        provider_timeout_seconds=1,
+    )
+
+    with pytest.raises(DeadlineInsufficient):
+        await node.call_llm(request())
+
+    failed = [event for event in sink.events if event.type.value == "llm_failed"]
+    assert len(failed) == 1
+    assert failed[0].payload["category"] == "timeout"
 
 
 def test_retry_after_takes_priority_and_is_capped():

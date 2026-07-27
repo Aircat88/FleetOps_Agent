@@ -50,7 +50,13 @@ from fleetops.tools.core.types import (
     ToolResult,
     ToolStatus,
     ToolTargetKind,
+    ToolValidationIssue,
 )
+
+
+_MAX_VALIDATION_ISSUES = 5
+_MAX_VALIDATION_PATH_SEGMENTS = 12
+_MAX_VALIDATION_TEXT_CHARS = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +238,7 @@ class ToolRuntime:
                     "Authorized write no longer matches an approval-required policy rule",
                 )
             if (
-                decision.reason_code != plan.policy_rule_id
+                decision.matched_rule_ids != plan.policy_rule_ids
                 or decision.disposition.value != plan.policy_disposition
             ):
                 return self._failure(
@@ -305,16 +311,120 @@ class ToolRuntime:
             )
         try:
             raw = json.loads(intent.arguments_json)
-            if not isinstance(raw, dict):
-                raise ValueError("arguments must be a JSON object")
+        except (json.JSONDecodeError, TypeError):
+            return self._validation_failure(
+                "invalid_json",
+                "Tool arguments are not valid JSON",
+                (
+                    ToolValidationIssue(
+                        code="invalid_json",
+                        path=(),
+                        message="tool arguments must be valid JSON",
+                        correction="Rewrite the arguments as one valid JSON object.",
+                    ),
+                ),
+            )
+        if not isinstance(raw, dict):
+            return self._validation_failure(
+                "arguments_not_object",
+                "Tool arguments must be a JSON object",
+                (
+                    ToolValidationIssue(
+                        code="arguments_not_object",
+                        path=(),
+                        message="the top-level tool arguments must be an object",
+                        correction="Wrap named tool fields in a JSON object.",
+                    ),
+                ),
+            )
+        try:
             validated = registration.definition.input_model.model_validate(raw)
-        except (ValidationError, json.JSONDecodeError, TypeError, ValueError):
-            return self._failure(
+        except ValidationError as exc:
+            return self._validation_failure(
                 "invalid_arguments",
-                ToolErrorCategory.VALIDATION,
                 "Tool arguments failed validation",
+                self._project_validation_issues(registration.definition, exc),
             )
         return _ValidatedCall(intent, registration, validated)
+
+    def _project_validation_issues(
+        self,
+        definition: ToolDefinition,
+        error: ValidationError,
+    ) -> tuple[ToolValidationIssue, ...]:
+        projected = (
+            definition.validation_error_projector(error)
+            if definition.validation_error_projector is not None
+            else ()
+        )
+        custom_codes = {issue.code for issue in projected}
+        issues = list(projected)
+        for item in error.errors(
+            include_url=False,
+            include_input=False,
+            include_context=False,
+        ):
+            error_type = str(item["type"])
+            if error_type in custom_codes:
+                continue
+            code, message, correction = self._default_validation_guidance(error_type)
+            issues.append(
+                ToolValidationIssue(
+                    code=code,
+                    path=tuple(item["loc"]),
+                    message=message,
+                    correction=correction,
+                )
+            )
+        return self._bound_validation_issues(tuple(issues))
+
+    @staticmethod
+    def _default_validation_guidance(error_type: str) -> tuple[str, str, str]:
+        if error_type == "missing":
+            return (
+                "missing_field",
+                "a required field is missing",
+                "Add the required field at the reported path.",
+            )
+        if error_type == "extra_forbidden":
+            return (
+                "extra_field_not_allowed",
+                "an unrecognized field is not allowed",
+                "Remove the field at the reported path.",
+            )
+        return (
+            "invalid_field",
+            "a field does not satisfy the Tool schema",
+            "Correct the value at the reported path to match the Tool schema.",
+        )
+
+    def _bound_validation_issues(
+        self, issues: tuple[ToolValidationIssue, ...]
+    ) -> tuple[ToolValidationIssue, ...]:
+        bounded = []
+        for issue in issues[:_MAX_VALIDATION_ISSUES]:
+            path = tuple(
+                segment if isinstance(segment, (str, int)) else str(segment)
+                for segment in issue.path[:_MAX_VALIDATION_PATH_SEGMENTS]
+            )
+            if issue.code == "extra_field_not_allowed" and path:
+                path = (*path[:-1], "*")
+            bounded.append(
+                ToolValidationIssue(
+                    code=self._bounded_text(issue.code),
+                    path=path,
+                    message=self._bounded_text(issue.message),
+                    correction=(
+                        self._bounded_text(issue.correction)
+                        if issue.correction is not None
+                        else None
+                    ),
+                )
+            )
+        return tuple(bounded)
+
+    def _bounded_text(self, value: str) -> str:
+        return self._redactor.redact(value)[:_MAX_VALIDATION_TEXT_CHARS]
 
     async def _govern(
         self, call: _ValidatedCall, run: RunContext
@@ -375,6 +485,10 @@ class ToolRuntime:
                 digest,
                 decision.reason_code,
                 decision.safe_reason,
+                stage=decision.stage.value if decision.stage else None,
+                batch_id=decision.batch_id,
+                step_id=decision.step_id,
+                target_id=decision.target_id,
             )
         if decision.disposition is PolicyDisposition.REQUIRE_APPROVAL:
             return await self._await_approval(
@@ -693,8 +807,21 @@ class ToolRuntime:
         digest: str,
         code: str,
         message: str,
+        *,
+        stage: str | None = None,
+        batch_id: str | None = None,
+        step_id: str | None = None,
+        target_id: str | None = None,
     ) -> ToolOutcome:
-        error = self._error(code, ToolErrorCategory.PERMISSION, message)
+        error = self._error(
+            code,
+            ToolErrorCategory.PERMISSION,
+            message,
+            stage=stage,
+            batch_id=batch_id,
+            step_id=step_id,
+            target_id=target_id,
+        )
         await self._audit.append(
             AuditEvent.DENIED,
             intent,
@@ -763,7 +890,12 @@ class ToolRuntime:
             else ToolStatus.FAILED
         )
         await self._emit_early(intent, run, error.code, status)
-        return self._failure(error.code, error.category, error.safe_message)
+        result = (
+            ToolResult.denied(error)
+            if status is ToolStatus.DENIED
+            else ToolResult.failed(error)
+        )
+        return ToolOutcome(result, ToolDirective.CONTINUE_REASONING)
 
     async def _emit_early(
         self, intent: ToolCallIntent, run: RunContext, code: str, status: ToolStatus
@@ -784,5 +916,39 @@ class ToolRuntime:
         result = ToolResult.denied(error) if category is ToolErrorCategory.PERMISSION else ToolResult.failed(error)
         return ToolOutcome(result, ToolDirective.CONTINUE_REASONING)
 
-    def _error(self, code: str, category: ToolErrorCategory, message: str) -> ToolErrorInfo:
-        return ToolErrorInfo(code, category, self._redactor.redact(message), False)
+    def _validation_failure(
+        self,
+        code: str,
+        message: str,
+        issues: tuple[ToolValidationIssue, ...],
+    ) -> ToolOutcome:
+        error = ToolErrorInfo(
+            code=code,
+            category=ToolErrorCategory.VALIDATION,
+            safe_message=self._redactor.redact(message),
+            retryable=True,
+            issues=self._bound_validation_issues(issues),
+        )
+        return ToolOutcome(ToolResult.failed(error), ToolDirective.CONTINUE_REASONING)
+
+    def _error(
+        self,
+        code: str,
+        category: ToolErrorCategory,
+        message: str,
+        *,
+        stage: str | None = None,
+        batch_id: str | None = None,
+        step_id: str | None = None,
+        target_id: str | None = None,
+    ) -> ToolErrorInfo:
+        return ToolErrorInfo(
+            code,
+            category,
+            self._redactor.redact(message),
+            False,
+            stage=stage,
+            batch_id=batch_id,
+            step_id=step_id,
+            target_id=target_id,
+        )

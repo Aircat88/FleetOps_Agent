@@ -44,6 +44,14 @@ class BudgetExceeded(Exception):
         super().__init__(f"Budget exceeded: {dimension}")
 
 
+class DeadlineInsufficient(Exception):
+    """Raised before an LLM call that cannot leave deterministic finalization time."""
+
+
+class ModelRetryExhausted(Exception):
+    """Raised when provider retries end without a model response."""
+
+
 class BudgetTracker:
     def __init__(
         self,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -21,8 +21,16 @@ class SSHInventorySettings(BaseModel):
     username: str = Field(min_length=1)
     identity_file: Path
     known_hosts_file: Path
+    working_directory: str = Field(min_length=1, max_length=2048)
     connect_timeout_seconds: float = Field(gt=0)
     command_timeout_seconds: float = Field(gt=0)
+
+    @field_validator("working_directory")
+    @classmethod
+    def require_absolute_working_directory(cls, value: str) -> str:
+        if "\x00" in value or not PurePosixPath(value).is_absolute():
+            raise ValueError("SSH working directory must be an absolute POSIX path")
+        return value
 
 
 class HostRecord(BaseModel):

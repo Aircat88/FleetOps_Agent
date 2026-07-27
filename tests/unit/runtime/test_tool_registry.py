@@ -22,7 +22,7 @@ def dependencies() -> ToolDependencies:
         inventory=inventory,
         remote_access=object(),  # type: ignore[arg-type]
         controlled_execution=ControlledExecutionService(
-            object(), MemoryAuditPort()  # type: ignore[arg-type]
+            object(), MemoryAuditPort(), "/home/fleetops"  # type: ignore[arg-type]
         ),
     )
 
