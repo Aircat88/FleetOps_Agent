@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 from pydantic import BaseModel
 
 from fleetops.agent_runtime.run_context import RunContext
@@ -23,6 +26,20 @@ class InventoryService:
     def environment_id(self) -> str:
         return self.inventory.environment.id
 
+    @property
+    def environment_kind(self) -> str:
+        return self.inventory.environment.kind
+
+    @property
+    def snapshot_id(self) -> str:
+        payload = json.dumps(
+            self.inventory.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
     def host(self, host_id: str) -> HostRecord:
         try:
             return self._hosts[host_id]
@@ -38,6 +55,13 @@ class InventoryService:
     def host_ids_for_service(self, service_id: str) -> tuple[str, ...]:
         service = self.service(service_id)
         return tuple(instance.host_id for instance in service.instances)
+
+    def validate_service_targets(
+        self, service_id: str, target_ids: tuple[str, ...]
+    ) -> None:
+        allowed = set(self.host_ids_for_service(service_id))
+        if not target_ids or not set(target_ids) <= allowed:
+            raise ValueError("targets do not belong to the requested inventory service")
 
     def service_ids_for_host(self, host_id: str) -> tuple[str, ...]:
         self.host(host_id)

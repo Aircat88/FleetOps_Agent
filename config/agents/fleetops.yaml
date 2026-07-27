@@ -5,3 +5,4 @@ tools:
   - fleetops_get_environment_context
   - linux_execute_readonly_commands
   - calculator_calculate_expression
+  - linux_execute_controlled_commands

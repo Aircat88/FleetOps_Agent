@@ -13,6 +13,7 @@ from fleetops.agents.fleetops.schemas import FleetOpsRequest, FleetOpsResponseSt
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
 from fleetops.application.ports.remote_access import RemoteCommandResult
 from fleetops.application.services.inventory_service import InventoryService, InventoryTargetResolver
+from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.context import ContextSettings
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
@@ -53,8 +54,12 @@ def build_agent(responses):
         YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
     )
     remote = RecordingRemote()
+    audit = MemoryAuditPort()
     config = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
-    registry = ToolLoader().load(config.tools, ToolDependencies(source, remote))
+    registry = ToolLoader().load(
+        config.tools,
+        ToolDependencies(source, remote, ControlledExecutionService(remote, audit)),
+    )
     llm = FakeLLM(
         responses,
         capabilities=ModelCapabilities(True, False, False, None),
@@ -64,7 +69,7 @@ def build_agent(responses):
         registry,
         policy,
         InventoryTargetResolver(source),
-        MemoryAuditPort(),
+        audit,
         MemoryEvidencePort(),
         FakeRedactor(),
         environment_id="demo",

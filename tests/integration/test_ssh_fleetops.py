@@ -16,6 +16,7 @@ from fleetops.bootstrap.application import (
     build_fleetops_application,
     new_fleetops_context,
 )
+from fleetops.bootstrap.runtime import new_run_context
 from fleetops.config.application import FleetOpsSettings
 from fleetops.llm.types import (
     FinishReason,
@@ -28,6 +29,9 @@ from fleetops.application.services.inventory_service import InventoryService
 from fleetops.application.ports.remote_access import RemoteCommand
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
+from fleetops.testing.fake_event_sink import MemoryEventSink
+from fleetops.testing.fake_llm import FakeLLM
+from fleetops.tools.core.types import ToolCallIntent, ToolDirective, ToolStatus
 
 
 pytestmark = [
@@ -223,3 +227,147 @@ async def test_demo_write_identity_has_two_bounded_management_mechanisms():
     assert supervisor.exit_status == 0
     assert nginx_reload.exit_status == 0
     assert forbidden_sudo.exit_status != 0
+
+
+def controlled_payload(service_id: str) -> dict:
+    if service_id == "gateway-service":
+        return {
+            "goal": "reload gateway-service",
+            "summary": "reload the discovered Nginx process",
+            "service_id": service_id,
+            "target_ids": ["gateway-01"],
+            "expected_impact": "configuration reload",
+            "batches": [
+                {
+                    "batch_id": "canary",
+                    "target_ids": ["gateway-01"],
+                    "write_steps": [
+                        {
+                            "step_id": "reload-gateway",
+                            "target_id": "gateway-01",
+                            "command_text": "sudo -n /usr/sbin/nginx -s reload",
+                            "working_directory": "/home/fleetops",
+                            "timeout_seconds": 10,
+                            "purpose": "reload the discovered gateway manager",
+                            "expected_effect": "Nginx reloads configuration",
+                        }
+                    ],
+                    "verification_steps": [
+                        {
+                            "step_id": "verify-gateway",
+                            "target_id": "gateway-01",
+                            "argv": ["pgrep", "-x", "nginx"],
+                            "timeout_seconds": 5,
+                            "purpose": "verify Nginx remains running",
+                            "assertion": {"expected_exit_status": 0},
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def batch(batch_id: str, target_id: str) -> dict:
+        return {
+            "batch_id": batch_id,
+            "target_ids": [target_id],
+            "write_steps": [
+                {
+                    "step_id": f"restart-{target_id}",
+                    "target_id": target_id,
+                    "command_text": "supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                    "working_directory": "/home/fleetops",
+                    "timeout_seconds": 10,
+                    "purpose": "restart the discovered Supervisor process",
+                    "expected_effect": "order-service restarts",
+                }
+            ],
+            "verification_steps": [
+                {
+                    "step_id": f"verify-{target_id}",
+                    "target_id": target_id,
+                    "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
+                    "timeout_seconds": 5,
+                    "purpose": "verify the application process",
+                    "assertion": {"expected_exit_status": 0},
+                }
+            ],
+        }
+
+    return {
+        "goal": "restart order-service",
+        "summary": "restart both Supervisor-managed instances by canary",
+        "service_id": service_id,
+        "target_ids": ["app-01", "app-02"],
+        "expected_impact": "each instance is briefly unavailable",
+        "batches": [batch("canary", "app-01"), batch("remaining", "app-02")],
+    }
+
+
+@pytest.mark.parametrize("service_id", ["order-service", "gateway-service"])
+@pytest.mark.asyncio
+async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
+    settings = FleetOpsSettings(
+        inventory_path=Path("infra/demo/inventory/demo.yaml"),
+        policy_path=Path("config/policies/demo.yaml"),
+        evidence_root=tmp_path / service_id / "evidence",
+        audit_path=tmp_path / service_id / "audit.jsonl",
+        trace_path=tmp_path / service_id / "trace.jsonl",
+        trace_enabled=False,
+    )
+    application = build_fleetops_application(
+        FakeLLM([], model_id="fake-model"), application_settings=settings
+    )
+    spec = RunSpec(
+        agent_id=AGENT_ID,
+        agent_version=AGENT_VERSION,
+        workflow_id=WORKFLOW_ID,
+        workflow_version=WORKFLOW_VERSION,
+        environment_id="demo",
+        model_id=application.runtime.model_id,
+        tool_names=application.runtime.toolset.names,
+        prompt_version=PROMPT_VERSION,
+        policy_version=application.runtime.policy_version,
+    )
+    run_a = new_run_context(
+        application.runtime,
+        "fleetops-chat",
+        spec,
+        MemoryEventSink(),
+        session_id=f"session-{service_id}",
+        session_revision=1,
+    )
+    intent = ToolCallIntent(
+        f"write-{service_id}",
+        "linux_execute_controlled_commands",
+        json.dumps(controlled_payload(service_id), ensure_ascii=False),
+    )
+    try:
+        proposal = (await application.runtime.runtime.tools.invoke_many((intent,), run_a))[0]
+        assert proposal.directive is ToolDirective.AWAIT_APPROVAL
+        plan = proposal.directive_payload.plan
+        approval, authorization = await application.runtime.runtime.tools.approve_plan(
+            plan,
+            actor_id="fleetops-chat",
+            action_plan_hash=plan.action_plan_hash,
+            session_revision=1,
+        )
+        run_b = new_run_context(
+            application.runtime,
+            "fleetops-chat",
+            spec,
+            MemoryEventSink(),
+            session_id=f"session-{service_id}",
+            session_revision=2,
+        )
+        outcome = await application.runtime.runtime.tools.execute_authorized_plan(
+            plan, approval, authorization, run_b
+        )
+    finally:
+        await application.close()
+
+    assert outcome.result.status is ToolStatus.SUCCESS
+    assert outcome.result.data["execution_status"] == "completed"
+    assert outcome.result.evidence_refs
+    audit = settings.audit_path.read_text(encoding="utf-8")
+    assert plan.action_plan_hash in audit
+    assert authorization.authorization_id in audit

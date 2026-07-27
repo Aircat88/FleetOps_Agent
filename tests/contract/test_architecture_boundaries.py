@@ -76,6 +76,7 @@ def test_tool_runtime_nodes_and_workflow_never_route_by_concrete_tool_name():
         "fleetops_request_user_input",
         "fleetops_get_environment_context",
         "linux_execute_readonly_commands",
+        "linux_execute_controlled_commands",
         "calculator_calculate_expression",
     ):
         assert name not in source
@@ -90,6 +91,7 @@ def test_concrete_tools_do_not_import_each_other_and_have_one_factory_each():
         "fleetops_request_user_input",
         "fleetops_get_environment_context",
         "linux_execute_readonly_commands",
+        "linux_execute_controlled_commands",
         "calculator_calculate_expression",
     }
     for path in modules:

@@ -15,11 +15,13 @@ from fleetops.application.services.inventory_service import (
     InventoryService,
     InventoryTargetResolver,
 )
+from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 from fleetops.application.services.permission_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
 from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context
 from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.application import FleetOpsSettings
+from fleetops.config.policy import load_policy_config
 from fleetops.config.context import ContextSettings
 from fleetops.config.runtime import RuntimeSettings
 from fleetops.infrastructure.audit.jsonl import JsonlAuditPort
@@ -75,12 +77,31 @@ def build_fleetops_application(
         inventory,
         max_concurrent_hosts=runtime_config.max_concurrent_hosts,
     )
+    policy_config = load_policy_config(app_config.policy_path)
+    if (
+        policy_config.environment_id != inventory.environment_id
+        or policy_config.environment_kind != inventory.environment_kind
+    ):
+        raise ValueError("Policy environment does not match Inventory")
+    policy = FleetOpsPolicy(
+        inventory.environment_id,
+        environment_kind=inventory.environment_kind,
+        version=policy_config.version,
+        rules=policy_config.command_rules(),
+    )
+    controlled_execution = ControlledExecutionService(remote, audit)
     agent_config = load_agent_tool_config(app_config.agent_config_path)
     registry = ToolLoader().load(
         agent_config.tools,
-        ToolDependencies(inventory=inventory, remote_access=remote),
+        ToolDependencies(
+            inventory=inventory,
+            remote_access=remote,
+            controlled_execution=controlled_execution,
+        ),
     )
-    policy = FleetOpsPolicy(inventory.environment_id)
+    if any(not item.read_only for item in registry.snapshot().definitions):
+        if not policy_config.has_write_approval_rule:
+            raise ValueError("Write Tool requires an approval-required policy rule")
     runtime = build_runtime(
         llm,
         runtime_config,
@@ -91,6 +112,7 @@ def build_fleetops_application(
         evidence,
         SecretRedactor(redaction_secrets),
         environment_id=inventory.environment_id,
+        inventory=inventory,
     )
     agent = FleetOpsAgent.create(
         runtime=runtime.runtime,

@@ -1,0 +1,31 @@
+version: fleetops-command-policy-v3-demo
+environment_id: demo
+environment_kind: test
+allowed_actor_ids: [fleetops-chat]
+rules:
+  - rule_id: demo_order_supervisor_requires_approval
+    disposition: require_approval
+    protocols: [controlled_shell]
+    service_ids: [order-service]
+    target_ids: [app-01, app-02]
+    command_patterns:
+      - "supervisorctl -c /run/fleetops/supervisord.conf restart order-service"
+      - "supervisorctl -c /run/fleetops/supervisord.conf status order-service"
+      - "ss -ltn"
+      - "pgrep -f /opt/fleetops-demo/app.py"
+    path_prefixes: [/run/fleetops, /opt/fleetops-demo, /home/fleetops]
+    max_target_count: 2
+    max_timeout_seconds: 30
+
+  - rule_id: demo_gateway_nginx_requires_approval
+    disposition: require_approval
+    protocols: [controlled_shell]
+    service_ids: [gateway-service]
+    target_ids: [gateway-01]
+    command_patterns:
+      - "sudo -n /usr/sbin/nginx -s reload"
+      - "pgrep -x nginx"
+      - "ss -ltn"
+    path_prefixes: [/usr/sbin/nginx, /home/fleetops]
+    max_target_count: 1
+    max_timeout_seconds: 30

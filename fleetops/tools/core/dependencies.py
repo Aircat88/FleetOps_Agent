@@ -4,9 +4,11 @@ from dataclasses import dataclass
 
 from fleetops.application.ports.remote_access import RemoteAccess
 from fleetops.application.services.inventory_service import InventoryService
+from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 
 
 @dataclass(frozen=True, slots=True)
 class ToolDependencies:
     inventory: InventoryService
     remote_access: RemoteAccess
+    controlled_execution: ControlledExecutionService | None = None

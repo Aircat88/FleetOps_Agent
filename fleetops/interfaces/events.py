@@ -103,6 +103,55 @@ class ApprovalRequested(ProductEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ActionProgress(ProductEvent):
+    event_type: ClassVar[str] = "action_progress"
+    kind: str
+    plan_id: str
+    batch_id: str | None = None
+    step_id: str | None = None
+    target_id: str | None = None
+    stage: str | None = None
+    dispatch_status: str | None = None
+    effect_status: str | None = None
+    assertion_passed: bool | None = None
+    error_code: str | None = None
+
+    def to_dict(self) -> dict[str, JSONValue]:
+        value = ProductEvent.to_dict(self)
+        value["type"] = self.kind
+        return value
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {
+            "kind": self.kind,
+            "plan_id": self.plan_id,
+            "batch_id": self.batch_id,
+            "step_id": self.step_id,
+            "target_id": self.target_id,
+            "stage": self.stage,
+            "dispatch_status": self.dispatch_status,
+            "effect_status": self.effect_status,
+            "assertion_passed": self.assertion_passed,
+            "error_code": self.error_code,
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CapabilityCompleted(ProductEvent):
+    event_type: ClassVar[str] = "capability_completed"
+    capability_name: str
+    status: str
+    evidence_refs: tuple[str, ...] = ()
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {
+            "capability_name": self.capability_name,
+            "status": self.status,
+            "evidence_refs": list(self.evidence_refs),
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class TurnCompleted(ProductEvent):
     event_type: ClassVar[str] = "turn_completed"
     status: str
@@ -152,6 +201,20 @@ class RuntimeProductEventProjector:
                 message="正在调用能力",
                 capability_name=name if isinstance(name, str) else None,
             )
+        if event.type is RuntimeEventType.TOOL_COMPLETED:
+            name = event.payload.get("tool_name")
+            status = event.payload.get("status")
+            refs = event.payload.get("evidence_refs", [])
+            if not isinstance(name, str) or not isinstance(status, str):
+                return None
+            if not isinstance(refs, list) or not all(isinstance(item, str) for item in refs):
+                refs = []
+            return CapabilityCompleted(
+                **common,
+                capability_name=name,
+                status=status,
+                evidence_refs=tuple(refs),
+            )
         if event.type is RuntimeEventType.LLM_RETRY_WAIT_STARTED:
             category = event.payload.get("category")
             retry_number = event.payload.get("retry_number")
@@ -179,6 +242,32 @@ class RuntimeProductEventProjector:
                 plan_id=plan_id,
                 action_plan_hash=action_plan_hash,
                 expires_at=expires_at,
+            )
+        action_types = {
+            RuntimeEventType.ACTION_EXECUTION_STARTED,
+            RuntimeEventType.ACTION_STEP_STARTED,
+            RuntimeEventType.ACTION_STEP_COMPLETED,
+            RuntimeEventType.ACTION_VERIFICATION_COMPLETED,
+            RuntimeEventType.ACTION_EXECUTION_STOPPED,
+        }
+        if event.type in action_types:
+            plan_id = event.payload.get("plan_id")
+            if not isinstance(plan_id, str):
+                return None
+            safe: dict[str, str | bool | None] = {}
+            for name in (
+                "batch_id", "step_id", "target_id", "stage",
+                "dispatch_status", "effect_status", "error_code",
+            ):
+                value = event.payload.get(name)
+                safe[name] = value if isinstance(value, str) else None
+            assertion = event.payload.get("assertion_passed")
+            return ActionProgress(
+                **common,
+                kind=event.type.value,
+                plan_id=plan_id,
+                **safe,
+                assertion_passed=assertion if isinstance(assertion, bool) else None,
             )
         terminal_status = {
             RuntimeEventType.RUN_COMPLETED: "completed",

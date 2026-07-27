@@ -98,7 +98,17 @@ class AsyncSSHRemoteAccess:
                     command.render(), check=False, timeout=timeout_seconds
                 )
             except asyncio.CancelledError:
-                raise
+                return ControlledShellResult(
+                    host_id,
+                    command.command_id,
+                    DispatchStatus.UNKNOWN,
+                    EffectStatus.UNKNOWN,
+                    None,
+                    "",
+                    "",
+                    max(0, int((self._clock() - started) * 1000)),
+                    "remote_write_cancelled_unknown",
+                )
             except asyncio.TimeoutError:
                 return ControlledShellResult(
                     host_id,

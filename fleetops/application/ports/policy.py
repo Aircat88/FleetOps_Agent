@@ -32,6 +32,7 @@ class EffectClass(StrEnum):
 class ResourceKind(StrEnum):
     ENVIRONMENT = "environment"
     HOST = "host"
+    SERVICE = "service"
     PATH = "path"
     NETWORK = "network"
 
@@ -70,6 +71,9 @@ class PermissionRequest:
     policy_version: str
     executor_version: str
     model_declared_purpose: str | None = None
+    service_ids: tuple[str, ...] = ()
+    working_directories: tuple[str, ...] = ()
+    inventory_snapshot_id: str | None = None
 
     def __post_init__(self) -> None:
         required = (

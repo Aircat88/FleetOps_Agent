@@ -4,9 +4,9 @@
 >
 > 产品阶段：面向秋招作品的两个月 MVP
 >
-> 当前里程碑：Phase 2、Phase 2.5 与阶段间硬化已完成；统一 ToolRuntime、四个默认 Tool、Directive、内存 Session 和真实容器 SSH 闭环均已验收。当前先完成 Phase 3 开工前的成熟 Agent 命令治理底座重构，通过门禁后再进入受控写执行
+> 当前里程碑：Phase 2、Phase 2.5、阶段间硬化与 Phase 3 开工前的成熟 Agent 命令治理底座重构均已完成，十项开工门禁已通过。当前正式进入 Phase 3，实施首个受控写执行闭环
 >
-> 最近更新：2026-07-26
+> 最近更新：2026-07-27
 >
 > 文档作用：统一产品定位、Agent 范式、系统边界、开发优先级和验收标准。实现如与本文冲突，应先更新本文并说明原因。
 
@@ -432,7 +432,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图
 
-Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完成通用主循环代码替换；Phase 2.5 已完成内存 Session、追问续接、并发控制、跨 Run 审计关联和统一 ToolRuntime 收口；阶段间硬化已完成 Context 协议自愈、LLM 有界重试和类型化产品事件。当前任务是先完成 Phase 3 开工前的成熟 Agent 命令治理底座重构；门禁全部通过后，才进入 Phase 3 受控执行。
+Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完成通用主循环代码替换；Phase 2.5 已完成内存 Session、追问续接、并发控制、跨 Run 审计关联和统一 ToolRuntime 收口；阶段间硬化已完成 Context 协议自愈、LLM 有界重试和类型化产品事件；Phase 3 开工前的成熟 Agent 命令治理底座重构及十项门禁也已完成。当前任务正式切换为 Phase 3 受控执行。
 
 ### 阶段文档索引与新任务阅读规则
 
@@ -451,8 +451,8 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 | Phase 2 主循环与只读调查维护 | [RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md](../具体设计文档/RUNTIME_REUSE_IMPLEMENTATION_GUIDE.md)、[DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md](../具体设计文档/DYNAMIC_COMMAND_CAPABILITY_IMPLEMENTATION_GUIDE.md)、[TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md](../具体设计文档/TOOL_PLUGIN_ARCHITECTURE_UPGRADE_GUIDE.md)、[REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md](../测试方案/REAL_LLM_DYNAMIC_COMMAND_TEST_PLAN.md)、[AGENT_RUNTIME_ARCHITECTURE.md](../AGENT_RUNTIME_ARCHITECTURE.md) | 单一 Agent、ToolRuntime、ToolOutcome/Directive、四个默认 Tool、State/Context、动态结构化命令、计算器验证和历史回写 |
 | Phase 2.5 Session v1（已完成） | [SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md)、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 5 节 | 内存 Session、revision/CAS、跨 Run 续接、actor/environment 绑定、审计关联；不引入持久化和消息队列 |
 | Phase 2.5 后短硬化（已完成） | [NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 6、12 节 | Context 协议自愈、LLM 有界重试、类型化产品事件，以及 nanobot 模板的 FleetOps 改造要求 |
-| Phase 3 开工前置重构（当前任务） | [成熟 Agent 命令执行升级方案：Phase 3 开工前置重构](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites) | 测试基线、Schema/Policy 分离、Shell AST Parser、PermissionRequest、ToolRuntime 两阶段、ActionPlan/Approval/Authorization、审批状态、unknown 与低权限测试环境；全部门禁通过前不得开放写能力 |
-| Phase 3 受控执行 | [成熟 Agent 命令执行升级方案：Phase 3 受控写闭环](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md](../具体设计文档/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、本文 Phase 3、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 25 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 7 节 | 通用受控 Shell、模型动态生成精确命令、写计划冻结审批、一次性授权、canary、恢复验证、失败/unknown 收口和全过程审计 |
+| Phase 3 开工前置重构（已完成） | [成熟 Agent 命令执行升级方案：Phase 3 开工前置重构](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites) | 测试基线、Schema/Policy 分离、Shell AST Parser、PermissionRequest、ToolRuntime 两阶段、ActionPlan/Approval/Authorization、审批状态、unknown 与低权限测试环境；全部门禁通过前不得开放写能力 |
+| Phase 3 受控执行（当前任务） | [成熟 Agent 命令执行升级方案：Phase 3 受控写闭环](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md](../具体设计文档/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、本文 Phase 3、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 25 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 7 节 | 通用受控 Shell、模型动态生成精确命令、写计划冻结审批、一次性授权、canary、恢复验证、失败/unknown 收口和全过程审计 |
 | Phase 4 评测与作品化 | [成熟 Agent 命令执行升级方案：Phase 4 评测](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase4-evaluation)、本文 Phase 4、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 8 节 | 命令生成质量、安全治理、Chat/普通 Shell/预制按钮对比、故障注入矩阵、CLI 状态反馈、威胁模型和可重复评测 |
 | MVP 后持久化与产品化 | [成熟 Agent 命令执行升级方案：MVP 后演进](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#post-mvp-evolution)、[SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md](../具体设计文档/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md) 第 26 节、[NANOBOT_REFERENCE_ADOPTION_ROADMAP.md](../具体设计文档/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md) 第 9～12 节 | 持久化 Action Journal 与审批恢复，通用 Patch、SQL、HTTP/API、平台 SDK 等按协议和信任边界扩展；不按业务动作扩展 Tool |
 
@@ -496,9 +496,9 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 - 不引入独立 task_id、并行多任务、Checkpoint、Run Journal、跨进程 resume 或长期 Session。
 - 以直接回答后的追问、请求用户补充后继续、两个并发 Session 隔离、重复提交拒绝、Session 过期和审计关联作为验收场景。
 
-### Phase 3 开工前：成熟 Agent 命令治理底座重构（当前任务）
+### Phase 3 开工前：成熟 Agent 命令治理底座重构（已完成）
 
-本阶段不新增业务功能，而是把 Phase 2 已证明可用的“LLM 自主调查”能力升级成可以安全承载写操作的通用底座。完整任务、完成证据和十项开工门禁见 [成熟 Agent 命令执行升级方案第 6 章](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites)。必须完成：
+本阶段未新增业务功能，而是把 Phase 2 已证明可用的“LLM 自主调查”能力升级成可以安全承载写操作的通用底座。完整任务、完成证据和十项开工门禁见 [成熟 Agent 命令执行升级方案第 6 章](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites)。已完成：
 
 - 建立可重复运行的测试基线，确保重构前后能够证明行为没有退化；
 - 将字段 Schema 与安全 Policy 分离，引入成熟 Shell AST Parser 和规范化 PermissionRequest，使框架检查模型命令而不是枚举业务动作；
@@ -509,9 +509,9 @@ Phase 0～1 已完成安全 Runtime 与真实只读诊断基础；Phase 2 已完
 - 建立低权限、真实且至少包含两种管理方式的测试环境，证明同一目标可以由 LLM 生成不同的正确命令；
 - 保证生产环境仍不可写，Phase 2 的只读主循环、Session、Evidence、Audit 和 SSH 安全回归全部通过。
 
-以上任务全部完成前，不得注册模型可见的写 Tool，不得用专用“重启服务”Tool、固定命令映射或业务 `if/else` 绕过门禁。
+本阶段完成时仍未注册模型可见的写 Tool。正式 Phase 3 必须继续使用通用受控 Shell，不能用专用“重启服务”Tool、固定命令映射或业务 `if/else` 绕过治理底座。
 
-### Phase 3：一个受控执行闭环
+### Phase 3：一个受控执行闭环（当前任务）
 
 本阶段的成熟 Agent 实施要求、明确不做项和完成证据见 [成熟 Agent 命令执行升级方案第 7 章](../具体设计文档/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)。
 

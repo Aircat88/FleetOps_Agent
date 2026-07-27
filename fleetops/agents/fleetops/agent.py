@@ -24,7 +24,7 @@ from fleetops.llm.types import LLMMessage, LLMRole
 from fleetops.tools.core.registry import ToolRegistry
 
 AGENT_ID = "fleetops"
-AGENT_VERSION = "3.0.0"
+AGENT_VERSION = "3.1.0"
 
 
 @dataclass(frozen=True, slots=True)

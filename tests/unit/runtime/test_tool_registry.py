@@ -4,6 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from fleetops.application.services.inventory_service import InventoryService
+from fleetops.application.services.controlled_execution_service import ControlledExecutionService
+from fleetops.testing.fake_ports import MemoryAuditPort
 from fleetops.config.agent_tools import AgentToolConfig, load_agent_tool_config
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 from fleetops.tools.core.dependencies import ToolDependencies
@@ -16,10 +18,16 @@ def dependencies() -> ToolDependencies:
     inventory = InventoryService(
         YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
     )
-    return ToolDependencies(inventory=inventory, remote_access=object())  # type: ignore[arg-type]
+    return ToolDependencies(
+        inventory=inventory,
+        remote_access=object(),  # type: ignore[arg-type]
+        controlled_execution=ControlledExecutionService(
+            object(), MemoryAuditPort()  # type: ignore[arg-type]
+        ),
+    )
 
 
-def test_real_allowlist_loads_exactly_four_frozen_tools():
+def test_real_allowlist_loads_exactly_five_frozen_tools():
     config = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
     registry = ToolLoader().load(config.tools, dependencies())
 
@@ -28,6 +36,7 @@ def test_real_allowlist_loads_exactly_four_frozen_tools():
         "fleetops_request_user_input",
         "fleetops_get_environment_context",
         "linux_execute_readonly_commands",
+        "linux_execute_controlled_commands",
         "calculator_calculate_expression",
     }
     assert registry.snapshot().names == tuple(sorted(config.tools))

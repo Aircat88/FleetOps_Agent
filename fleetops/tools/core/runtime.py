@@ -225,11 +225,20 @@ class ToolRuntime:
             permission = self._permission(validated, target_ids, context)
             self._validate_frozen_plan(plan, validated, target_ids, permission)
             decision = await self._policy.evaluate(permission)
-            if decision.disposition is PolicyDisposition.DENY:
+            if decision.disposition is not PolicyDisposition.REQUIRE_APPROVAL:
                 return self._failure(
-                    decision.reason_code,
+                    "write_policy_must_require_approval",
                     ToolErrorCategory.PERMISSION,
-                    decision.safe_reason,
+                    "Authorized write no longer matches an approval-required policy rule",
+                )
+            if (
+                decision.reason_code != plan.policy_rule_id
+                or decision.disposition.value != plan.policy_disposition
+            ):
+                return self._failure(
+                    "policy_rule_changed",
+                    ToolErrorCategory.PERMISSION,
+                    "Authorized write policy rule changed after approval",
                 )
             await self._approvals.consume(plan, approval, authorization)
         except asyncio.CancelledError:
@@ -368,7 +377,9 @@ class ToolRuntime:
                 decision.safe_reason,
             )
         if decision.disposition is PolicyDisposition.REQUIRE_APPROVAL:
-            return await self._await_approval(call, target_ids, digest, permission, run)
+            return await self._await_approval(
+                call, target_ids, digest, permission, decision, run
+            )
         if not definition.read_only:
             return await self._deny_prepared(
                 intent,
@@ -409,6 +420,7 @@ class ToolRuntime:
         target_ids: tuple[str, ...],
         digest: str,
         permission: PermissionRequest,
+        decision,
         run: RunContext,
     ) -> ToolOutcome:
         definition = call.registration.definition
@@ -441,6 +453,7 @@ class ToolRuntime:
             target_ids=target_ids,
             validated_arguments=call.input.model_dump(mode="json"),
             permission=permission,
+            decision=decision,
         )
         if not await self._audit.append(
             AuditEvent.AWAITING_APPROVAL,
@@ -513,7 +526,14 @@ class ToolRuntime:
                 ),
             )
         execution = await self._executor.execute(
-            prepared.registration, prepared.input, prepared.target_ids, run
+            prepared.registration,
+            prepared.input,
+            prepared.target_ids,
+            run,
+            intent=prepared.intent,
+            plan=plan,
+            approval=approval,
+            authorization=authorization,
         )
         if execution.error is not None:
             return await self._finish_result(
@@ -521,6 +541,9 @@ class ToolRuntime:
                 run,
                 ToolResult.failed(execution.error, timing=execution.timing),
                 ToolDirective.CONTINUE_REASONING,
+                plan=plan,
+                approval=approval,
+                authorization=authorization,
             )
         assert execution.outcome is not None
         processed = self._outputs.validate(
@@ -533,6 +556,9 @@ class ToolRuntime:
                 processed.result,
                 processed.directive,
                 processed.directive_payload,
+                plan=plan,
+                approval=approval,
+                authorization=authorization,
             )
         assert isinstance(processed, ProcessedHandlerOutput)
         result = await self._outputs.build_result(
@@ -547,7 +573,16 @@ class ToolRuntime:
         if result.status not in (ToolStatus.SUCCESS, ToolStatus.PARTIAL):
             directive = ToolDirective.CONTINUE_REASONING
             payload = None
-        return await self._finish_result(prepared, run, result, directive, payload)
+        return await self._finish_result(
+            prepared,
+            run,
+            result,
+            directive,
+            payload,
+            plan=plan,
+            approval=approval,
+            authorization=authorization,
+        )
 
     async def _resolve_targets(
         self,
@@ -599,6 +634,10 @@ class ToolRuntime:
         result: ToolResult,
         directive: ToolDirective,
         payload: BaseModel | None = None,
+        *,
+        plan: ActionPlan | None = None,
+        approval: ApprovalRecord | None = None,
+        authorization: ExecutionAuthorization | None = None,
     ) -> ToolOutcome:
         event = (
             AuditEvent.COMPLETED
@@ -613,6 +652,10 @@ class ToolRuntime:
             prepared.input_digest,
             status=result.status.value,
             error_code=result.error.code if result.error else None,
+            plan_id=plan.plan_id if plan else None,
+            action_plan_hash=plan.action_plan_hash if plan else None,
+            approval_id=approval.approval_id if approval else None,
+            authorization_id=authorization.authorization_id if authorization else None,
         ) and result.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL):
             result = ToolResult.partial(
                 result.summary,

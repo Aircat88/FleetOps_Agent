@@ -26,7 +26,9 @@ instead of relying on one baked-in command:
   `fleetops` can inspect and restart it with the node's `supervisorctl` client;
 - the gateway remains root-owned Nginx and grants only the exact OS-level
   `nginx -s reload` operation through sudoers. There is no root SSH and no
-  wildcard sudo permission.
+  wildcard sudo permission. The gateway is the sole node without Docker's
+  `no-new-privileges` flag because that flag disables setuid-based sudo; its
+  privilege boundary is the exact sudoers command plus non-root SSH.
 
 These permissions are an independent containment boundary. They do not bypass
 FleetOps parsing, Policy, exact-plan approval, authorization, or Audit.

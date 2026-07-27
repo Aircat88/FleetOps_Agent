@@ -35,6 +35,8 @@ class AuditRecord(BaseModel):
     action_plan_hash: str | None = None
     approval_id: str | None = None
     authorization_id: str | None = None
+    session_id: str | None = None
+    session_revision: int | None = None
 
     @field_validator("occurred_at")
     @classmethod
@@ -121,11 +123,51 @@ class SessionLifecycleAuditRecord(BaseModel):
         return value
 
 
+class ControlledExecutionAuditRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    event: Literal[
+        "write_step_started",
+        "write_step_completed",
+        "verification_started",
+        "verification_completed",
+        "execution_stopped",
+    ]
+    occurred_at: datetime
+    session_id: str = Field(min_length=1)
+    session_revision: int = Field(ge=1)
+    run_id: str = Field(min_length=1)
+    call_id: str = Field(min_length=1)
+    plan_id: str = Field(min_length=1)
+    action_plan_hash: str = Field(min_length=64, max_length=64)
+    approval_id: str = Field(min_length=1)
+    authorization_id: str = Field(min_length=1)
+    actor_id: str = Field(min_length=1)
+    environment_id: str = Field(min_length=1)
+    batch_id: str | None = None
+    step_id: str | None = None
+    target_id: str | None = None
+    command_digest: str | None = Field(default=None, min_length=64, max_length=64)
+    dispatch_status: str | None = None
+    effect_status: str | None = None
+    exit_status: int | None = None
+    verification_passed: bool | None = None
+    error_code: str | None = None
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_aware_time(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise ValueError("audit timestamp must be UTC aware")
+        return value
+
+
 class AuditPort(Protocol):
     async def append(
         self,
         record: AuditRecord
         | RunAuditRecord
         | SessionRunAuditRecord
-        | SessionLifecycleAuditRecord,
+        | SessionLifecycleAuditRecord
+        | ControlledExecutionAuditRecord,
     ) -> None: ...

@@ -14,6 +14,7 @@ from fleetops.application.ports.evidence import EvidencePort
 from fleetops.application.ports.policy import PolicyEvaluator
 from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
+from fleetops.application.services.inventory_service import InventoryService
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.application.ports.redaction import Redactor
 from fleetops.application.ports.target_resolver import TargetResolver
@@ -73,6 +74,7 @@ def build_runtime(
     redactor: Redactor,
     *,
     environment_id: str,
+    inventory: InventoryService | None = None,
 ) -> RuntimeBundle:
     toolset = registry.snapshot()
     tools = ToolRuntime(
@@ -85,7 +87,7 @@ def build_runtime(
         environment_id=environment_id,
         max_concurrent_tools=runtime_settings.max_concurrent_tools,
         permission_requests=FleetOpsPermissionRequestFactory(
-            TreeSitterBashParser(), policy_version=policy.version
+            TreeSitterBashParser(), policy_version=policy.version, inventory=inventory
         ),
         action_plans=ActionPlanService(),
         approvals=ApprovalService(),

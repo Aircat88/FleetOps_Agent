@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import asyncio
 from types import SimpleNamespace
 
 import asyncssh
@@ -230,3 +231,47 @@ async def test_started_write_timeout_is_unknown_and_never_replayed(tmp_path):
     assert result.effect_status is EffectStatus.UNKNOWN
     assert result.error_code == "remote_write_timeout_unknown"
     assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_started_write_cancellation_is_unknown_instead_of_safe_cancelled(tmp_path):
+    key = tmp_path / "id"
+    known_hosts = tmp_path / "known_hosts"
+    key.write_text("key", encoding="utf-8")
+    known_hosts.write_text("host", encoding="utf-8")
+    loaded = YamlInventoryRepository(INVENTORY_PATH).load()
+    loaded = loaded.model_copy(
+        update={
+            "ssh": loaded.ssh.model_copy(
+                update={"identity_file": key, "known_hosts_file": known_hosts}
+            )
+        }
+    )
+
+    class Connection:
+        def is_closed(self):
+            return False
+
+        async def run(self, command, **kwargs):
+            raise asyncio.CancelledError
+
+        def close(self):
+            pass
+
+    async def connect(*args, **kwargs):
+        return Connection()
+
+    adapter = AsyncSSHRemoteAccess(
+        InventoryService(loaded), max_concurrent_hosts=1, connector=connect
+    )
+    result = await adapter.run_shell(
+        "app-01",
+        ControlledShellCommand(
+            "restart", "supervisorctl restart order-service", "bash", "/home/fleetops"
+        ),
+        timeout_seconds=5,
+    )
+
+    assert result.dispatch_status is DispatchStatus.UNKNOWN
+    assert result.effect_status is EffectStatus.UNKNOWN
+    assert result.error_code == "remote_write_cancelled_unknown"

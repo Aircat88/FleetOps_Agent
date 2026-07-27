@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fleetops.application.ports.audit import (
     AuditRecord,
+    ControlledExecutionAuditRecord,
     RunAuditRecord,
     SessionLifecycleAuditRecord,
     SessionRunAuditRecord,
@@ -25,7 +26,8 @@ class JsonlAuditPort:
         record: AuditRecord
         | RunAuditRecord
         | SessionRunAuditRecord
-        | SessionLifecycleAuditRecord,
+        | SessionLifecycleAuditRecord
+        | ControlledExecutionAuditRecord,
     ) -> None:
         line = record.model_dump_json() + "\n"
         async with self._lock:

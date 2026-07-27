@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from fleetops.application.ports.policy import PermissionRequest
+from fleetops.application.ports.policy import PermissionRequest, PolicyDecision
 
 
 def _utc_now() -> datetime:
@@ -33,7 +33,7 @@ class ActionPlan(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     plan_id: str = Field(min_length=1)
-    plan_version: str = "1"
+    plan_version: str = "2"
     created_at: datetime
     expires_at: datetime
     actor_id: str = Field(min_length=1)
@@ -51,6 +51,9 @@ class ActionPlan(BaseModel):
     parser_version: str | None = None
     policy_version: str = Field(min_length=1)
     executor_version: str = Field(min_length=1)
+    inventory_snapshot_id: str | None = None
+    policy_rule_id: str = Field(default="legacy_requires_approval", min_length=1)
+    policy_disposition: str = Field(default="require_approval", pattern="^require_approval$")
     action_plan_hash: str = Field(min_length=64, max_length=64)
 
     @field_validator("created_at", "expires_at")
@@ -141,7 +144,7 @@ class ApprovalError(RuntimeError):
 
 
 class ActionPlanService:
-    version = "action-plan-v1"
+    version = "action-plan-v2"
 
     def __init__(
         self,
@@ -169,6 +172,7 @@ class ActionPlanService:
         target_ids: tuple[str, ...],
         validated_arguments: dict[str, Any],
         permission: PermissionRequest,
+        decision: PolicyDecision,
     ) -> ActionPlan:
         now = self._clock().astimezone(timezone.utc)
         permission_snapshot = self.permission_snapshot(permission)
@@ -192,6 +196,9 @@ class ActionPlanService:
             parser_version=permission.parser_version,
             policy_version=permission.policy_version,
             executor_version=permission.executor_version,
+            inventory_snapshot_id=permission.inventory_snapshot_id,
+            policy_rule_id=decision.reason_code,
+            policy_disposition=decision.disposition.value,
         )
         provisional = ActionPlan(**payload, action_plan_hash="0" * 64)
         digest = hashlib.sha256(

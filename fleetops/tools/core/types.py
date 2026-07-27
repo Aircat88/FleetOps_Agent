@@ -13,6 +13,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from fleetops.agent_runtime.events import JSONValue
+from fleetops.agent_runtime.events import EventEmitter
+from fleetops.agent_runtime.run_context import CancellationToken
 from fleetops.llm.types import LLMToolSpec
 from fleetops.application.ports.policy import CapabilityProtocol
 
@@ -321,6 +323,15 @@ class ToolExecutionContext:
     environment_id: str
     target_ids: tuple[str, ...]
     attempt: int
+    call_id: str | None = None
+    session_id: str | None = None
+    session_revision: int | None = None
+    plan_id: str | None = None
+    action_plan_hash: str | None = None
+    approval_id: str | None = None
+    authorization_id: str | None = None
+    cancellation: CancellationToken | None = None
+    events: EventEmitter | None = None
 
 
 @dataclass(frozen=True, slots=True)

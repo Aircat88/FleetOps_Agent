@@ -12,6 +12,7 @@ from fleetops.agent_runtime.run_context import RunContext
 from fleetops.tools.core.types import TargetResult, ToolDefinition
 from fleetops.application.ports.audit import (
     AuditRecord,
+    ControlledExecutionAuditRecord,
     RunAuditRecord,
     SessionLifecycleAuditRecord,
     SessionRunAuditRecord,
@@ -34,6 +35,7 @@ class MemoryAuditPort:
             | RunAuditRecord
             | SessionRunAuditRecord
             | SessionLifecycleAuditRecord
+            | ControlledExecutionAuditRecord
         ] = []
         self.fail_on_event = fail_on_event
 
@@ -42,7 +44,8 @@ class MemoryAuditPort:
         record: AuditRecord
         | RunAuditRecord
         | SessionRunAuditRecord
-        | SessionLifecycleAuditRecord,
+        | SessionLifecycleAuditRecord
+        | ControlledExecutionAuditRecord,
     ) -> None:
         event = record.event.value if hasattr(record.event, "value") else record.event
         if self.fail_on_event == event:

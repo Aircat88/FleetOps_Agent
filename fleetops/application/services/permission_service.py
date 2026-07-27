@@ -20,6 +20,7 @@ from fleetops.application.ports.policy import (
     ResourceKind,
     ResourceRef,
 )
+from fleetops.application.services.inventory_service import InventoryService
 
 
 _EXECUTABLE_PATTERN = re.compile(
@@ -60,11 +61,18 @@ class CapabilityAnalysisError(ValueError):
 class FleetOpsPermissionRequestFactory:
     """Translate protocol-shaped inputs into one policy request without Tool-name branches."""
 
-    executor_version = "fleetops-tool-executor-v2"
+    executor_version = "fleetops-tool-executor-v3"
 
-    def __init__(self, parser: CommandParser, *, policy_version: str) -> None:
+    def __init__(
+        self,
+        parser: CommandParser,
+        *,
+        policy_version: str,
+        inventory: InventoryService | None = None,
+    ) -> None:
         self._parser = parser
         self._policy_version = policy_version
+        self._inventory = inventory
 
     def build(
         self,
@@ -84,6 +92,10 @@ class FleetOpsPermissionRequestFactory:
         parsed_commands = ()
         patterns = ()
         paths = ()
+        working_directories = ()
+        service_ids = ()
+        inventory_snapshot_id = None
+        requested_timeout = timeout_seconds
         purpose = None
         if protocol is CapabilityProtocol.SHELL_ARGV:
             parsed_commands, purpose = self._analyze_argv_plan(validated_input)
@@ -96,7 +108,14 @@ class FleetOpsPermissionRequestFactory:
                 dict.fromkeys(path for command in parsed_commands for path in command.path_scope)
             )
         elif protocol is CapabilityProtocol.CONTROLLED_SHELL:
-            parsed_commands, purpose = self._analyze_shell_plan(validated_input)
+            (
+                parsed_commands,
+                purpose,
+                working_directories,
+                service_ids,
+                inventory_snapshot_id,
+                requested_timeout,
+            ) = self._analyze_shell_plan(validated_input, target_ids, timeout_seconds)
             patterns = tuple(
                 pattern
                 for command in parsed_commands
@@ -105,12 +124,14 @@ class FleetOpsPermissionRequestFactory:
             paths = tuple(
                 dict.fromkeys(path for command in parsed_commands for path in command.path_scope)
             )
+            paths = tuple(dict.fromkeys((*paths, *working_directories)))
 
         effect = EffectClass.READ if read_only else EffectClass.WRITE
         if protocol is CapabilityProtocol.INTERNAL:
             effect = EffectClass.NONE if read_only else EffectClass.WRITE
         resources = [ResourceRef(ResourceKind.ENVIRONMENT, environment_id)]
         resources.extend(ResourceRef(ResourceKind.HOST, item) for item in target_ids)
+        resources.extend(ResourceRef(ResourceKind.SERVICE, item) for item in service_ids)
         resources.extend(ResourceRef(ResourceKind.PATH, item) for item in paths)
         parser_id = self._parser.parser_id if parsed_commands else None
         parser_version = self._parser.version if parsed_commands else None
@@ -127,7 +148,7 @@ class FleetOpsPermissionRequestFactory:
             network_scope=(),
             effect_class=effect,
             risk=risk,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=requested_timeout,
             target_count=len(target_ids),
             concurrency_safe=concurrency_safe,
             tool_name=tool_name,
@@ -137,6 +158,9 @@ class FleetOpsPermissionRequestFactory:
             policy_version=self._policy_version,
             executor_version=self.executor_version,
             model_declared_purpose=purpose,
+            service_ids=service_ids,
+            working_directories=working_directories,
+            inventory_snapshot_id=inventory_snapshot_id,
         )
 
     def _analyze_argv_plan(self, value: BaseModel):
@@ -163,7 +187,75 @@ class FleetOpsPermissionRequestFactory:
                 purposes.append(purpose)
         return tuple(parsed), "; ".join(purposes) or None
 
-    def _analyze_shell_plan(self, value: BaseModel):
+    def _analyze_shell_plan(
+        self,
+        value: BaseModel,
+        target_ids: tuple[str, ...],
+        default_timeout: float,
+    ):
+        batches = getattr(value, "batches", None)
+        if isinstance(batches, tuple) and batches:
+            if self._inventory is None:
+                raise CapabilityAnalysisError(
+                    "inventory_required", "Controlled Shell requires trusted inventory"
+                )
+            service_id = getattr(value, "service_id", None)
+            if not isinstance(service_id, str) or not service_id:
+                raise CapabilityAnalysisError(
+                    "invalid_protocol_input", "Controlled Shell service is invalid"
+                )
+            try:
+                self._inventory.validate_service_targets(service_id, target_ids)
+            except (KeyError, ValueError) as exc:
+                raise CapabilityAnalysisError(
+                    "service_target_mismatch",
+                    "Controlled Shell targets do not belong to the requested service",
+                ) from exc
+            parsed = []
+            purposes = []
+            working_directories = []
+            timeouts = []
+            for batch in batches:
+                for step in getattr(batch, "write_steps", ()):
+                    text = getattr(step, "command_text", None)
+                    dialect = getattr(step, "shell_dialect", ShellDialect.BASH)
+                    cwd = getattr(step, "working_directory", None)
+                    if not isinstance(text, str) or not isinstance(cwd, str):
+                        raise CapabilityAnalysisError(
+                            "invalid_protocol_input", "Controlled Shell step is invalid"
+                        )
+                    try:
+                        parsed.append(self._parser.parse(text, ShellDialect(dialect)))
+                    except (CommandParseError, ValueError) as exc:
+                        raise CapabilityAnalysisError(
+                            getattr(exc, "code", "unsupported_shell_dialect"),
+                            getattr(exc, "safe_message", "Shell dialect is not supported"),
+                        ) from exc
+                    working_directories.append(cwd)
+                    timeouts.append(float(getattr(step, "timeout_seconds", default_timeout)))
+                    purposes.append(str(getattr(step, "purpose", "")))
+                for step in getattr(batch, "verification_steps", ()):
+                    argv = getattr(step, "argv", None)
+                    if not isinstance(argv, tuple):
+                        raise CapabilityAnalysisError(
+                            "invalid_protocol_input", "Verification argv is invalid"
+                        )
+                    self._analyze_readonly_argv(argv)
+                    try:
+                        parsed.append(self._parser.parse(shlex.join(argv), ShellDialect.BASH))
+                    except CommandParseError as exc:
+                        raise CapabilityAnalysisError(exc.code, exc.safe_message) from exc
+                    timeouts.append(float(getattr(step, "timeout_seconds", default_timeout)))
+                    purposes.append(str(getattr(step, "purpose", "")))
+            return (
+                tuple(parsed),
+                "; ".join(item for item in purposes if item) or None,
+                tuple(dict.fromkeys(working_directories)),
+                (service_id,),
+                self._inventory.snapshot_id,
+                max(timeouts, default=default_timeout),
+            )
+
         commands = getattr(value, "commands", None)
         if not isinstance(commands, tuple) or not commands:
             raise CapabilityAnalysisError(
@@ -187,7 +279,14 @@ class FleetOpsPermissionRequestFactory:
             purpose = getattr(command, "purpose", None)
             if isinstance(purpose, str):
                 purposes.append(purpose)
-        return tuple(parsed), "; ".join(purposes) or None
+        return (
+            tuple(parsed),
+            "; ".join(purposes) or None,
+            (),
+            (),
+            self._inventory.snapshot_id if self._inventory else None,
+            default_timeout,
+        )
 
     @staticmethod
     def _analyze_readonly_argv(argv: tuple[str, ...]) -> None:
@@ -216,16 +315,22 @@ class FleetOpsPermissionRequestFactory:
 
 
 class FleetOpsPolicy:
-    version = "fleetops-command-policy-v2"
-
     def __init__(
         self,
         environment_id: str,
         *,
+        environment_kind: str | None = None,
+        version: str = "fleetops-command-policy-v2",
         allowed_actor_ids: frozenset[str] | None = None,
         rules: tuple[CommandPolicyRule, ...] = (),
     ) -> None:
         self._environment_id = environment_id
+        self._environment_kind = (
+            environment_kind
+            if environment_kind is not None
+            else ("production" if environment_id.lower().startswith("prod") else "test")
+        )
+        self.version = version
         self._allowed_actor_ids = allowed_actor_ids
         self._rules = rules
 
@@ -237,7 +342,7 @@ class FleetOpsPolicy:
         if request.effect_class is EffectClass.UNKNOWN:
             return self._deny("unknown_effect", "Command effect could not be determined")
         if request.effect_class is EffectClass.WRITE:
-            if request.environment_id.lower().startswith("prod"):
+            if self._environment_kind != "test":
                 return self._deny("production_write_denied", "Production writes are denied")
             matches = tuple(rule for rule in self._rules if rule.matches(request))
             for disposition in (
@@ -274,6 +379,7 @@ class CommandPolicyRule:
     actor_ids: frozenset[str] = frozenset()
     protocols: frozenset[CapabilityProtocol] = frozenset()
     target_ids: frozenset[str] = frozenset()
+    service_ids: frozenset[str] = frozenset()
     path_prefixes: tuple[str, ...] = ()
     command_patterns: tuple[str, ...] = ()
     effects: frozenset[EffectClass] = frozenset()
@@ -299,6 +405,10 @@ class CommandPolicyRule:
         if self.effects and request.effect_class not in self.effects:
             return False
         if self.target_ids and not set(request.target_ids) <= self.target_ids:
+            return False
+        if self.service_ids and not set(request.service_ids) <= self.service_ids:
+            return False
+        if self.service_ids and not request.service_ids:
             return False
         if self.max_target_count is not None and request.target_count > self.max_target_count:
             return False

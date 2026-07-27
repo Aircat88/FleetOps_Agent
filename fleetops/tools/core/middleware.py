@@ -36,7 +36,12 @@ from fleetops.tools.core.types import (
     TransportError,
     UserInputRequest,
 )
-from fleetops.application.services.action_plan_service import ApprovalRequest
+from fleetops.application.services.action_plan_service import (
+    ActionPlan,
+    ApprovalRecord,
+    ApprovalRequest,
+    ExecutionAuthorization,
+)
 
 
 def redact_json(value: Any, redactor: Redactor) -> JSONValue:
@@ -96,6 +101,8 @@ class ToolAudit:
             action_plan_hash=action_plan_hash,
             approval_id=approval_id,
             authorization_id=authorization_id,
+            session_id=run.session_id,
+            session_revision=run.session_revision,
         )
         try:
             await self._port.append(record)
@@ -135,9 +142,23 @@ class HandlerExecutor:
         request: BaseModel,
         target_ids: tuple[str, ...],
         run: RunContext,
+        *,
+        intent: ToolCallIntent,
+        plan: ActionPlan | None = None,
+        approval: ApprovalRecord | None = None,
+        authorization: ExecutionAuthorization | None = None,
     ) -> HandlerExecution:
         async with self._semaphore:
-            return await self._execute(registration, request, target_ids, run)
+            return await self._execute(
+                registration,
+                request,
+                target_ids,
+                run,
+                intent=intent,
+                plan=plan,
+                approval=approval,
+                authorization=authorization,
+            )
 
     async def _execute(
         self,
@@ -145,6 +166,11 @@ class HandlerExecutor:
         request: BaseModel,
         target_ids: tuple[str, ...],
         run: RunContext,
+        *,
+        intent: ToolCallIntent,
+        plan: ActionPlan | None,
+        approval: ApprovalRecord | None,
+        authorization: ExecutionAuthorization | None,
     ) -> HandlerExecution:
         definition = registration.definition
         started = time.monotonic()
@@ -158,11 +184,20 @@ class HandlerExecutor:
                 },
             )
             context = ToolExecutionContext(
-                run.run_id,
-                run.actor_id,
-                run.spec.environment_id,
-                target_ids,
-                attempt,
+                run_id=run.run_id,
+                actor_id=run.actor_id,
+                environment_id=run.spec.environment_id,
+                target_ids=target_ids,
+                attempt=attempt,
+                call_id=intent.call_id,
+                session_id=run.session_id,
+                session_revision=run.session_revision,
+                plan_id=plan.plan_id if plan else None,
+                action_plan_hash=plan.action_plan_hash if plan else None,
+                approval_id=approval.approval_id if approval else None,
+                authorization_id=authorization.authorization_id if authorization else None,
+                cancellation=run.cancellation,
+                events=run.events,
             )
             try:
                 outcome = await asyncio.wait_for(

@@ -23,6 +23,9 @@ x-node-common: &node-common
 services:
   gateway-01:
     <<: *node-common
+    # The gateway's exact sudoers rule needs setuid; all other nodes retain
+    # no-new-privileges and the gateway still has no root SSH or wildcard sudo.
+    security_opt: []
     build:
       context: ./images/node
     hostname: gateway-01

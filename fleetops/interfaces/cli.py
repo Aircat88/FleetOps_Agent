@@ -21,6 +21,7 @@ from fleetops.agents.fleetops.session_schemas import (
     SessionTurnResult,
 )
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
+from fleetops.application.services.action_plan_service import ActionPlan
 from fleetops.bootstrap.application import (
     FleetOpsApplication,
     build_fleetops_application,
@@ -29,6 +30,8 @@ from fleetops.bootstrap.application import (
 from fleetops.bootstrap.runtime import build_llm_client
 from fleetops.config.llm import LLMSettings
 from fleetops.interfaces.events import (
+    ActionProgress,
+    CapabilityCompleted,
     ProductEvent,
     ProgressUpdated,
     RetryWaitStarted,
@@ -49,6 +52,24 @@ class ConsoleProductEventSink:
             )
         elif isinstance(event, UserInputRequested):
             print("FleetOps> 需要用户补充信息。")
+        elif isinstance(event, ActionProgress):
+            location = " / ".join(
+                value for value in (event.batch_id, event.target_id, event.step_id) if value
+            )
+            suffix = f" ({location})" if location else ""
+            if event.kind == "action_execution_started":
+                print(f"FleetOps> 已授权计划开始执行：{event.plan_id}")
+            elif event.kind == "action_step_started":
+                print(f"FleetOps> 正在{('验证' if event.stage == 'verification' else '写入')}{suffix}…")
+            elif event.kind == "action_verification_completed":
+                state = "通过" if event.assertion_passed else "失败"
+                print(f"FleetOps> 验证{state}{suffix}")
+            elif event.kind == "action_execution_stopped":
+                print(f"FleetOps> 执行已停止：{event.error_code or '受控停止'}")
+            elif event.kind == "action_step_completed":
+                print(f"FleetOps> 写入步骤完成{suffix}")
+        elif isinstance(event, CapabilityCompleted) and event.evidence_refs:
+            print(f"FleetOps> Evidence：{', '.join(event.evidence_refs)}")
 
 
 def _run_spec(application: FleetOpsApplication, environment_id: str) -> RunSpec:
@@ -183,12 +204,7 @@ async def run_chat(
                 assert response.approval_request is not None
                 pending_approval = response.approval_request
                 plan = pending_approval.plan
-                print("FleetOps> Exact action plan requires approval:")
-                print(json.dumps(plan.validated_arguments, ensure_ascii=False, indent=2))
-                print(f"plan_id={plan.plan_id}")
-                print(f"hash={plan.action_plan_hash}")
-                print(f"expires_at={plan.expires_at.isoformat()}")
-                print("Type /approve or /deny.")
+                print(render_action_plan(plan))
             else:
                 print(f"FleetOps> {response.answer}")
     finally:
@@ -219,6 +235,58 @@ async def _run_live_smoke(prompt: str) -> str:
         )
     )
     return response.text or ""
+
+
+def render_action_plan(plan: ActionPlan) -> str:
+    """Render the exact frozen plan without reconstructing executable content."""
+
+    value = plan.validated_arguments
+    lines = [
+        f"目标：{value.get('goal', value.get('summary', '受控变更'))}",
+        f"服务：{plan.environment_id}/{value.get('service_id', 'unknown')}",
+        f"范围：{'、'.join(plan.target_ids)}",
+        f"预计影响：{value.get('expected_impact', '')}",
+        "",
+    ]
+    batches = value.get("batches", [])
+    for index, batch in enumerate(batches, start=1):
+        label = "（canary）" if index == 1 else ""
+        lines.append(f"批次 {index}{label}：{batch.get('batch_id', '')}")
+        for target_id in batch.get("target_ids", []):
+            lines.append(f"  target: {target_id}")
+            for step in batch.get("write_steps", []):
+                if step.get("target_id") != target_id:
+                    continue
+                lines.extend(
+                    (
+                        f"  command: {step.get('command_text', '')}",
+                        f"  cwd: {step.get('working_directory', '')}",
+                        f"  timeout: {step.get('timeout_seconds')}s",
+                    )
+                )
+            for step in batch.get("verification_steps", []):
+                if step.get("target_id") != target_id:
+                    continue
+                lines.append(
+                    "  verify: "
+                    + json.dumps(
+                        {"argv": step.get("argv", []), "assertion": step.get("assertion", {})},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                )
+        lines.append("")
+    lines.extend(
+        (
+            "固定停止条件：写失败、验证失败、unknown、Audit/Evidence 失败、取消或预算耗尽",
+            f"附加停止条件：{json.dumps(value.get('additional_stop_conditions', []), ensure_ascii=False)}",
+            f"计划有效期：{plan.expires_at.isoformat()}",
+            f"plan_id: {plan.plan_id}",
+            f"hash: {plan.action_plan_hash}",
+            "输入 /approve 批准此精确计划，或 /deny 拒绝",
+        )
+    )
+    return "\n".join(lines)
 
 
 def _parser() -> argparse.ArgumentParser:
