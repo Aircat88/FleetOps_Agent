@@ -366,10 +366,21 @@ class ToolRuntime:
             active_targets = tuple(
                 dict.fromkeys(str(step["target_id"]) for step in writes)
             )
+            approved_write_ids = {
+                str(step["step_id"])
+                for step in writes
+            }
             verifications = [
                 step
                 for step in batch.get("verification_steps", [])
-                if isinstance(step, dict) and step.get("target_id") in active_targets
+                if (
+                    isinstance(step, dict)
+                    and step.get("target_id") in active_targets
+                    and (
+                        step.get("kind") != "step_result"
+                        or step.get("source_step_id") in approved_write_ids
+                    )
+                )
             ]
             kept_batches.append(
                 {

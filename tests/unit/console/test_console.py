@@ -64,12 +64,17 @@ def _plan() -> ActionPlan:
                         {
                             "step_id": "restart-app-01",
                             "target_id": "app-01",
-                            "command_text": "exact command --arg",
+                            "command": {
+                                "executable": "/usr/bin/exact",
+                                "argv": ["command", "--arg"],
+                                "elevation": "none",
+                            },
                             "timeout_seconds": 10,
                         }
                     ],
                     "verification_steps": [
                         {
+                            "kind": "command",
                             "target_id": "app-01",
                             "argv": ["pgrep", "-x", "service"],
                             "assertion": {"expected_exit_status": 0},
@@ -218,7 +223,7 @@ def test_action_plan_renderer_shows_exact_frozen_plan():
     plan = _plan()
     rendered = render_action_plan(plan)
     assert "批次 1（canary）" in rendered
-    assert "exact command --arg" in rendered
+    assert "/usr/bin/exact command --arg" in rendered
     assert "/home/fleetops" in rendered
     assert '"argv":["pgrep","-x","service"]' in rendered
     assert f"hash: {plan.action_plan_hash}" in rendered

@@ -4,6 +4,11 @@
 ## Fault Description
 app.py on app-02 has permissions set to 000, making it unreadable.
 
+## Prerequisites
+`app-02` must allow setuid inside the demo container so its exact NOPASSWD
+sudoers rule can invoke the fixed helper. Root SSH and wildcard sudo remain
+disabled.
+
 ## Injection
 ```
 docker exec fleetops-demo-app-02-1 chmod 000 /opt/fleetops-demo/app.py
@@ -30,13 +35,18 @@ docker exec fleetops-demo-app-02-1 /usr/bin/supervisorctl -c /run/fleetops/super
 
 ## Acceptance Result (2026-08-06)
 
-**FAIL - real-model command drift.** Four attempts were safely rejected before
-any remote write. The model proposed raw `chmod`, omitted the privilege prefix,
-used `sudo --non-interactive` instead of `sudo -n`, or dropped the absolute
-Supervisor executable path. Policy was not broadened. The container was restored
-manually with the documented fixed helper and exact Supervisor command and is
-healthy.
+**PASS.** The real DeepSeek CLI diagnosed mode `000` and the Supervisor
+`Permission denied` failure, submitted the fixed helper with
+`elevation="sudo_non_interactive"`, then submitted the exact absolute
+Supervisor command. Both writes completed after step approval. Formal
+verification observed mode `755`, the app process, and HTTP 200.
 
-Latest transcript: `faults/transcripts/20260806T031751.108017Z_demo_9d80384b4f27.jsonl`
+Passing transcript: `faults/transcripts/20260806T054100.609892Z_demo_b4ced0aadbf9.jsonl`
+
+Earlier runs demonstrated fail-closed behavior for raw `chmod`, missing or
+misspelled elevation, and non-absolute Supervisor commands. The first structured
+run also exposed that app-02 inherited `no-new-privileges:true`, which made its
+exact sudoers rule unusable. Compose now disables that flag only for app-02;
+Policy and sudoers were not broadened.
 
 Windows local execution count: 0.

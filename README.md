@@ -31,4 +31,7 @@ initialized:
 
 Phase 3 controlled writes are enabled only through a frozen ActionPlan,
 declarative Policy, typed approval, one-time authorization, canary execution,
-verification, Evidence, and Audit.
+verification, Evidence, and Audit. Remote writes use a structured absolute
+executable, argv, and restricted elevation mode; approval, Policy analysis, and
+execution all consume the same canonical rendering. Verification can either run
+a read-only argv command or assert the captured result of a prior write step.

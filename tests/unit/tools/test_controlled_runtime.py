@@ -150,7 +150,16 @@ def setup_runtime(*, audit=None, decision: PolicyDecision | None = None):
                         {
                             "step_id": "change-app-01",
                             "target_id": "app-01",
-                            "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                            "command": {
+                                "executable": "/usr/bin/supervisorctl",
+                                "argv": [
+                                    "-c",
+                                    "/run/fleetops/supervisord.conf",
+                                    "restart",
+                                    "order-service",
+                                ],
+                                "elevation": "none",
+                            },
                             "timeout_seconds": 10,
                             "purpose": "restart the unhealthy service",
                             "expected_effect": "service restarts",
@@ -158,6 +167,7 @@ def setup_runtime(*, audit=None, decision: PolicyDecision | None = None):
                     ],
                     "verification_steps": [
                         {
+                            "kind": "command",
                             "step_id": "verify-app-01",
                             "target_id": "app-01",
                             "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
@@ -256,6 +266,22 @@ async def test_tampering_and_concurrent_approval_fail_closed():
         )
     assert caught.value.code == "action_plan_tampered"
 
+    tampered_arguments = json.loads(json.dumps(plan.validated_arguments))
+    tampered_arguments["batches"][0]["write_steps"][0]["command"][
+        "executable"
+    ] = "/usr/bin/false"
+    tampered_command = plan.model_copy(
+        update={"validated_arguments": tampered_arguments}
+    )
+    with pytest.raises(ApprovalError) as caught:
+        await runtime.approve_plan(
+            tampered_command,
+            actor_id="operator",
+            action_plan_hash=plan.action_plan_hash,
+            session_revision=plan.session_revision,
+        )
+    assert caught.value.code == "action_plan_tampered"
+
     pending_results = await asyncio.gather(
         *(
             runtime.approve_plan(
@@ -328,7 +354,16 @@ async def test_rejected_step_is_filtered_and_approved_step_executes_as_partial()
                     {
                         "step_id": "change-app-01",
                         "target_id": "app-01",
-                        "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                        "command": {
+                            "executable": "/usr/bin/supervisorctl",
+                            "argv": [
+                                "-c",
+                                "/run/fleetops/supervisord.conf",
+                                "restart",
+                                "order-service",
+                            ],
+                            "elevation": "none",
+                        },
                         "timeout_seconds": 10,
                         "purpose": "restart canary",
                         "expected_effect": "service restarts",
@@ -336,6 +371,7 @@ async def test_rejected_step_is_filtered_and_approved_step_executes_as_partial()
                 ],
                 "verification_steps": [
                     {
+                        "kind": "command",
                         "step_id": "verify-app-01",
                         "target_id": "app-01",
                         "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
@@ -352,7 +388,16 @@ async def test_rejected_step_is_filtered_and_approved_step_executes_as_partial()
                     {
                         "step_id": "change-app-02",
                         "target_id": "app-02",
-                        "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                        "command": {
+                            "executable": "/usr/bin/supervisorctl",
+                            "argv": [
+                                "-c",
+                                "/run/fleetops/supervisord.conf",
+                                "restart",
+                                "order-service",
+                            ],
+                            "elevation": "none",
+                        },
                         "timeout_seconds": 10,
                         "purpose": "restart rollout",
                         "expected_effect": "service restarts",
@@ -360,6 +405,7 @@ async def test_rejected_step_is_filtered_and_approved_step_executes_as_partial()
                 ],
                 "verification_steps": [
                     {
+                        "kind": "command",
                         "step_id": "verify-app-02",
                         "target_id": "app-02",
                         "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
@@ -407,3 +453,98 @@ async def test_rejected_step_is_filtered_and_approved_step_executes_as_partial()
     assert executed.target_ids == ("app-01",)
     assert [batch.batch_id for batch in executed.batches] == ["canary"]
     assert executed.batches[0].write_steps[0].step_id == "change-app-01"
+
+
+@pytest.mark.asyncio
+async def test_rejected_write_also_filters_its_step_result_verification():
+    runtime, tool, context, _ = setup_runtime()
+    payload = {
+        "goal": "restore service",
+        "summary": "run two controlled service actions",
+        "service_id": "order-service",
+        "target_ids": ["app-01"],
+        "expected_impact": "brief interruption",
+        "batches": [
+            {
+                "batch_id": "canary",
+                "target_ids": ["app-01"],
+                "write_steps": [
+                    {
+                        "step_id": f"change-{verb}",
+                        "target_id": "app-01",
+                        "command": {
+                            "executable": "/usr/bin/supervisorctl",
+                            "argv": [
+                                "-c",
+                                "/run/fleetops/supervisord.conf",
+                                verb,
+                                "order-service",
+                            ],
+                            "elevation": "none",
+                        },
+                        "timeout_seconds": 10,
+                        "purpose": f"{verb} the service",
+                        "expected_effect": f"service receives {verb}",
+                    }
+                    for verb in ("start", "restart")
+                ],
+                "verification_steps": [
+                    {
+                        "kind": "step_result",
+                        "step_id": f"verify-{verb}",
+                        "target_id": "app-01",
+                        "source_step_id": f"change-{verb}",
+                        "purpose": f"verify {verb} result",
+                        "assertion": {"expected_exit_status": 0},
+                    }
+                    for verb in ("start", "restart")
+                ],
+            }
+        ],
+    }
+    proposal = (
+        await runtime.invoke_many(
+            (
+                ToolCallIntent(
+                    "write-filter-result", tool.name, json.dumps(payload)
+                ),
+            ),
+            context,
+        )
+    )[0]
+    plan = proposal.directive_payload.plan
+    await runtime.decide_plan_step(
+        plan,
+        step_id="change-start",
+        approved=True,
+        actor_id="operator",
+        action_plan_hash=plan.action_plan_hash,
+        session_revision=plan.session_revision,
+    )
+    await runtime.decide_plan_step(
+        plan,
+        step_id="change-restart",
+        approved=False,
+        actor_id="operator",
+        action_plan_hash=plan.action_plan_hash,
+        session_revision=plan.session_revision,
+    )
+    approval, authorization = await runtime.approve_plan(
+        plan,
+        actor_id="operator",
+        action_plan_hash=plan.action_plan_hash,
+        session_revision=plan.session_revision,
+    )
+
+    outcome = await runtime.execute_authorized_plan(
+        plan, approval, authorization, context
+    )
+
+    assert outcome.result.status is ToolStatus.PARTIAL
+    executed = tool.requests[0]
+    assert [step.step_id for step in executed.batches[0].write_steps] == [
+        "change-start"
+    ]
+    assert [step.step_id for step in executed.batches[0].verification_steps] == [
+        "verify-start"
+    ]

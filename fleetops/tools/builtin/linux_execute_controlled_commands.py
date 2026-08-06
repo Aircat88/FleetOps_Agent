@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 import json
-from typing import Literal
+import shlex
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -42,10 +44,12 @@ PLAN_LEVEL_INVARIANTS = (
 
 TOOL_DESCRIPTION = (
     "Submit one complete, approval-gated Shell change plan for exact trusted demo host "
-    "IDs. Investigate inventory and deployment facts first. Include every write command with "
-    "its confirmed absolute executable path, a single-target "
+    "IDs. Investigate inventory and deployment facts first. Describe every write command with "
+    "a confirmed absolute executable path, structured argv, and an explicit restricted elevation "
+    "mode; the runtime renders the only command that can be approved and executed. Include a single-target "
     "first canary batch, all later targets, and structured argv verification with assertions "
-    "covering every user-requested acceptance condition. Verification executable paths must "
+    "or assertions over a prior write-step result covering every user-requested acceptance condition. "
+    "Verification executable paths must "
     "come from successful investigation, not platform assumptions. Existing healthy state "
     "alone does not prove that a requested restart occurred. Commands are limited to the governed "
     "Bash subset; the trusted Inventory supplies the working directory, and the complete "
@@ -59,6 +63,60 @@ TOOL_DESCRIPTION = (
 _ID_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 
 
+def _contains_control_character(value: str) -> bool:
+    return any(ord(character) < 32 or ord(character) == 127 for character in value)
+
+
+def render_controlled_command(
+    executable: str, argv: tuple[str, ...], elevation: str
+) -> str:
+    tokens = (executable, *argv)
+    if elevation == "sudo_non_interactive":
+        tokens = ("sudo", "-n", *tokens)
+    return shlex.join(tokens)
+
+
+class ControlledCommandSpec(BaseModel):
+    """Untrusted model intent rendered once into the approved Shell command."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    executable: str = Field(min_length=1, max_length=2048)
+    argv: tuple[str, ...] = Field(default=(), max_length=30)
+    elevation: Literal["none", "sudo_non_interactive"] = "none"
+
+    @field_validator("executable")
+    @classmethod
+    def require_absolute_executable(cls, value: str) -> str:
+        if (
+            _contains_control_character(value)
+            or not PurePosixPath(value).is_absolute()
+            or value == "/"
+        ):
+            raise PydanticCustomError(
+                "command_executable_not_absolute",
+                "controlled command executable must be an absolute POSIX path",
+            )
+        return value
+
+    @field_validator("argv")
+    @classmethod
+    def bound_argv(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(
+            not item or len(item) > 2048 or _contains_control_character(item)
+            for item in value
+        ):
+            raise PydanticCustomError(
+                "command_argument_invalid",
+                "controlled command argv items must be non-empty and bounded",
+            )
+        return value
+
+    @property
+    def canonical_text(self) -> str:
+        return render_controlled_command(self.executable, self.argv, self.elevation)
+
+
 class ControlledWriteStep(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -70,18 +128,26 @@ class ControlledWriteStep(BaseModel):
         ),
     )
     target_id: str = Field(min_length=1, max_length=128)
-    shell_dialect: Literal["bash"] = "bash"
-    command_text: str = Field(min_length=1, max_length=4096)
+    command: ControlledCommandSpec
     timeout_seconds: float = Field(ge=1, le=30)
     purpose: str = Field(min_length=1, max_length=500)
     expected_effect: str = Field(min_length=1, max_length=500)
 
-    @field_validator("command_text", "purpose", "expected_effect")
+    @field_validator("purpose", "expected_effect")
     @classmethod
     def reject_blank_text(cls, value: str) -> str:
         if not value.strip() or "\x00" in value:
             raise ValueError("controlled step text must not be blank or contain null bytes")
         return value
+
+    @model_validator(mode="after")
+    def bound_canonical_command(self) -> "ControlledWriteStep":
+        if len(self.command.canonical_text) > 4096:
+            raise PydanticCustomError(
+                "command_too_long", "rendered controlled command exceeds 4096 characters"
+            )
+        return self
+
 
 class VerificationAssertion(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -89,8 +155,12 @@ class VerificationAssertion(BaseModel):
     expected_exit_status: int = 0
     stdout_contains: tuple[str, ...] = ()
     stdout_not_contains: tuple[str, ...] = ()
+    stderr_contains: tuple[str, ...] = ()
+    stderr_not_contains: tuple[str, ...] = ()
 
-    @field_validator("stdout_contains", "stdout_not_contains")
+    @field_validator(
+        "stdout_contains", "stdout_not_contains", "stderr_contains", "stderr_not_contains"
+    )
     @classmethod
     def bound_assertions(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) > 16 or any(not item or len(item) > 512 for item in value):
@@ -98,7 +168,7 @@ class VerificationAssertion(BaseModel):
         return value
 
 
-class VerificationStep(BaseModel):
+class VerificationStepBase(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     step_id: str = Field(
@@ -109,10 +179,14 @@ class VerificationStep(BaseModel):
         ),
     )
     target_id: str = Field(min_length=1, max_length=128)
-    argv: tuple[str, ...] = Field(min_length=1, max_length=32)
-    timeout_seconds: float = Field(ge=1, le=15)
     purpose: str = Field(min_length=1, max_length=500)
     assertion: VerificationAssertion
+
+
+class CommandVerificationStep(VerificationStepBase):
+    kind: Literal["command"]
+    argv: tuple[str, ...] = Field(min_length=1, max_length=32)
+    timeout_seconds: float = Field(ge=1, le=15)
 
     @field_validator("argv")
     @classmethod
@@ -120,6 +194,17 @@ class VerificationStep(BaseModel):
         if any(not item or len(item) > 2048 or "\x00" in item for item in value):
             raise ValueError("verification argv must be non-empty and bounded")
         return value
+
+
+class StepResultVerificationStep(VerificationStepBase):
+    kind: Literal["step_result"]
+    source_step_id: str = Field(pattern=_ID_PATTERN)
+
+
+VerificationStep = Annotated[
+    CommandVerificationStep | StepResultVerificationStep,
+    Field(discriminator="kind"),
+]
 
 
 class ExecutionBatchSpec(BaseModel):
@@ -149,6 +234,16 @@ class ExecutionBatchSpec(BaseModel):
                 raise PydanticCustomError(
                     "batch_target_step_count_invalid",
                     "every target requires one to four write and verification steps",
+                )
+        write_by_id = {step.step_id: step for step in self.write_steps}
+        for step in self.verification_steps:
+            if not isinstance(step, StepResultVerificationStep):
+                continue
+            source = write_by_id.get(step.source_step_id)
+            if source is None or source.target_id != step.target_id:
+                raise PydanticCustomError(
+                    "verification_source_invalid",
+                    "step-result verification must reference a write step for the same target and batch",
                 )
         return self
 
@@ -204,7 +299,12 @@ class ExecuteControlledCommandsInput(BaseModel):
             for batch in self.batches
             for step in (*batch.write_steps, *batch.verification_steps)
         )
-        if len(steps) > 12 or sum(step.timeout_seconds for step in steps) > 100:
+        timeout_total = sum(
+            step.timeout_seconds
+            for step in steps
+            if hasattr(step, "timeout_seconds")
+        )
+        if len(steps) > 12 or timeout_total > 100:
             raise PydanticCustomError(
                 "plan_execution_budget_exceeded",
                 "controlled plan exceeds the independent execution budget",
@@ -370,6 +470,22 @@ _PLAN_VALIDATION_GUIDANCE = {
     "batch_target_step_count_invalid": (
         "every target needs one to four write and verification steps",
         "Provide 1..4 write steps and 1..4 verification steps for each target.",
+    ),
+    "command_executable_not_absolute": (
+        "controlled write executable must be an absolute POSIX path",
+        "Use the absolute executable path confirmed by successful investigation.",
+    ),
+    "command_argument_invalid": (
+        "controlled write argv contains an invalid item",
+        "Provide bounded, non-empty argv elements without null bytes.",
+    ),
+    "command_too_long": (
+        "the runtime-rendered controlled command exceeds the command limit",
+        "Reduce the command arguments; do not wrap it in another shell.",
+    ),
+    "verification_source_invalid": (
+        "step-result verification references an unavailable write step",
+        "Reference a write step in the same batch and for the same target.",
     ),
 }
 

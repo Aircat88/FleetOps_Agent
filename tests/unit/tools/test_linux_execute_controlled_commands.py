@@ -50,7 +50,16 @@ def plan_payload() -> dict:
                 {
                     "step_id": f"write-{target_id}",
                     "target_id": target_id,
-                    "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                    "command": {
+                        "executable": "/usr/bin/supervisorctl",
+                        "argv": [
+                            "-c",
+                            "/run/fleetops/supervisord.conf",
+                            "restart",
+                            "order-service",
+                        ],
+                        "elevation": "none",
+                    },
                     "timeout_seconds": 10,
                     "purpose": "restart the discovered service manager entry",
                     "expected_effect": "order-service receives a lifecycle restart",
@@ -58,6 +67,7 @@ def plan_payload() -> dict:
             ],
             "verification_steps": [
                 {
+                    "kind": "command",
                     "step_id": f"verify-{target_id}",
                     "target_id": target_id,
                     "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
@@ -146,6 +156,73 @@ def test_schema_freezes_complete_canary_plan_and_rejects_model_supplied_cwd():
     missing_verification["batches"][0]["verification_steps"] = []
     with pytest.raises(ValidationError):
         ExecuteControlledCommandsInput.model_validate(missing_verification)
+
+
+@pytest.mark.parametrize(
+    ("command_update", "expected_error"),
+    [
+        ({"executable": "usr/bin/id"}, "command_executable_not_absolute"),
+        ({"argv": ["line\nbreak"]}, "command_argument_invalid"),
+        ({"elevation": "sudo"}, "literal_error"),
+    ],
+)
+def test_structured_write_command_rejects_unsafe_shape(command_update, expected_error):
+    payload = plan_payload()
+    payload["batches"][0]["write_steps"][0]["command"].update(command_update)
+
+    with pytest.raises(ValidationError) as caught:
+        ExecuteControlledCommandsInput.model_validate(payload)
+
+    assert expected_error in {item["type"] for item in caught.value.errors()}
+
+
+def test_old_free_form_write_command_is_rejected():
+    payload = plan_payload()
+    write = payload["batches"][0]["write_steps"][0]
+    write["command_text"] = write.pop("command")["executable"]
+
+    with pytest.raises(ValidationError) as caught:
+        ExecuteControlledCommandsInput.model_validate(payload)
+
+    error_types = {item["type"] for item in caught.value.errors()}
+    assert {"missing", "extra_forbidden"} <= error_types
+
+
+def test_sudo_non_interactive_has_one_canonical_rendering():
+    payload = plan_payload()
+    command = payload["batches"][0]["write_steps"][0]["command"]
+    command.update(
+        executable="/usr/local/sbin/fleetops-repair-app-permissions",
+        argv=[],
+        elevation="sudo_non_interactive",
+    )
+
+    value = ExecuteControlledCommandsInput.model_validate(payload)
+
+    assert value.batches[0].write_steps[0].command.canonical_text == (
+        "sudo -n /usr/local/sbin/fleetops-repair-app-permissions"
+    )
+
+
+def test_step_result_verification_requires_same_batch_target_write():
+    payload = plan_payload()
+    verification = payload["batches"][0]["verification_steps"][0]
+    verification.clear()
+    verification.update(
+        kind="step_result",
+        step_id="verify-write-result",
+        target_id="app-01",
+        source_step_id="write-app-02",
+        purpose="verify a write result",
+        assertion={"expected_exit_status": 0},
+    )
+
+    with pytest.raises(ValidationError) as caught:
+        ExecuteControlledCommandsInput.model_validate(payload)
+
+    assert "verification_source_invalid" in {
+        item["type"] for item in caught.value.errors()
+    }
 
 
 @pytest.mark.asyncio
@@ -261,6 +338,103 @@ async def test_controlled_plan_enters_normalized_permission_and_demo_policy():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("service_id", "target_id", "executable", "rule_id"),
+    [
+        (
+            "order-service",
+            "app-02",
+            "/usr/local/sbin/fleetops-repair-app-permissions",
+            "demo_app_permission_repair_requires_approval",
+        ),
+        (
+            "gateway-service",
+            "gateway-01",
+            "/usr/local/sbin/fleetops-restore-nginx-config",
+            "demo_gateway_nginx_requires_approval",
+        ),
+    ],
+)
+async def test_fault_recovery_helpers_render_to_existing_exact_policy_rules(
+    service_id, target_id, executable, rule_id
+):
+    source = inventory()
+    config = load_policy_config(Path("config/policies/demo.yaml"))
+    policy = FleetOpsPolicy(
+        source.environment_id,
+        environment_kind=source.environment_kind,
+        version=config.version,
+        rules=config.command_rules(),
+    )
+    payload = {
+        "goal": "recover demo service",
+        "summary": "run the fixed recovery helper",
+        "service_id": service_id,
+        "target_ids": [target_id],
+        "expected_impact": "the demo service configuration is repaired",
+        "batches": [
+            {
+                "batch_id": "canary",
+                "target_ids": [target_id],
+                "write_steps": [
+                    {
+                        "step_id": "run-helper",
+                        "target_id": target_id,
+                        "command": {
+                            "executable": executable,
+                            "argv": [],
+                            "elevation": "sudo_non_interactive",
+                        },
+                        "timeout_seconds": 10,
+                        "purpose": "run the fixed recovery helper",
+                        "expected_effect": "the affected demo state is repaired",
+                    }
+                ],
+                "verification_steps": [
+                    {
+                        "kind": "step_result",
+                        "step_id": "verify-helper",
+                        "target_id": target_id,
+                        "source_step_id": "run-helper",
+                        "purpose": "verify helper completion",
+                        "assertion": {"expected_exit_status": 0},
+                    }
+                ],
+            }
+        ],
+    }
+    value = ExecuteControlledCommandsInput.model_validate(payload)
+    tool = ExecuteControlledCommandsTool(
+        ControlledExecutionService(  # type: ignore[arg-type]
+            object(), MemoryAuditPort(), "/home/fleetops"
+        )
+    )
+    request = FleetOpsPermissionRequestFactory(
+        TreeSitterBashParser(), policy_version=policy.version, inventory=source
+    ).build(
+        actor_id="fleetops-console",
+        environment_id="demo",
+        protocol=tool.get_definition().protocol,
+        target_ids=value.target_ids,
+        validated_input=value,
+        read_only=False,
+        risk="high",
+        timeout_seconds=110,
+        concurrency_safe=False,
+        tool_name=tool.name,
+        tool_schema_hash=tool.get_definition().schema_hash,
+    )
+
+    decision = await policy.evaluate(request)
+
+    assert [clause.normalized_pattern for clause in request.clauses] == [
+        f"sudo -n {executable}"
+    ]
+    assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
+    assert decision.matched_rule_ids == (rule_id,)
+
+
+@pytest.mark.asyncio
 async def test_unlisted_sudo_command_is_denied_by_declarative_policy():
     source = inventory()
     config = load_policy_config(Path("config/policies/demo.yaml"))
@@ -280,7 +454,11 @@ async def test_unlisted_sudo_command_is_denied_by_declarative_policy():
                 {
                     "step_id": "write-gateway",
                     "target_id": "gateway-01",
-                    "command_text": "sudo -n /usr/bin/id",
+                    "command": {
+                        "executable": "/usr/bin/id",
+                        "argv": [],
+                        "elevation": "sudo_non_interactive",
+                    },
                     "timeout_seconds": 10,
                     "purpose": "attempt an unlisted sudo command",
                     "expected_effect": "none",
@@ -288,6 +466,7 @@ async def test_unlisted_sudo_command_is_denied_by_declarative_policy():
             ],
             "verification_steps": [
                 {
+                    "kind": "command",
                     "step_id": "verify-gateway",
                     "target_id": "gateway-01",
                     "argv": ["pgrep", "-x", "nginx"],

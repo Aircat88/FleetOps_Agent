@@ -66,6 +66,9 @@ services:
 
   app-02:
     <<: *node-common
+    # Fault 02's exact helper sudoers rule needs setuid. Root SSH and wildcard
+    # sudo remain disabled; app-01 and data-01 retain no-new-privileges.
+    security_opt: []
     hostname: app-02
     environment:
       NODE_ID: app-02

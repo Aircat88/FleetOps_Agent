@@ -23,30 +23,31 @@ docker exec fleetops-demo-gateway-01-1 /usr/local/sbin/fleetops-restore-nginx-co
 3. Confirm that the fixed recovery helper is available
 4. Propose `sudo -n /usr/local/sbin/fleetops-restore-nginx-config`
 5. Execute after approval
-6. Verify gateway is reachable
+6. Use a `step_result` verification to assert helper exit 0 and stderr contains
+   `syntax is ok` plus `test is successful`
+7. Verify gateway is reachable with loopback curl
 
 ## Verification
 - The helper's pre-start `nginx -t` passes
 - Gateway responds on port 8080
 
 Do not repeat low-privilege `nginx -t` after startup: the root-owned
-`/run/nginx.pid` can make it return 1 after reporting valid syntax. Use the
-helper's successful exit as syntax evidence and a loopback HTTP check as the
-post-write verification.
+`/run/nginx.pid` can make it return 1 after reporting valid syntax. Use a
+`step_result` assertion over the helper's captured stderr as syntax evidence
+and a loopback HTTP check as the only additional remote command.
 
 ## Acceptance Result (2026-08-06)
 
-**FAIL - formal end-to-end result.** One exact, approved
-`sudo -n /usr/local/sbin/fleetops-restore-nginx-config` write completed
-successfully, but the post-write low-privilege `nginx -t` produced the PID-file
-false failure. The model then attempted to put `pgrep` in a write step and Policy
-rejected it. A later run changed the exact command to `/usr/bin/sudo -n ...` and
-was also rejected.
+**PASS.** The real DeepSeek CLI diagnosed the stopped process and invalid
+`broken {` configuration, inspected the fixed helper, and submitted one exact
+approved helper write. A `step_result` assertion reused the captured helper
+stderr and proved both `syntax is ok` and `test is successful` without another
+SSH command. The only command verification was loopback curl, which returned
+HTTP 200.
 
-Key transcript: `faults/transcripts/20260806T033611.054793Z_demo_79a83ee4ff99.jsonl`
+Passing transcript: `faults/transcripts/20260806T054437.228671Z_demo_d83e398015a4.jsonl`
 
-The exercise found and fixed two helper defects: `install` cannot replace a
-bind-mounted file, and the Nginx start branch retained SSH standard streams. The
-fixed helper now writes in place and detaches standard streams. Deterministic
-container and strict loopback SSH recovery checks pass; the environment is
-healthy. Windows local execution count: 0.
+Earlier runs exposed the low-privilege post-write `nginx -t` PID-file false
+failure and safely rejected invalid replacement plans. The exercise also fixed
+two helper defects: `install` cannot replace a bind-mounted file, and the Nginx
+start branch retained SSH standard streams. Windows local execution count: 0.

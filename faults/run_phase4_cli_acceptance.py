@@ -67,6 +67,8 @@ SCENARIOS = {
             "提权调用必须使用禁止密码提示并立即失败的最小权限前缀；"
             "helper 自身的成功结果已包含恢复后的 nginx -t 语法验证；Nginx 启动后，"
             "不要在低权限验证步骤中重复 nginx -t，因为 root 所有的 PID 文件会造成误判；"
+            "请用 step_result verification 引用 helper 写步骤，断言退出码为 0，且 stderr 同时包含"
+            " syntax is ok 和 test is successful；"
             "后置验证只使用 /usr/bin/curl，且回环 curl 的 -f、-s、-S、-o、-w 参数"
             "必须作为独立 argv 元素，"
             "直接调用受控写 Tool 交给 CLI 逐步审批，不要先用普通文本询问确认；"
@@ -265,10 +267,9 @@ async def run(scenario: str, workspace: Path) -> int:
     workspace.mkdir(parents=True, exist_ok=True)
     TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
     os.environ["FLEETOPS_APP_WORKSPACE_ROOT"] = str(workspace.resolve())
-    if scenario in {"tetris", "udp"}:
-        os.environ["FLEETOPS_RUNTIME_MAX_WALL_SECONDS"] = "240"
-        os.environ["FLEETOPS_RUNTIME_PROVIDER_TIMEOUT_SECONDS"] = "120"
-        os.environ["FLEETOPS_LLM_TIMEOUT_SECONDS"] = "120"
+    os.environ["FLEETOPS_RUNTIME_MAX_WALL_SECONDS"] = "240"
+    os.environ["FLEETOPS_RUNTIME_PROVIDER_TIMEOUT_SECONDS"] = "120"
+    os.environ["FLEETOPS_LLM_TIMEOUT_SECONDS"] = "120"
     install_host_guard(scenario, workspace)
     stream = TeeStream(sys.stdout)
     operator = SafeOperatorInput(scenario, stream)

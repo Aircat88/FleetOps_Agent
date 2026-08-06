@@ -292,15 +292,15 @@ class FleetOpsPermissionRequestFactory:
         for batch in batches:
             batch_id = str(getattr(batch, "batch_id", ""))
             for step in getattr(batch, "write_steps", ()):
-                text = getattr(step, "command_text", None)
-                dialect = getattr(step, "shell_dialect", ShellDialect.BASH)
+                command = getattr(step, "command", None)
+                text = getattr(command, "canonical_text", None)
                 if not isinstance(text, str):
                     raise CapabilityAnalysisError(
                         "invalid_protocol_input", "Controlled Shell step is invalid"
                     )
                 try:
-                    parsed = self._parser.parse(text, ShellDialect(dialect))
-                except (CommandParseError, ValueError) as exc:
+                    parsed = self._parser.parse(text, ShellDialect.BASH)
+                except CommandParseError as exc:
                     raise CapabilityAnalysisError(
                         getattr(exc, "code", "unsupported_shell_dialect"),
                         getattr(exc, "safe_message", "Shell dialect is not supported"),
@@ -323,6 +323,8 @@ class FleetOpsPermissionRequestFactory:
                         )
                     )
             for step in getattr(batch, "verification_steps", ()):
+                if getattr(step, "kind", None) == "step_result":
+                    continue
                 argv = getattr(step, "argv", None)
                 if not isinstance(argv, tuple):
                     raise CapabilityAnalysisError(

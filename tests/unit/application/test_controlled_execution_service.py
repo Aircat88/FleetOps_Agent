@@ -24,15 +24,19 @@ from tests.unit.tools.test_linux_execute_controlled_commands import plan_payload
 class ScriptedRemote:
     verification_exit: int = 0
     unknown_first_write: bool = False
+    write_stdout: str = "ok"
+    write_stderr: str = ""
 
     def __post_init__(self) -> None:
         self.write_calls: list[tuple[str, str]] = []
+        self.write_commands: list[str] = []
         self.write_directories: list[str] = []
         self.read_calls: list[tuple[str, str]] = []
 
     async def run_shell(self, host_id, command, *, timeout_seconds):
         del timeout_seconds
         self.write_calls.append((host_id, command.command_id))
+        self.write_commands.append(command.command_text)
         self.write_directories.append(command.working_directory)
         if self.unknown_first_write and len(self.write_calls) == 1:
             return ControlledShellResult(
@@ -52,8 +56,8 @@ class ScriptedRemote:
             DispatchStatus.ACKNOWLEDGED,
             EffectStatus.SUCCEEDED,
             0,
-            "ok",
-            "",
+            self.write_stdout,
+            self.write_stderr,
             1,
         )
 
@@ -147,3 +151,98 @@ async def test_write_step_started_audit_failure_prevents_remote_dispatch():
 
     assert result["stop_reason"] == "controlled_step_audit_failed"
     assert remote.write_calls == []
+
+
+def nginx_recovery_payload() -> dict:
+    return {
+        "goal": "restore gateway configuration",
+        "summary": "restore known-good Nginx configuration",
+        "service_id": "gateway-service",
+        "target_ids": ["gateway-01"],
+        "expected_impact": "Nginx reloads its configuration",
+        "batches": [
+            {
+                "batch_id": "canary",
+                "target_ids": ["gateway-01"],
+                "write_steps": [
+                    {
+                        "step_id": "restore-gateway",
+                        "target_id": "gateway-01",
+                        "command": {
+                            "executable": "/usr/local/sbin/fleetops-restore-nginx-config",
+                            "argv": [],
+                            "elevation": "sudo_non_interactive",
+                        },
+                        "timeout_seconds": 10,
+                        "purpose": "restore and validate the known-good configuration",
+                        "expected_effect": "valid configuration is restored and loaded",
+                    }
+                ],
+                "verification_steps": [
+                    {
+                        "kind": "step_result",
+                        "step_id": "verify-helper",
+                        "target_id": "gateway-01",
+                        "source_step_id": "restore-gateway",
+                        "purpose": "verify the helper's embedded Nginx validation",
+                        "assertion": {
+                            "expected_exit_status": 0,
+                            "stderr_contains": [
+                                "syntax is ok",
+                                "test is successful",
+                            ],
+                        },
+                    },
+                    {
+                        "kind": "command",
+                        "step_id": "verify-loopback",
+                        "target_id": "gateway-01",
+                        "argv": ["curl", "-fsS", "http://127.0.0.1:8080/health"],
+                        "timeout_seconds": 5,
+                        "purpose": "verify the gateway health endpoint",
+                        "assertion": {"expected_exit_status": 0},
+                    },
+                ],
+            }
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_step_result_verifies_helper_stderr_without_second_remote_read():
+    remote = ScriptedRemote(
+        write_stderr=(
+            "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\n"
+            "nginx: configuration file /etc/nginx/nginx.conf test is successful\n"
+        )
+    )
+    result = await ControlledExecutionService(
+        remote, MemoryAuditPort(), "/home/fleetops"
+    ).execute(
+        ExecuteControlledCommandsInput.model_validate(nginx_recovery_payload()),
+        context(),
+    )
+
+    assert result["execution_status"] == "completed"
+    assert remote.write_commands == [
+        "sudo -n /usr/local/sbin/fleetops-restore-nginx-config"
+    ]
+    assert remote.read_calls == [("gateway-01", "verify-loopback")]
+    helper_verification = result["step_results"][1]
+    assert helper_verification["assertion_passed"] is True
+    assert helper_verification["duration_ms"] == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_helper_output_assertion_stops_before_remote_health_check():
+    remote = ScriptedRemote(write_stderr="nginx validation output missing")
+    result = await ControlledExecutionService(
+        remote, MemoryAuditPort(), "/home/fleetops"
+    ).execute(
+        ExecuteControlledCommandsInput.model_validate(nginx_recovery_payload()),
+        context(),
+    )
+
+    assert result["execution_status"] == "stopped"
+    assert result["stop_reason"] == "controlled_verification_failed"
+    assert remote.read_calls == []

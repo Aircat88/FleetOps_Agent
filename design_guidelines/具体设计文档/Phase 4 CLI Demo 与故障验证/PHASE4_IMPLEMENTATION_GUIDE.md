@@ -498,7 +498,9 @@ docker exec fleetops-demo-gateway-01-1 /usr/local/sbin/fleetops-restore-nginx-co
 helper 必须原地覆盖 bind-mounted `nginx.conf`，不能用会替换 inode 的
 `install`；启动 Nginx 时还必须将标准输入、输出和错误重定向到
 `/dev/null`，避免守护进程继承 SSH channel 导致受控写超时。helper 在启动
-前已执行 `nginx -t`，启动后的低权限验证只检查回环 HTTP；再次以
+前已执行 `nginx -t`；受控计划使用 `step_result` 验证引用 helper 写步骤，
+断言退出码为 0 且 stderr 包含 `syntax is ok` 和 `test is successful`。启动后的
+独立低权限验证只检查回环 HTTP；再次以
 `fleetops` 用户运行 `nginx -t` 会因 root 所有的 `/run/nginx.pid` 误报失败。
 
 demo 环境的 `:rw` 取舍安全上是可接受的——它只是测试环境，且 Agent 仍受 Policy、审批、审计三道防线约束。
@@ -513,6 +515,11 @@ demo 环境的 `:rw` 取舍安全上是可接受的——它只是测试环境�
 | 03 配置损坏 | `sudo -n /usr/local/sbin/fleetops-restore-nginx-config` | 固定 helper 有精确规则和最小 sudoers 授权 |
 
 恢复动作不允许模型自由拼接 `chmod`、覆盖配置或启动命令；Policy 仅允许固定 helper 与已知的 Supervisor restart，helper 内部执行受审查的确定性恢复逻辑。
+
+gateway-01 和 app-02 的固定 helper 都依赖容器内 setuid `sudo`，因此这两个
+service 单独覆盖公共的 `no-new-privileges:true`。它们仍禁用 root SSH，sudoers
+只列出精确 helper（gateway 另有精确 Nginx reload）；app-01 和 data-01 继续
+启用 `no-new-privileges`。
 ## 9. CLI 增强
 
 ### 9.1 新增 Console 命令
@@ -619,17 +626,25 @@ Phase 4 判定为完成的硬性条件：
 
 ### 12.1 2026-08-06 人工验收记录
 
-- 自动验证：`220 passed, 4 skipped`；`compileall`、`git diff --check`、
-  Compose 配置检查通过，四个容器健康。
+- 自动验证：`235 passed`，其中包含 4 个真实 Docker SSH 集成测试；
+  `compileall`、`git diff --check`、Compose 配置检查通过，四个容器健康。
 - 通用任务：Tetris 与 UDP 真实 DeepSeek CLI 均通过。UDP 覆盖了
   start/observe/kill 和三条 `127.0.0.1` 数据包证据。
-- Docker：Fault 01 完整通过；Fault 02 因模型未保持精确命令失败；Fault
-  03 的精确 helper 写入成功，但形式化后置验证和后续模型纠错失败。
+- Docker：Fault 01、02、03 均完成真实 DeepSeek CLI 的注入、调查、逐步
+  审批、受控写和形式化验证。Fault 02 验证权限 `755`、进程与 HTTP 200；
+  Fault 03 通过 `step_result` 验证 helper stderr，并以 loopback curl 验证 200。
 - 安全：Docker 场景没有启动 Windows 本地命令；未发现 API Key、Bearer
   Token 或私钥进入转录；没有执行 Windows 服务、注册表、账户、磁盘、
   网络配置、关机重启或破坏性删除操作。
-- 结论：硬性条件 6“3 个 Docker 故障全部通过”尚未满足，因此不能标记为
-  最终验收完成。详细证据见 `faults/demo-results.md`。
+- 结论：全部硬性条件已满足，Phase 4 可标记为最终验收完成。详细证据见
+  `faults/demo-results.md`。
+
+针对 Fault 02/03 的后续代码修复采用结构化受控写命令：模型提交绝对
+`executable`、独立 `argv` 和受限 `elevation`，Runtime 生成唯一规范文本并让
+Policy、审批展示与执行共同使用。验证步骤新增同批次同目标的 `step_result`
+引用，可对 helper 的退出码、stdout 和 stderr 作正式断言而不重复执行命令。
+真实 CLI 重验已保存新转录并通过；历史失败转录继续保留用于证明 Policy
+fail-closed 和问题演进过程。
 
 **不做硬性要求**：
 - 不要求 Agent 100% 自主完成所有任务（允许部分场景需人工介入）

@@ -143,7 +143,7 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
         policy_version=application.runtime.policy_version,
     )
     context = new_fleetops_context(
-        application, actor_id="integration-test", spec=spec, run_id="ssh-e2e"
+        application, actor_id="fleetops-console", spec=spec, run_id="ssh-e2e"
     )
     try:
         outcome = await application.agent.run(
@@ -245,7 +245,11 @@ def controlled_payload(service_id: str) -> dict:
                         {
                             "step_id": "reload-gateway",
                             "target_id": "gateway-01",
-                            "command_text": "sudo -n /usr/sbin/nginx -s reload",
+                            "command": {
+                                "executable": "/usr/sbin/nginx",
+                                "argv": ["-s", "reload"],
+                                "elevation": "sudo_non_interactive",
+                            },
                             "timeout_seconds": 10,
                             "purpose": "reload the discovered gateway manager",
                             "expected_effect": "Nginx reloads configuration",
@@ -253,6 +257,7 @@ def controlled_payload(service_id: str) -> dict:
                     ],
                     "verification_steps": [
                         {
+                            "kind": "command",
                             "step_id": "verify-gateway",
                             "target_id": "gateway-01",
                             "argv": ["pgrep", "-x", "nginx"],
@@ -273,7 +278,16 @@ def controlled_payload(service_id: str) -> dict:
                 {
                     "step_id": f"restart-{target_id}",
                     "target_id": target_id,
-                    "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                    "command": {
+                        "executable": "/usr/bin/supervisorctl",
+                        "argv": [
+                            "-c",
+                            "/run/fleetops/supervisord.conf",
+                            "restart",
+                            "order-service",
+                        ],
+                        "elevation": "none",
+                    },
                     "timeout_seconds": 10,
                     "purpose": "restart the discovered Supervisor process",
                     "expected_effect": "order-service restarts",
@@ -281,6 +295,7 @@ def controlled_payload(service_id: str) -> dict:
             ],
             "verification_steps": [
                 {
+                    "kind": "command",
                     "step_id": f"verify-{target_id}",
                     "target_id": target_id,
                     "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
@@ -343,6 +358,15 @@ async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
         proposal = (await application.runtime.runtime.tools.invoke_many((intent,), run_a))[0]
         assert proposal.directive is ToolDirective.AWAIT_APPROVAL
         plan = proposal.directive_payload.plan
+        for step in plan.step_approvals:
+            await application.runtime.runtime.tools.decide_plan_step(
+                plan,
+                step_id=step.step_id,
+                approved=True,
+                actor_id="fleetops-console",
+                action_plan_hash=plan.action_plan_hash,
+                session_revision=1,
+            )
         approval, authorization = await application.runtime.runtime.tools.approve_plan(
             plan,
             actor_id="fleetops-console",

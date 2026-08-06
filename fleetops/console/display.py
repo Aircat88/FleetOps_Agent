@@ -21,6 +21,9 @@ from fleetops.interfaces.events import (
 from fleetops.llm.client import LLMClient
 from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
 from fleetops.console.transcript import SessionTranscript
+from fleetops.tools.builtin.linux_execute_controlled_commands import (
+    ControlledCommandSpec,
+)
 
 
 class ConsoleIO:
@@ -290,15 +293,26 @@ def render_action_plan(plan: ActionPlan) -> str:
                     rejected_count += 1
                 else:
                     pending_count += 1
-                lines.append(f"  [{step_index}] {step.get('command_text', '')}")
+                command = ControlledCommandSpec.model_validate(step.get("command", {}))
+                lines.append(f"  [{step_index}] {command.canonical_text}")
                 lines.append(f"       cwd: {write_directories.get(step.get('step_id'), '')} | timeout: {step.get('timeout_seconds')}s {status_label}")
             for step in batch.get("verification_steps", []):
                 if step.get("target_id") != target_id:
                     continue
+                if step.get("kind") == "step_result":
+                    verification = {
+                        "source_step_id": step.get("source_step_id"),
+                        "assertion": step.get("assertion", {}),
+                    }
+                else:
+                    verification = {
+                        "argv": step.get("argv", []),
+                        "assertion": step.get("assertion", {}),
+                    }
                 lines.append(
                     "  verify: "
                     + json.dumps(
-                        {"argv": step.get("argv", []), "assertion": step.get("assertion", {})},
+                        verification,
                         ensure_ascii=False, separators=(",", ":"),
                     )
                 )

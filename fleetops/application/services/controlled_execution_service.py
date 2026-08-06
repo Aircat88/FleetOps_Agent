@@ -34,6 +34,7 @@ class ControlledExecutionService:
     async def execute(self, plan: Any, context: ToolExecutionContext) -> dict[str, Any]:
         completed: list[str] = []
         results: list[dict[str, Any]] = []
+        write_results: dict[str, dict[str, Any]] = {}
         stop_reason: str | None = None
         execution_status = "completed"
 
@@ -45,7 +46,8 @@ class ControlledExecutionService:
                 context.cancellation.raise_if_cancelled()
                 for step in (item for item in batch.write_steps if item.target_id == target_id):
                     context.cancellation.raise_if_cancelled()
-                    digest = hashlib.sha256(step.command_text.encode("utf-8")).hexdigest()
+                    command_text = step.command.canonical_text
+                    digest = hashlib.sha256(command_text.encode("utf-8")).hexdigest()
                     if not await self._step_audit(
                         context,
                         event="write_step_started",
@@ -65,8 +67,8 @@ class ControlledExecutionService:
                             target_id,
                             ControlledShellCommand(
                                 step.step_id,
-                                step.command_text,
-                                step.shell_dialect,
+                                command_text,
+                                "bash",
                                 self._working_directory,
                             ),
                             timeout_seconds=step.timeout_seconds,
@@ -99,6 +101,7 @@ class ControlledExecutionService:
                             "assertion_passed": None,
                         }
                     results.append(item)
+                    write_results[step.step_id] = item
                     completed_audit = await self._step_audit(
                         context,
                         event="write_step_completed",
@@ -126,7 +129,11 @@ class ControlledExecutionService:
 
                 for step in (item for item in batch.verification_steps if item.target_id == target_id):
                     context.cancellation.raise_if_cancelled()
-                    digest = hashlib.sha256("\x00".join(step.argv).encode("utf-8")).hexdigest()
+                    if step.kind == "command":
+                        digest_source = "\x00".join(step.argv)
+                    else:
+                        digest_source = step.model_dump_json()
+                    digest = hashlib.sha256(digest_source.encode("utf-8")).hexdigest()
                     if not await self._step_audit(
                         context,
                         event="verification_started",
@@ -142,15 +149,27 @@ class ControlledExecutionService:
                         step.step_id, target_id, "verification"
                     )
                     try:
-                        observed = await self._remote.run(
-                            target_id,
-                            RemoteCommand(step.step_id, step.argv),
-                            timeout_seconds=step.timeout_seconds,
-                        )
-                        passed = (
-                            observed.exit_status == step.assertion.expected_exit_status
-                            and all(value in observed.stdout for value in step.assertion.stdout_contains)
-                            and all(value not in observed.stdout for value in step.assertion.stdout_not_contains)
+                        if step.kind == "command":
+                            observed = await self._remote.run(
+                                target_id,
+                                RemoteCommand(step.step_id, step.argv),
+                                timeout_seconds=step.timeout_seconds,
+                            )
+                            exit_status = observed.exit_status
+                            stdout = observed.stdout
+                            stderr = observed.stderr
+                            duration_ms = observed.duration_ms
+                        else:
+                            source = write_results[step.source_step_id]
+                            exit_status = source["exit_status"]
+                            stdout = source["stdout"]
+                            stderr = source["stderr"]
+                            duration_ms = 0
+                        passed = self._assertion_passed(
+                            step.assertion,
+                            exit_status=exit_status,
+                            stdout=stdout,
+                            stderr=stderr,
                         )
                         item = {
                             "step_id": step.step_id,
@@ -158,10 +177,10 @@ class ControlledExecutionService:
                             "stage": "verification",
                             "dispatch_status": DispatchStatus.ACKNOWLEDGED.value,
                             "effect_status": (EffectStatus.SUCCEEDED if passed else EffectStatus.FAILED).value,
-                            "exit_status": observed.exit_status,
-                            "stdout": observed.stdout,
-                            "stderr": observed.stderr,
-                            "duration_ms": observed.duration_ms,
+                            "exit_status": exit_status,
+                            "stdout": stdout,
+                            "stderr": stderr,
+                            "duration_ms": duration_ms,
                             "error_code": None if passed else "controlled_verification_failed",
                             "assertion_passed": passed,
                         }
@@ -233,6 +252,22 @@ class ControlledExecutionService:
             "stop_reason": stop_reason,
             "step_results": tuple(results),
         }
+
+    @staticmethod
+    def _assertion_passed(
+        assertion: Any,
+        *,
+        exit_status: int | None,
+        stdout: str,
+        stderr: str,
+    ) -> bool:
+        return (
+            exit_status == assertion.expected_exit_status
+            and all(value in stdout for value in assertion.stdout_contains)
+            and all(value not in stdout for value in assertion.stdout_not_contains)
+            and all(value in stderr for value in assertion.stderr_contains)
+            and all(value not in stderr for value in assertion.stderr_not_contains)
+        )
 
     async def _step_audit(
         self,

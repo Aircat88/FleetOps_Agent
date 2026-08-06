@@ -245,12 +245,15 @@ ToolDefinition(
 输入模型放在同一 Tool 文件中，使用 `ConfigDict(frozen=True, extra="forbid")`。字段形状如下；实现可使用等价的 Pydantic validator，但不得弱化不变量。
 
 ```python
+class ControlledCommandSpec(BaseModel):
+    executable: str                   # 调查确认的绝对 POSIX 路径
+    argv: tuple[str, ...] = ()         # 结构化参数，不接受 Shell 字符串
+    elevation: Literal["none", "sudo_non_interactive"] = "none"
+
 class ControlledWriteStep(BaseModel):
     step_id: str
     target_id: str
-    shell_dialect: Literal["bash"] = "bash"
-    command_text: str                 # 1..4096，保留原文
-    working_directory: str            # 绝对 POSIX 路径
+    command: ControlledCommandSpec     # Runtime 唯一规范化渲染
     timeout_seconds: float             # 1..30
     purpose: str
     expected_effect: str
@@ -259,12 +262,23 @@ class VerificationAssertion(BaseModel):
     expected_exit_status: int = 0
     stdout_contains: tuple[str, ...] = ()
     stdout_not_contains: tuple[str, ...] = ()
+    stderr_contains: tuple[str, ...] = ()
+    stderr_not_contains: tuple[str, ...] = ()
 
-class VerificationStep(BaseModel):
+class CommandVerificationStep(BaseModel):
+    kind: Literal["command"]
     step_id: str
     target_id: str
     argv: tuple[str, ...]              # 结构化 argv，不接受 Shell 字符串
     timeout_seconds: float             # 1..15
+    purpose: str
+    assertion: VerificationAssertion
+
+class StepResultVerificationStep(BaseModel):
+    kind: Literal["step_result"]
+    step_id: str
+    target_id: str
+    source_step_id: str                # 同批次、同目标的写步骤
     purpose: str
     assertion: VerificationAssertion
 
@@ -763,10 +777,10 @@ Loader 继续只从固定 builtin 包按显式名称加载，不扫描目录自�
 
 批次 1（canary）
   target: app-01
-  command: <原始精确 command_text>
-  cwd: <精确 working_directory>
+  command: <由 executable、argv、elevation 生成的唯一规范文本>
+  cwd: <Inventory 提供的精确 working_directory>
   timeout: 30s
-  verify: <精确 argv 与断言>
+  verify: <精确 argv 或 source_step_id 与断言>
 
 批次 2
   ...
