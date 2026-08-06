@@ -18,6 +18,7 @@ from fleetops.application.ports.session_repository import SessionStatus
 from fleetops.application.services.action_plan_service import (
     ActionPlan,
     ApprovalRequest,
+    RemoteActionPlanSubject,
     StepApproval,
     StepApprovalStatus,
 )
@@ -26,6 +27,7 @@ from fleetops.console.display import ConsoleIO, ConsoleTracePrinter, ObservedLLM
 from fleetops.console.session import CONSOLE_ACTOR_ID, ConsoleExit, OperatorSession
 from fleetops.console.transcript import SessionTranscript
 from fleetops.config.policy import load_policy_config
+from fleetops.security.redaction import SecretRedactor
 from fleetops.llm.types import (
     FinishReason,
     LLMMessage,
@@ -97,6 +99,16 @@ def _plan() -> ActionPlan:
         executor_version="executor-v1",
         policy_rule_ids=("rule-1",),
         action_plan_hash="2" * 64,
+        subject=RemoteActionPlanSubject(
+            step_approvals=(
+                StepApproval(
+                    step_id="restart-app-01",
+                    batch_id="canary",
+                    approval=StepApprovalStatus.USER_APPROVED,
+                    actor_id=CONSOLE_ACTOR_ID,
+                ),
+            )
+        ),
     )
 
 
@@ -118,6 +130,7 @@ class FakeSessions:
     def __init__(self, plan: ActionPlan | None = None) -> None:
         self.revision = 2
         self.plan = plan or _plan()
+        self.subject = self.plan.subject
         self.approved = []
         self.step_decisions = []
         self.denied = []
@@ -134,7 +147,10 @@ class FakeSessions:
         return _turn(
             FleetOpsResponse(
                 status=FleetOpsResponseStatus.NEEDS_APPROVAL,
-                approval_request=ApprovalRequest(plan=self.plan),
+                approval_request=ApprovalRequest(
+                    plan=self.plan,
+                    subject=self.subject,
+                ),
             ),
             self.revision,
         )
@@ -164,14 +180,19 @@ class FakeSessions:
             item.model_copy(update={"approval": status})
             if item.step_id == kwargs["step_id"]
             else item
-            for item in self.plan.step_approvals
+            for item in self.subject.step_approvals
         )
-        self.plan = self.plan.model_copy(update={"step_approvals": decisions})
+        self.subject = self.subject.model_copy(
+            update={"step_approvals": decisions}
+        )
         self.revision += 1
         return SessionApprovalUpdate(
             session_id="session-1",
             revision=self.revision,
-            approval_request=ApprovalRequest(plan=self.plan),
+            approval_request=ApprovalRequest(
+                plan=self.plan,
+                subject=self.subject,
+            ),
         )
 
     async def deny_action(self, **kwargs):
@@ -276,17 +297,19 @@ async def test_operator_session_denies_exact_plan_without_execution():
 async def test_operator_session_records_each_step_decision_before_execution():
     plan = _plan().model_copy(
         update={
-            "step_approvals": (
-                StepApproval(
-                    step_id="restart-app-01",
-                    batch_id="canary",
-                    approval=StepApprovalStatus.PENDING,
-                ),
-                StepApproval(
-                    step_id="restart-app-02",
-                    batch_id="rollout",
-                    approval=StepApprovalStatus.PENDING,
-                ),
+            "subject": RemoteActionPlanSubject(
+                step_approvals=(
+                    StepApproval(
+                        step_id="restart-app-01",
+                        batch_id="canary",
+                        approval=StepApprovalStatus.PENDING,
+                    ),
+                    StepApproval(
+                        step_id="restart-app-02",
+                        batch_id="rollout",
+                        approval=StepApprovalStatus.PENDING,
+                    ),
+                )
             )
         }
     )
@@ -346,6 +369,7 @@ async def test_transcript_persists_model_boundaries_when_debug_is_disabled(tmp_p
         tmp_path,
         environment_id="demo",
         debug=False,
+        redactor=SecretRedactor(),
     )
     stream = StringIO()
     io = ConsoleIO(stream, transcript=transcript)
@@ -387,3 +411,49 @@ async def test_transcript_persists_model_boundaries_when_debug_is_disabled(tmp_p
         "provider-visible reasoning"
     )
     assert events["transcript_finished"]["status"] == "menu"
+
+
+def test_transcript_redacts_secrets_recursively_at_the_write_boundary(tmp_path):
+    explicit = "configured-secret-value"
+    private_key = (
+        "-----BEGIN PRIVATE KEY-----\nvery-secret-key-material\n"
+        "-----END PRIVATE KEY-----"
+    )
+    transcript = SessionTranscript(
+        tmp_path,
+        environment_id="demo",
+        debug=True,
+        redactor=SecretRedactor((explicit,)),
+    )
+    for event in (
+        "user_input",
+        "llm_request",
+        "llm_response",
+        "exception",
+        "runtime_event",
+        "product_event",
+    ):
+        transcript.record(
+            event,
+            {
+                "text": explicit,
+                "nested": [
+                    {"api": "api_key=sk-test-123456"},
+                    "Bearer header.payload.signature",
+                    "tool.exe --secret=swordfish",
+                    private_key,
+                ],
+            },
+        )
+    transcript.finish("failed", error=f"failure contained {explicit}")
+
+    persisted = transcript.path.read_text(encoding="utf-8")
+    for secret in (
+        explicit,
+        "sk-test-123456",
+        "header.payload.signature",
+        "swordfish",
+        "very-secret-key-material",
+    ):
+        assert secret not in persisted
+    assert "[REDACTED]" in persisted

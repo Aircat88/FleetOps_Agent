@@ -26,9 +26,14 @@ from fleetops.application.services.action_plan_service import (
     ExecutionAuthorization,
 )
 from fleetops.agents.fleetops.workflow import build_fleetops_workflow
-from fleetops.application.services.run_audit import RunAuditService
+from fleetops.application.services.run_audit import RunAuditContext, RunAuditService
 from fleetops.llm.types import LLMMessage, LLMRole, LLMToolCall
 from fleetops.tools.core.registry import ToolRegistry
+from fleetops.tools.core.types import (
+    ToolConvergenceGroup,
+    ToolEffectKind,
+    ToolProgressKind,
+)
 
 AGENT_ID = "fleetops"
 AGENT_VERSION = "4.0.0"
@@ -191,11 +196,21 @@ class FleetOpsAgent:
                 ensure_ascii=False,
             ),
         )
+        definition = self.runtime.tools.get_definition(request.plan.tool_name)
         attempts = record_attempt(
             state.tool_attempts,
             frozen_call,
             outcome,
             argument_digest(frozen_call),
+            effect_kind=(definition.effect_kind if definition else ToolEffectKind.NONE),
+            progress_kind=(
+                definition.progress_kind if definition else ToolProgressKind.NONE
+            ),
+            convergence_group=(
+                definition.convergence_group
+                if definition
+                else ToolConvergenceGroup.DEFAULT
+            ),
         )
         resumed = state.model_copy(
             update={
@@ -242,8 +257,21 @@ class FleetOpsAgent:
             )
         if self.run_audit is not None:
             response = outcome.state.response
+            spec = context.spec
             await self.run_audit.record(
-                context,
+                RunAuditContext(
+                    run_id=context.run_id,
+                    session_id=context.session_id,
+                    session_revision=context.session_revision,
+                    actor_id=context.actor_id,
+                    environment_id=spec.environment_id,
+                    model_id=spec.model_id,
+                    agent_version=spec.agent_version,
+                    workflow_id=spec.workflow_id,
+                    workflow_version=spec.workflow_version,
+                    prompt_version=spec.prompt_version,
+                    policy_version=spec.policy_version,
+                ),
                 evidence_refs=outcome.state.evidence_refs,
                 status=outcome.status.value,
                 response_status=response.status.value if response else None,

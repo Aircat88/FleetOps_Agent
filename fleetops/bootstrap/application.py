@@ -19,13 +19,16 @@ from fleetops.application.services.inventory_service import (
     InventoryService,
     InventoryTargetResolver,
 )
+from fleetops.agents.fleetops.session_expiry import SessionExpiryCoordinator
+from fleetops.application.ports.local_execution import LocalExecutionSettingsSnapshot
 from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.application.services.permission_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
+from fleetops.application.services.local_process_service import LocalExecutionService
 from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context
 from fleetops.config.agent_tools import load_agent_tool_config
-from fleetops.config.application import FleetOpsSettings
+from fleetops.config.application import EnvironmentProfile, FleetOpsSettings
 from fleetops.config.policy import load_deny_patterns, load_policy_config
 from fleetops.config.context import ContextSettings
 from fleetops.config.runtime import RuntimeSettings
@@ -38,7 +41,8 @@ from fleetops.infrastructure.observability.event_sinks import (
 )
 from fleetops.infrastructure.persistence.file_evidence import FileEvidencePort
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
-from fleetops.infrastructure.local.process_executor import LocalProcessExecutor
+from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
+from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
 from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
 from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProjector
 from fleetops.llm.client import LLMClient
@@ -49,6 +53,7 @@ from fleetops.tools.core.loader import ToolLoader
 
 @dataclass(frozen=True, slots=True)
 class FleetOpsApplication:
+    profile: EnvironmentProfile
     runtime: RuntimeBundle
     agent: FleetOpsAgent
     sessions: FleetOpsSessionService
@@ -57,12 +62,20 @@ class FleetOpsApplication:
     evidence: FileEvidencePort
     audit: JsonlAuditPort
     event_sink: EventSink
-    local_executor: LocalProcessExecutor
+    local_execution: LocalExecutionService
+    local_driver: WindowsLocalProcessDriver
+    session_expiry: SessionExpiryCoordinator
     default_workspace_root: Path
 
+    async def start(self) -> None:
+        await self.session_expiry.start()
+
     async def close(self) -> None:
+        await self.sessions.stop_accepting()
+        await self.session_expiry.close()
+        await self.sessions.cancel_active_runs()
+        await self.local_execution.cleanup_all()
         await self.remote.close()
-        await self.local_executor.cleanup_orphans()
 
 
 def build_fleetops_application(
@@ -75,33 +88,52 @@ def build_fleetops_application(
     product_event_sink: ProductEventSink | None = None,
     runtime_event_sink: EventSink | None = None,
     session_run_observer: SessionRunObserver | None = None,
+    environment_id: str | None = None,
 ) -> FleetOpsApplication:
     runtime_config = runtime_settings or RuntimeSettings()
     context_config = context_settings or ContextSettings()
     app_config = application_settings or FleetOpsSettings()
-    default_workspace_root = app_config.workspace_root.resolve()
-    default_workspace_root.mkdir(parents=True, exist_ok=True)
-    inventory = InventoryService(
-        YamlInventoryRepository(app_config.inventory_path).load()
+    inventory_record = YamlInventoryRepository(app_config.inventory_path).load()
+    policy_config = load_policy_config(app_config.policy_path)
+    requested_environment = environment_id or inventory_record.environment.id
+    profile = EnvironmentProfile(
+        environment_id=requested_environment,
+        environment_kind=inventory_record.environment.kind,
+        inventory_path=app_config.inventory_path.resolve(),
+        policy_path=app_config.policy_path.resolve(),
+        workspace_root=app_config.workspace_root.resolve(),
     )
+    if profile.environment_id != inventory_record.environment.id:
+        raise ValueError("Requested environment does not match Inventory")
+    if (
+        policy_config.environment_id != profile.environment_id
+        or policy_config.environment_kind != profile.environment_kind
+    ):
+        raise ValueError("Policy environment does not match EnvironmentProfile")
+    default_workspace_root = profile.workspace_root
+    default_workspace_root.mkdir(parents=True, exist_ok=True)
+    inventory = InventoryService(inventory_record)
     evidence = FileEvidencePort(app_config.evidence_root)
     audit = JsonlAuditPort(app_config.audit_path)
     remote = AsyncSSHRemoteAccess(
         inventory,
         max_concurrent_hosts=runtime_config.max_concurrent_hosts,
     )
-    policy_config = load_policy_config(app_config.policy_path)
-    if (
-        policy_config.environment_id != inventory.environment_id
-        or policy_config.environment_kind != inventory.environment_kind
-    ):
-        raise ValueError("Policy environment does not match Inventory")
     deny_patterns = load_deny_patterns(app_config.deny_patterns_path)
     remote_deny = DenyPatternMatcher.from_config(deny_patterns, target="remote")
     local_deny = DenyPatternMatcher.from_config(deny_patterns, target="local")
-    local_executor = LocalProcessExecutor(
-        default_observe_window_ms=8000,
-        global_timeout_ms=300_000,
+    local_execution_settings = LocalExecutionSettingsSnapshot(
+        observe_window_ms=app_config.local_observe_window_ms,
+        global_timeout_ms=app_config.local_global_timeout_ms,
+        pending_output_limit_chars=app_config.local_pending_output_limit_chars,
+        tail_output_limit_chars=app_config.local_tail_output_limit_chars,
+        doom_loop_threshold=app_config.local_doom_loop_threshold,
+        termination_grace_ms=app_config.local_termination_grace_ms,
+    )
+    local_parser = PowerShellAstParser()
+    local_driver = WindowsLocalProcessDriver(settings=local_execution_settings)
+    local_execution = LocalExecutionService(
+        local_driver, local_execution_settings, audit
     )
     policy = FleetOpsPolicy(
         inventory.environment_id,
@@ -120,7 +152,7 @@ def build_fleetops_application(
         inventory=inventory,
         remote_access=remote,
         controlled_execution=controlled_execution,
-        local_executor=local_executor,
+        local_execution=local_execution,
         local_deny_matcher=local_deny,
     )
     registry = ToolLoader().load(agent_config.tools, tool_deps)
@@ -138,6 +170,8 @@ def build_fleetops_application(
         SecretRedactor(redaction_secrets),
         environment_id=inventory.environment_id,
         inventory=inventory,
+        local_command_parser=local_parser,
+        local_execution_settings=local_execution_settings,
     )
     agent = FleetOpsAgent.create(
         runtime=runtime.runtime,
@@ -156,6 +190,8 @@ def build_fleetops_application(
     repository = InMemorySessionRepository()
 
     def run_spec_factory(environment_id: str) -> RunSpec:
+        if environment_id != profile.environment_id:
+            raise ValueError("Run environment does not match EnvironmentProfile")
         descriptor = agent.descriptor
         return RunSpec(
             agent_id=descriptor.agent_id,
@@ -196,8 +232,14 @@ def build_fleetops_application(
         context_factory=context_factory,
         audit=audit,
         run_observer=session_run_observer,
+        local_resources=local_execution,
+    )
+    session_expiry = SessionExpiryCoordinator(
+        sessions,
+        scan_interval_seconds=app_config.session_expiry_scan_seconds,
     )
     return FleetOpsApplication(
+        profile=profile,
         runtime=runtime,
         agent=agent,
         sessions=sessions,
@@ -206,7 +248,9 @@ def build_fleetops_application(
         evidence=evidence,
         audit=audit,
         event_sink=event_sink,
-        local_executor=local_executor,
+        local_execution=local_execution,
+        local_driver=local_driver,
+        session_expiry=session_expiry,
         default_workspace_root=default_workspace_root,
     )
 

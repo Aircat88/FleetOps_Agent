@@ -1,11 +1,20 @@
-"""Inventory-backed stable Tool target resolution boundary."""
+"""Inventory-backed stable target resolution boundary."""
+
+from dataclasses import dataclass
 
 from typing import Protocol
 
 from pydantic import BaseModel
 
-from fleetops.agent_runtime.run_context import RunContext
-from fleetops.tools.core.types import ToolDefinition
+
+@dataclass(frozen=True, slots=True)
+class TargetResolutionRequest:
+    environment_id: str
+    validated_input: BaseModel
+
+    def __post_init__(self) -> None:
+        if not self.environment_id:
+            raise ValueError("target resolution environment must not be blank")
 
 
 class TargetResolutionError(Exception):
@@ -17,7 +26,5 @@ class TargetResolutionError(Exception):
 class TargetResolver(Protocol):
     async def resolve(
         self,
-        definition: ToolDefinition,
-        validated_input: BaseModel,
-        run: RunContext,
+        request: TargetResolutionRequest,
     ) -> tuple[str, ...]: ...

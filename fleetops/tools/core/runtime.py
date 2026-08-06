@@ -13,6 +13,7 @@ from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.application.ports.audit import AuditEvent, AuditPort
 from fleetops.application.ports.evidence import EvidencePort
+from fleetops.application.ports.local_execution import FrozenLocalExecution
 from fleetops.application.ports.policy import (
     CapabilityProtocol,
     PermissionRequest,
@@ -20,7 +21,11 @@ from fleetops.application.ports.policy import (
     PolicyEvaluator,
 )
 from fleetops.application.ports.redaction import Redactor
-from fleetops.application.ports.target_resolver import TargetResolutionError, TargetResolver
+from fleetops.application.ports.target_resolver import (
+    TargetResolutionError,
+    TargetResolutionRequest,
+    TargetResolver,
+)
 from fleetops.application.services.action_plan_service import (
     ActionPlan,
     ActionPlanService,
@@ -29,6 +34,7 @@ from fleetops.application.services.action_plan_service import (
     ApprovalRequest,
     ApprovalService,
     ExecutionAuthorization,
+    RemoteActionPlanSubject,
     StepApprovalStatus,
 )
 from fleetops.application.services.permission_service import (
@@ -127,6 +133,10 @@ class ToolRuntime:
             else:
                 outcomes.append(await self._execute_prepared(item, context))
         return tuple(outcomes)
+
+    def get_definition(self, name: str) -> ToolDefinition | None:
+        registration = self._registry.resolve(name)
+        return registration.definition if registration is not None else None
 
     async def prepare_many(
         self,
@@ -251,6 +261,17 @@ class ToolRuntime:
             )
             permission = self._permission(validated, target_ids, context)
             self._validate_frozen_plan(plan, validated, target_ids, permission)
+            if permission.local_execution is not None:
+                frozen = plan.permission_snapshot.get("local_execution")
+                if not isinstance(frozen, dict):
+                    raise ApprovalError(
+                        "local_execution_snapshot_missing",
+                        "Approved local execution snapshot is missing",
+                    )
+                permission = replace(
+                    permission,
+                    local_execution=FrozenLocalExecution.model_validate(frozen),
+                )
             decision = await self._policy.evaluate(permission)
             if decision.disposition is not PolicyDisposition.REQUIRE_APPROVAL:
                 return self._failure(
@@ -318,10 +339,14 @@ class ToolRuntime:
             approval=approval,
             authorization=authorization,
         )
-        if any(
-            item.approval is StepApprovalStatus.USER_REJECTED
-            for item in authorization.step_approvals
-        ) and outcome.result.status is ToolStatus.SUCCESS:
+        if (
+            isinstance(authorization.subject, RemoteActionPlanSubject)
+            and any(
+                item.approval is StepApprovalStatus.USER_REJECTED
+                for item in authorization.subject.step_approvals
+            )
+            and outcome.result.status is ToolStatus.SUCCESS
+        ):
             outcome = replace(
                 outcome,
                 result=replace(
@@ -338,14 +363,13 @@ class ToolRuntime:
         target_ids: tuple[str, ...],
         authorization: ExecutionAuthorization,
     ) -> tuple[BaseModel, tuple[str, ...]]:
-        approvals = authorization.step_approvals
-        if not approvals or validated.registration.definition.protocol is CapabilityProtocol.LOCAL_SHELL:
+        if not isinstance(authorization.subject, RemoteActionPlanSubject):
             return validated.input, target_ids
+        approvals = authorization.subject.step_approvals
         approved_ids = {
             item.step_id
             for item in approvals
-            if item.approval
-            in {StepApprovalStatus.AUTO_APPROVED, StepApprovalStatus.USER_APPROVED}
+            if item.approval is StepApprovalStatus.USER_APPROVED
         }
         payload = validated.input.model_dump(mode="json")
         batches = payload.get("batches")
@@ -634,6 +658,9 @@ class ToolRuntime:
             tool_name=definition.name,
             tool_schema_hash=definition.schema_hash,
             workspace_root=run.workspace_root,
+            session_id=run.session_id,
+            source_run_id=run.run_id,
+            source_call_id=call.intent.call_id,
         )
 
     async def _await_approval(
@@ -716,7 +743,11 @@ class ToolRuntime:
                 "expires_at": plan.expires_at.isoformat(),
             },
         )
-        return ToolOutcome(result, ToolDirective.AWAIT_APPROVAL, ApprovalRequest(plan=plan))
+        return ToolOutcome(
+            result,
+            ToolDirective.AWAIT_APPROVAL,
+            ApprovalRequest(plan=plan, subject=plan.subject),
+        )
 
     async def _execute_prepared(
         self,
@@ -756,6 +787,7 @@ class ToolRuntime:
             plan=plan,
             approval=approval,
             authorization=authorization,
+            local_execution=prepared.permission.local_execution,
         )
         if execution.error is not None:
             return await self._finish_result(
@@ -818,7 +850,12 @@ class ToolRuntime:
             return ()
         if definition.target_kind is ToolTargetKind.ENVIRONMENT:
             return (f"environment:{self._environment_id}",)
-        target_ids = await self._targets.resolve(definition, validated_input, run)
+        target_ids = await self._targets.resolve(
+            TargetResolutionRequest(
+                environment_id=run.spec.environment_id,
+                validated_input=validated_input,
+            )
+        )
         if not target_ids or any(not item for item in target_ids):
             raise TargetResolutionError("Tool target set is empty or unstable")
         if len(set(target_ids)) != len(target_ids):

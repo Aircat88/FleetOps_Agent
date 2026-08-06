@@ -1,4 +1,6 @@
 from pathlib import Path
+import subprocess
+import sys
 import tomllib
 
 
@@ -91,6 +93,7 @@ def test_tool_runtime_nodes_and_workflow_never_route_by_concrete_tool_name():
         "linux_execute_readonly_commands",
         "linux_execute_controlled_commands",
         "calculator_calculate_expression",
+        "local_execute_command",
     ):
         assert name not in source
 
@@ -112,3 +115,35 @@ def test_concrete_tools_do_not_import_each_other_and_have_one_factory_each():
         source = path.read_text(encoding="utf-8")
         assert "fleetops.tools.builtin." not in source
         assert source.count("def create_tool(") == 1
+
+
+def test_local_tool_depends_on_application_port_not_infrastructure_adapter():
+    source = Path("fleetops/tools/builtin/local_execute_command.py").read_text(
+        encoding="utf-8"
+    )
+    dependencies = Path("fleetops/tools/core/dependencies.py").read_text(
+        encoding="utf-8"
+    )
+    assert "fleetops.application.ports.local_execution" in source
+    assert "fleetops.infrastructure.local" not in source + dependencies
+
+
+def test_application_permission_service_imports_in_fresh_process():
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from fleetops.application.services.permission_service "
+                "import FleetOpsPolicy; print(FleetOpsPolicy.__name__)"
+            ),
+        ],
+        cwd=Path.cwd(),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "FleetOpsPolicy"

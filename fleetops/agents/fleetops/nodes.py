@@ -10,7 +10,6 @@ from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.types import NodeResult
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.convergence import (
-    READ_ONLY_COMMAND_TOOL,
     READ_ONLY_INVESTIGATION_LIMIT,
     argument_digest,
     is_duplicate_failed_call,
@@ -30,10 +29,13 @@ from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.types import (
     ToolCallIntent,
+    ToolConvergenceGroup,
     ToolDirective,
+    ToolEffectKind,
     ToolErrorCategory,
     ToolErrorInfo,
     ToolOutcome,
+    ToolProgressKind,
     ToolResult,
     ToolStatus,
     ToolValidationIssue,
@@ -70,7 +72,10 @@ class ReasonNode:
                         content=(
                             "当前受治理运行上下文（可信元数据）："
                             + json.dumps(
-                                {"environment_id": state.environment_id},
+                                {
+                                    "environment_id": state.environment_id,
+                                    "local_resources": context.run.resource_snapshot,
+                                },
                                 ensure_ascii=False,
                                 separators=(",", ":"),
                             )
@@ -137,6 +142,12 @@ class InvokeToolNode:
             - read_only_investigation_count(state.tool_attempts),
         )
         for call, digest in zip(calls, digests, strict=True):
+            registration = self.tool_registry.resolve(call.name)
+            progress_kind = (
+                registration.definition.progress_kind
+                if registration is not None
+                else ToolProgressKind.NONE
+            )
             if is_duplicate_failed_call(state.tool_attempts, digest):
                 outcomes_by_id[call.id] = _duplicate_failure()
                 await context.run.events.emit(
@@ -150,7 +161,10 @@ class InvokeToolNode:
                         "execution_skipped": True,
                     },
                 )
-            elif call.name == READ_ONLY_COMMAND_TOOL and remaining_read_only == 0:
+            elif (
+                progress_kind is ToolProgressKind.INVESTIGATION
+                and remaining_read_only == 0
+            ):
                 outcomes_by_id[call.id] = _investigation_limit_failure()
                 await context.run.events.emit(
                     RuntimeEventType.TOOL_COMPLETED,
@@ -172,7 +186,7 @@ class InvokeToolNode:
                         requested_by_model=True,
                     )
                 )
-                if call.name == READ_ONLY_COMMAND_TOOL:
+                if progress_kind is ToolProgressKind.INVESTIGATION:
                     remaining_read_only -= 1
         if fresh:
             fresh_outcomes = await context.tools.invoke_many(tuple(fresh), context.run)
@@ -192,7 +206,27 @@ class InvokeToolNode:
         terminal_error = None
         attempts = state.tool_attempts
         for call, outcome, digest in zip(calls, outcomes, digests, strict=True):
-            attempts = record_attempt(attempts, call, outcome, digest)
+            registration = self.tool_registry.resolve(call.name)
+            definition = registration.definition if registration is not None else None
+            attempts = record_attempt(
+                attempts,
+                call,
+                outcome,
+                digest,
+                effect_kind=(
+                    definition.effect_kind if definition else ToolEffectKind.NONE
+                ),
+                progress_kind=(
+                    definition.progress_kind
+                    if definition
+                    else ToolProgressKind.NONE
+                ),
+                convergence_group=(
+                    definition.convergence_group
+                    if definition
+                    else ToolConvergenceGroup.DEFAULT
+                ),
+            )
             model_context, truncated = self.assembler.project_tool_outcome(outcome)
             result = outcome.result
             messages.append(

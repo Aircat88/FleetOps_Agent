@@ -671,7 +671,7 @@ async def test_runtime_freezes_then_executes_same_plan_with_full_correlation_and
         ("write", "remaining", "write-app-02", "app-02"),
         ("verification", "remaining", "verify-app-02", "app-02"),
     }
-    for step in plan.step_approvals:
+    for step in plan.subject.step_approvals:
         await runtime.decide_plan_step(
             plan,
             step_id=step.step_id,

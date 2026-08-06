@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ def dependencies() -> ToolDependencies:
         controlled_execution=ControlledExecutionService(
             object(), MemoryAuditPort(), "/home/fleetops"  # type: ignore[arg-type]
         ),
-        local_executor=object(),  # type: ignore[arg-type]
+        local_execution=object(),  # type: ignore[arg-type]
     )
     object.__setattr__(deps, "local_deny_matcher", DenyPatternMatcher.empty())
     return deps
@@ -61,6 +62,12 @@ def test_registry_rejects_duplicate_and_mutation_after_freeze():
     registry.freeze()
     with pytest.raises(RuntimeError):
         registry.register(RequestUserInputTool())
+
+
+def test_tool_behavior_metadata_rejects_untyped_values():
+    definition = RequestUserInputTool().get_definition()
+    with pytest.raises(TypeError, match="progress_kind"):
+        replace(definition, progress_kind="user_inpt")
 
 
 @pytest.mark.parametrize(

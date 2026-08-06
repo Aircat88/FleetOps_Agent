@@ -7,14 +7,18 @@ import json
 
 from fleetops.agents.fleetops.state import ToolAttemptRecord
 from fleetops.llm.types import LLMToolCall
-from fleetops.tools.core.types import ToolOutcome, ToolStatus
+from fleetops.tools.core.types import (
+    ToolConvergenceGroup,
+    ToolEffectKind,
+    ToolOutcome,
+    ToolProgressKind,
+    ToolStatus,
+)
 
 
 MAX_TOOL_ATTEMPTS = 24
 SEMANTIC_FAILURE_LIMIT = 3
 READ_ONLY_INVESTIGATION_LIMIT = 5
-READ_ONLY_COMMAND_TOOL = "linux_execute_readonly_commands"
-CONTROLLED_COMMAND_TOOL = "linux_execute_controlled_commands"
 
 
 def argument_digest(call: LLMToolCall) -> str:
@@ -46,9 +50,9 @@ def read_only_investigation_count(
 ) -> int:
     count = 0
     for attempt in reversed(attempts):
-        if attempt.tool_name == CONTROLLED_COMMAND_TOOL:
+        if attempt.progress_kind is ToolProgressKind.CONTROLLED_EXECUTION:
             break
-        if attempt.tool_name == READ_ONLY_COMMAND_TOOL:
+        if attempt.progress_kind is ToolProgressKind.INVESTIGATION:
             count += 1
     return count
 
@@ -58,6 +62,10 @@ def record_attempt(
     call: LLMToolCall,
     outcome: ToolOutcome,
     digest: str,
+    *,
+    effect_kind: ToolEffectKind = ToolEffectKind.NONE,
+    progress_kind: ToolProgressKind = ToolProgressKind.NONE,
+    convergence_group: ToolConvergenceGroup = ToolConvergenceGroup.DEFAULT,
 ) -> tuple[ToolAttemptRecord, ...]:
     error = outcome.result.error
     issue_codes = tuple(issue.code for issue in error.issues) if error else ()
@@ -65,6 +73,9 @@ def record_attempt(
     record = ToolAttemptRecord(
         call_id=call.id,
         tool_name=call.name,
+        effect_kind=effect_kind,
+        progress_kind=progress_kind,
+        convergence_group=convergence_group,
         argument_digest=digest,
         status=outcome.result.status,
         error_category=error.category if error else None,

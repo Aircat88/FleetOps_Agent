@@ -12,11 +12,15 @@ from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     ToolDefinition,
+    ToolConvergenceGroup,
     ToolDirective,
     ToolExecutionContext,
     ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolRisk,
+    ToolEffectKind,
+    ToolProgressKind,
+    ToolStatus,
     ToolTargetKind,
 )
 
@@ -93,6 +97,9 @@ class CalculatorTool(FleetOpsTool):
             idempotent=True,
             risk=ToolRisk.LOW,
             timeout_seconds=2.0,
+            effect_kind=ToolEffectKind.NONE,
+            progress_kind=ToolProgressKind.CALCULATION,
+            convergence_group=ToolConvergenceGroup.CALCULATION,
             target_kind=ToolTargetKind.NONE,
             allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),
         )
@@ -110,6 +117,7 @@ class CalculatorTool(FleetOpsTool):
             output=ToolHandlerOutput(
                 data=output.model_dump(mode="json"),
                 model_text=f"Calculated {request.expression} = {result}.",
+                status=ToolStatus.SUCCESS,
             ),
             directive=ToolDirective.CONTINUE_REASONING,
         )

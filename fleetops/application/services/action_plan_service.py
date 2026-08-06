@@ -9,9 +9,11 @@ from enum import StrEnum
 import hashlib
 import json
 from secrets import token_urlsafe
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from fleetops.application.ports.local_execution import FrozenLocalExecution
 
 from fleetops.application.ports.policy import (
     EffectClass,
@@ -37,10 +39,8 @@ def _stable_json(value: Any) -> str:
 
 class StepApprovalStatus(StrEnum):
     PENDING = "pending"
-    AUTO_APPROVED = "auto"
     USER_APPROVED = "approved"
     USER_REJECTED = "rejected"
-    DENIED = "denied"
 
 
 class StepApproval(BaseModel):
@@ -51,6 +51,29 @@ class StepApproval(BaseModel):
     approval: StepApprovalStatus
     reason: str = ""
     actor_id: str | None = None
+
+
+class LocalCallApprovalSubject(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["local_call"] = "local_call"
+    execution: FrozenLocalExecution
+    execution_digest: str = Field(min_length=64, max_length=64)
+    policy_reason_code: str = Field(min_length=1)
+    matched_rule_ids: tuple[str, ...]
+
+
+class RemoteActionPlanSubject(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["remote_action_plan"] = "remote_action_plan"
+    step_approvals: tuple[StepApproval, ...] = Field(min_length=1)
+
+
+ApprovalSubject = Annotated[
+    LocalCallApprovalSubject | RemoteActionPlanSubject,
+    Field(discriminator="kind"),
+]
 
 
 class ActionPlan(BaseModel):
@@ -79,7 +102,7 @@ class ActionPlan(BaseModel):
     policy_rule_ids: tuple[str, ...] = Field(min_length=1)
     policy_disposition: str = Field(default="require_approval", pattern="^require_approval$")
     action_plan_hash: str = Field(min_length=64, max_length=64)
-    step_approvals: tuple[StepApproval, ...] = ()
+    subject: ApprovalSubject
 
     @field_validator("created_at", "expires_at")
     @classmethod
@@ -89,7 +112,7 @@ class ActionPlan(BaseModel):
         return value
 
     def hash_payload(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude={"action_plan_hash", "step_approvals"})
+        return self.model_dump(mode="json", exclude={"action_plan_hash"})
 
 
 class ApprovalDecision(StrEnum):
@@ -103,7 +126,8 @@ class ApprovalRecord(BaseModel):
     approval_id: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
     action_plan_hash: str = Field(min_length=64, max_length=64)
-    step_approvals: tuple[StepApproval, ...] = ()
+    subject: ApprovalSubject
+    subject_digest: str = Field(min_length=64, max_length=64)
     actor_id: str = Field(min_length=1)
     environment_id: str = Field(min_length=1)
     session_id: str = Field(min_length=1)
@@ -126,7 +150,8 @@ class ExecutionAuthorization(BaseModel):
     approval_id: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
     action_plan_hash: str = Field(min_length=64, max_length=64)
-    step_approvals: tuple[StepApproval, ...] = ()
+    subject: ApprovalSubject
+    subject_digest: str = Field(min_length=64, max_length=64)
     actor_id: str = Field(min_length=1)
     environment_id: str = Field(min_length=1)
     session_id: str = Field(min_length=1)
@@ -149,6 +174,28 @@ class ApprovalRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     plan: ActionPlan
+    subject: ApprovalSubject
+
+    @model_validator(mode="after")
+    def require_matching_subject(self) -> ApprovalRequest:
+        if self.subject.kind != self.plan.subject.kind:
+            raise ValueError("approval request subject kind does not match action plan")
+        if isinstance(self.subject, LocalCallApprovalSubject):
+            if self.subject != self.plan.subject:
+                raise ValueError("local approval request must preserve the frozen call subject")
+            return self
+        assert isinstance(self.plan.subject, RemoteActionPlanSubject)
+        planned_steps = tuple(
+            (item.step_id, item.batch_id)
+            for item in self.plan.subject.step_approvals
+        )
+        current_steps = tuple(
+            (item.step_id, item.batch_id)
+            for item in self.subject.step_approvals
+        )
+        if current_steps != planned_steps:
+            raise ValueError("remote approval request must preserve planned step identity")
+        return self
 
     @property
     def plan_id(self) -> str:
@@ -203,16 +250,28 @@ class ActionPlanService:
     ) -> ActionPlan:
         now = self._clock().astimezone(timezone.utc)
         permission_snapshot = self.permission_snapshot(permission)
-        step_approvals = tuple(
-            StepApproval(
-                step_id=clause.step_id or source_call_id,
-                batch_id=clause.batch_id or "local",
-                approval=StepApprovalStatus.PENDING,
-                reason=decision.reason_code,
+        if permission.protocol.value == "local_shell":
+            if permission.local_execution is None:
+                raise ValueError("local approval subject requires frozen execution")
+            subject: ApprovalSubject = LocalCallApprovalSubject(
+                execution=permission.local_execution,
+                execution_digest=permission.local_execution.execution_digest,
+                policy_reason_code=decision.reason_code,
+                matched_rule_ids=decision.matched_rule_ids,
             )
-            for clause in permission.clauses
-            if clause.effect_class is EffectClass.WRITE
-        )
+        else:
+            subject = RemoteActionPlanSubject(
+                step_approvals=tuple(
+                    StepApproval(
+                        step_id=clause.step_id or source_call_id,
+                        batch_id=clause.batch_id or "local",
+                        approval=StepApprovalStatus.PENDING,
+                        reason=decision.reason_code,
+                    )
+                    for clause in permission.clauses
+                    if clause.effect_class is EffectClass.WRITE
+                )
+            )
         payload = dict(
             plan_id=self._id_factory(),
             plan_version=self.version,
@@ -236,7 +295,7 @@ class ActionPlanService:
             inventory_snapshot_id=permission.inventory_snapshot_id,
             policy_rule_ids=decision.matched_rule_ids,
             policy_disposition=decision.disposition.value,
-            step_approvals=step_approvals,
+            subject=subject,
         )
         provisional = ActionPlan(**payload, action_plan_hash="0" * 64)
         digest = hashlib.sha256(
@@ -283,14 +342,21 @@ class ApprovalService:
         actor_id: str,
         action_plan_hash: str,
         session_revision: int,
-    ) -> tuple[StepApproval, ...]:
+    ) -> RemoteActionPlanSubject:
         ActionPlanService.verify(plan)
         now = self._clock().astimezone(timezone.utc)
         self._validate_request(plan, actor_id, action_plan_hash, session_revision, now)
         async with self._lock:
             if plan.plan_id in self._approvals:
                 raise ApprovalError("approval_already_decided", "Action plan was already decided")
-            decisions = self._step_decisions.get(plan.plan_id, plan.step_approvals)
+            if not isinstance(plan.subject, RemoteActionPlanSubject):
+                raise ApprovalError(
+                    "approval_subject_not_step_based",
+                    "Approval subject does not contain remote steps",
+                )
+            decisions = self._step_decisions.get(
+                plan.plan_id, plan.subject.step_approvals
+            )
             matches = tuple(item for item in decisions if item.step_id == step_id)
             if len(matches) != 1:
                 raise ApprovalError("approval_step_not_found", "Action plan step was not found")
@@ -315,7 +381,7 @@ class ApprovalService:
                 for item in decisions
             )
             self._step_decisions[plan.plan_id] = updated
-            return updated
+            return plan.subject.model_copy(update={"step_approvals": updated})
 
     async def approve(
         self,
@@ -331,31 +397,37 @@ class ApprovalService:
         async with self._lock:
             if plan.plan_id in self._approvals:
                 raise ApprovalError("approval_already_decided", "Action plan was already decided")
-            step_approvals = self._step_decisions.get(
-                plan.plan_id, plan.step_approvals
-            )
-            if any(
-                item.approval is StepApprovalStatus.PENDING
-                for item in step_approvals
-            ):
-                raise ApprovalError(
-                    "approval_steps_pending",
-                    "Every pending action-plan step must be decided before execution",
+            approved_subject: ApprovalSubject = plan.subject
+            if isinstance(plan.subject, RemoteActionPlanSubject):
+                step_approvals = self._step_decisions.get(
+                    plan.plan_id, plan.subject.step_approvals
                 )
-            if step_approvals and not any(
-                item.approval
-                in {StepApprovalStatus.AUTO_APPROVED, StepApprovalStatus.USER_APPROVED}
-                for item in step_approvals
-            ):
-                raise ApprovalError(
-                    "approval_no_steps_selected",
-                    "No action-plan steps were approved for execution",
+                if any(
+                    item.approval is StepApprovalStatus.PENDING
+                    for item in step_approvals
+                ):
+                    raise ApprovalError(
+                        "approval_steps_pending",
+                        "Every pending action-plan step must be decided before execution",
+                    )
+                if not any(
+                    item.approval is StepApprovalStatus.USER_APPROVED
+                    for item in step_approvals
+                ):
+                    raise ApprovalError(
+                        "approval_no_steps_selected",
+                        "No action-plan steps were approved for execution",
+                    )
+                approved_subject = plan.subject.model_copy(
+                    update={"step_approvals": step_approvals}
                 )
+            digest = _subject_digest(approved_subject)
             approval = ApprovalRecord(
                 approval_id=self._id_factory("approval"),
                 plan_id=plan.plan_id,
                 action_plan_hash=plan.action_plan_hash,
-                step_approvals=step_approvals,
+                subject=approved_subject,
+                subject_digest=digest,
                 actor_id=actor_id,
                 environment_id=plan.environment_id,
                 session_id=plan.session_id,
@@ -368,7 +440,8 @@ class ApprovalService:
                 approval_id=approval.approval_id,
                 plan_id=plan.plan_id,
                 action_plan_hash=plan.action_plan_hash,
-                step_approvals=step_approvals,
+                subject=approved_subject,
+                subject_digest=digest,
                 actor_id=actor_id,
                 environment_id=plan.environment_id,
                 session_id=plan.session_id,
@@ -399,6 +472,8 @@ class ApprovalService:
                 approval_id=self._id_factory("approval"),
                 plan_id=plan.plan_id,
                 action_plan_hash=plan.action_plan_hash,
+                subject=plan.subject,
+                subject_digest=_subject_digest(plan.subject),
                 actor_id=actor_id,
                 environment_id=plan.environment_id,
                 session_id=plan.session_id,
@@ -431,12 +506,27 @@ class ApprovalService:
                 raise ApprovalError("authorization_consumed", "Execution authorization was already consumed")
             if (
                 authorization.action_plan_hash != plan.action_plan_hash
+                or authorization.subject_digest != approval.subject_digest
+                or authorization.subject_digest != _subject_digest(authorization.subject)
+                or approval.subject_digest != _subject_digest(approval.subject)
+                or authorization.subject != approval.subject
                 or authorization.actor_id != plan.actor_id
                 or authorization.environment_id != plan.environment_id
                 or authorization.session_id != plan.session_id
                 or authorization.session_revision != plan.session_revision
             ):
                 raise ApprovalError("authorization_scope_mismatch", "Authorization scope does not match plan")
+            if isinstance(plan.subject, LocalCallApprovalSubject):
+                if authorization.subject != plan.subject:
+                    raise ApprovalError(
+                        "authorization_subject_mismatch",
+                        "Authorization subject does not match the local call",
+                    )
+            elif not _remote_subject_matches_plan(plan.subject, authorization.subject):
+                raise ApprovalError(
+                    "authorization_subject_mismatch",
+                    "Authorization subject does not match the remote action plan",
+                )
             self._consumed.add(authorization.authorization_id)
 
     @staticmethod
@@ -474,3 +564,26 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (tuple, list)):
         return [_jsonable(item) for item in value]
     return value
+
+
+def _subject_digest(subject: ApprovalSubject) -> str:
+    return hashlib.sha256(
+        _stable_json(subject.model_dump(mode="json")).encode("utf-8")
+    ).hexdigest()
+
+
+def _remote_subject_matches_plan(
+    planned: RemoteActionPlanSubject,
+    authorized: ApprovalSubject,
+) -> bool:
+    if not isinstance(authorized, RemoteActionPlanSubject):
+        return False
+    planned_steps = tuple(
+        (item.step_id, item.batch_id)
+        for item in planned.step_approvals
+    )
+    authorized_steps = tuple(
+        (item.step_id, item.batch_id)
+        for item in authorized.step_approvals
+    )
+    return planned_steps == authorized_steps

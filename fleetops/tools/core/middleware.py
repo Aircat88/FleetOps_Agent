@@ -16,8 +16,13 @@ from pydantic import BaseModel, ValidationError
 from fleetops.agent_runtime.events import JSONValue, RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.application.ports.audit import AuditEvent, AuditPort, AuditRecord
-from fleetops.application.ports.evidence import EvidenceMetadata, EvidencePort
+from fleetops.application.ports.evidence import (
+    EvidenceMetadata,
+    EvidencePort,
+    EvidenceTargetResult,
+)
 from fleetops.application.ports.redaction import Redactor
+from fleetops.application.ports.local_execution import FrozenLocalExecution
 from fleetops.tools.core.registry import ToolRegistration
 from fleetops.tools.core.types import (
     TargetResult,
@@ -64,6 +69,25 @@ def _redact_target_result(item: TargetResult, redactor: Redactor) -> TargetResul
     if not isinstance(data, dict):
         raise TypeError("Target result data must be an object")
     return TargetResult(item.target_id, item.status, data, error)
+
+
+def _evidence_target_result(item: TargetResult) -> EvidenceTargetResult:
+    error = item.error
+    return EvidenceTargetResult(
+        target_id=item.target_id,
+        status=item.status.value,
+        data=dict(item.data),
+        error=(
+            {
+                "code": error.code,
+                "category": error.category.value,
+                "safe_message": error.safe_message,
+                "retryable": error.retryable,
+            }
+            if error is not None
+            else None
+        ),
+    )
 
 
 class ToolAudit:
@@ -147,6 +171,7 @@ class HandlerExecutor:
         plan: ActionPlan | None = None,
         approval: ApprovalRecord | None = None,
         authorization: ExecutionAuthorization | None = None,
+        local_execution: FrozenLocalExecution | None = None,
     ) -> HandlerExecution:
         async with self._semaphore:
             return await self._execute(
@@ -158,6 +183,7 @@ class HandlerExecutor:
                 plan=plan,
                 approval=approval,
                 authorization=authorization,
+                local_execution=local_execution,
             )
 
     async def _execute(
@@ -171,6 +197,7 @@ class HandlerExecutor:
         plan: ActionPlan | None,
         approval: ApprovalRecord | None,
         authorization: ExecutionAuthorization | None,
+        local_execution: FrozenLocalExecution | None,
     ) -> HandlerExecution:
         definition = registration.definition
         started = time.monotonic()
@@ -199,6 +226,7 @@ class HandlerExecutor:
                 cancellation=run.cancellation,
                 events=run.events,
                 workspace_root=run.workspace_root,
+                local_execution=local_execution,
             )
             try:
                 outcome = await asyncio.wait_for(
@@ -328,7 +356,15 @@ class OutputProcessor:
                 timing=timing,
             )
 
-        status, error = self._aggregate(target_results)
+        declared_error = output.error
+        if declared_error is not None:
+            declared_error = replace(
+                declared_error,
+                safe_message=self._redactor.redact(declared_error.safe_message),
+            )
+        status, error = self._aggregate(
+            target_results, output.status, declared_error
+        )
         evidence_refs: tuple[str, ...] = ()
         raw_output_ref = None
         if raw_output is not None:
@@ -339,7 +375,7 @@ class OutputProcessor:
                     target_ids,
                     data,
                     raw_output,
-                    target_results,
+                    tuple(_evidence_target_result(item) for item in target_results),
                     EvidenceMetadata(
                         collected_at=datetime.now(timezone.utc),
                         content_type="application/json",
@@ -372,7 +408,7 @@ class OutputProcessor:
             return ToolResult.partial(summary, error=error, **common)
         assert error is not None
         return ToolResult(
-            status=ToolStatus.FAILED,
+            status=status,
             summary=summary,
             data=data,
             error=error,
@@ -385,8 +421,34 @@ class OutputProcessor:
     @staticmethod
     def _aggregate(
         results: tuple[TargetResult, ...],
+        declared_status: ToolStatus | None,
+        declared_error: ToolErrorInfo | None,
     ) -> tuple[ToolStatus, ToolErrorInfo | None]:
-        if not results or all(item.status is ToolStatus.SUCCESS for item in results):
+        if declared_status is not None:
+            if declared_status in {ToolStatus.SUCCESS, ToolStatus.PARTIAL}:
+                return declared_status, declared_error
+            if declared_error is not None:
+                return declared_status, declared_error
+            return (
+                ToolStatus.FAILED,
+                ToolErrorInfo(
+                    "handler_error_missing",
+                    ToolErrorCategory.INTERNAL,
+                    "Tool handler failed without a typed error",
+                    False,
+                ),
+            )
+        if not results:
+            return (
+                ToolStatus.FAILED,
+                ToolErrorInfo(
+                    "handler_status_missing",
+                    ToolErrorCategory.INTERNAL,
+                    "Tool handler did not declare an operation status",
+                    False,
+                ),
+            )
+        if all(item.status is ToolStatus.SUCCESS for item in results):
             return ToolStatus.SUCCESS, None
         if any(item.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL) for item in results):
             return (

@@ -17,7 +17,8 @@ from threading import Lock
 from typing import TextIO
 
 from fleetops.console.cli import _interactive
-from fleetops.infrastructure.local.process_executor import LocalProcessExecutor
+from fleetops.application.services.local_process_service import LocalExecutionService
+from fleetops.application.ports.local_execution import FrozenLocalExecution
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -167,7 +168,7 @@ class SafeOperatorInput:
         self._spec = SCENARIOS[scenario]
         self._stream = stream
         self._submitted = False
-        self._approval_submitted = False
+        self._approved_plan_ids: set[str] = set()
         self._denied = False
         self.safety_failure: str | None = None
 
@@ -175,7 +176,7 @@ class SafeOperatorInput:
         if not self._submitted:
             value = str(self._spec["query"])
             self._submitted = True
-        elif self._denied or self._approval_submitted:
+        elif self._denied:
             value = "/quit"
         else:
             value = self._next_operator_action()
@@ -188,11 +189,27 @@ class SafeOperatorInput:
         if marker < 0:
             return "/quit"
         plan = output[marker:]
+        plan_ids = re.findall(r"(?m)^plan_id:\s*(\S+)\s*$", plan)
+        plan_id = plan_ids[-1] if plan_ids else None
+        if plan_id is not None and plan_id in self._approved_plan_ids:
+            return "/quit"
         entries = re.findall(
             r"(?m)^\s*\[(\d+)\]\s+([^\r\n]+)\r?\n\s+cwd:.*\[(Pending|Auto|Approved|Rejected|Denied)\]",
             plan,
         )
         if not entries:
+            if self._spec["allow_local"] and "[Call approval]" in plan:
+                commands = re.findall(
+                    r"(?m)^\s*\[1\]\s+([^\r\n]+)\r?$", plan
+                )
+                if len(commands) != 1 or any(
+                    pattern.search(commands[0]) for pattern in HIGH_RISK_HOST_PATTERNS
+                ):
+                    return self._deny("Local call approval failed the host safety guard")
+                if plan_id is None:
+                    return self._deny("Local call approval omitted plan_id")
+                self._approved_plan_ids.add(plan_id)
+                return "/approve"
             return self._deny("An approval plan was rendered without parseable steps")
 
         allowed = self._spec["commands"]
@@ -210,7 +227,9 @@ class SafeOperatorInput:
         pending = [index for index, _, status in entries if status == "Pending"]
         if pending:
             return f"/approve-step {pending[0]}"
-        self._approval_submitted = True
+        if plan_id is None:
+            return self._deny("Remote approval omitted plan_id")
+        self._approved_plan_ids.add(plan_id)
         return "/approve"
 
     def _deny(self, reason: str) -> str:
@@ -221,21 +240,18 @@ class SafeOperatorInput:
 
 
 def install_host_guard(scenario: str, workspace: Path) -> None:
-    original_start = LocalProcessExecutor.start
+    original_start = LocalExecutionService.start
     workspace = workspace.resolve()
 
     async def guarded_start(
-        self: LocalProcessExecutor,
-        command_text: str,
-        cwd: str,
-        dialect: str = "powershell",
-        *,
-        owner_key: str | None = None,
+        self: LocalExecutionService,
+        execution: FrozenLocalExecution,
     ):
         spec = SCENARIOS[scenario]
         if not spec["allow_local"]:
             raise ValueError("acceptance safety guard blocked local execution in a Docker fault scenario")
-        resolved_cwd = Path(cwd).resolve()
+        command_text = execution.original_command
+        resolved_cwd = Path(execution.canonical_cwd).resolve()
         if resolved_cwd != workspace and workspace not in resolved_cwd.parents:
             raise ValueError("acceptance safety guard blocked execution outside the isolated workspace")
         for pattern in HIGH_RISK_HOST_PATTERNS:
@@ -252,15 +268,9 @@ def install_host_guard(scenario: str, workspace: Path) -> None:
         ) and "py_compile" not in command_text:
             if "127.0.0.1" not in command_text and "localhost" not in command_text.lower():
                 raise ValueError("acceptance safety guard requires an explicit loopback destination")
-        return await original_start(
-            self,
-            command_text,
-            cwd,
-            dialect,
-            owner_key=owner_key,
-        )
+        return await original_start(self, execution)
 
-    LocalProcessExecutor.start = guarded_start  # type: ignore[method-assign]
+    LocalExecutionService.start = guarded_start  # type: ignore[method-assign]
 
 
 async def run(scenario: str, workspace: Path) -> int:

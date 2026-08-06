@@ -8,7 +8,12 @@ import sys
 from typing import Callable, TextIO
 
 from fleetops.agent_runtime.events import RuntimeEvent
-from fleetops.application.services.action_plan_service import ActionPlan
+from fleetops.application.services.action_plan_service import (
+    ActionPlan,
+    ApprovalSubject,
+    LocalCallApprovalSubject,
+    RemoteActionPlanSubject,
+)
 from fleetops.bootstrap.application import FleetOpsApplication
 from fleetops.interfaces.events import (
     ActionProgress,
@@ -237,16 +242,14 @@ class ConsoleProductEventSink:
             self._io.line(f"FleetOps> Evidence：{', '.join(event.evidence_refs)}")
 
 
-def render_action_plan(plan: ActionPlan) -> str:
-    """Render the exact frozen plan with step-level approval statuses."""
+def render_action_plan(
+    plan: ActionPlan,
+    subject: ApprovalSubject | None = None,
+) -> str:
+    """Render a local call or remote step plan from its typed subject."""
 
     value = plan.validated_arguments
-    write_directories = {
-        clause.get("step_id"): clause.get("working_directory")
-        for clause in plan.permission_snapshot.get("clauses", [])
-        if clause.get("stage") == "write"
-    }
-    approval_map = {sa.step_id: sa for sa in plan.step_approvals}
+    current_subject = subject or plan.subject
     lines = [
         f"目标：{value.get('goal', value.get('summary', '受控变更'))}",
         f"服务：{plan.environment_id}/{value.get('service_id', 'unknown')}",
@@ -254,27 +257,37 @@ def render_action_plan(plan: ActionPlan) -> str:
         f"预计影响：{value.get('expected_impact', '')}",
         "",
     ]
+    if isinstance(current_subject, LocalCallApprovalSubject):
+        execution = current_subject.execution
+        effects = "、".join(sorted(effect.value for effect in execution.analysis.effects))
+        lines.extend(
+            (
+                "审批粒度：整次本地调用",
+                f"  命令：{execution.original_command}",
+                f"  工作目录：{execution.canonical_cwd}",
+                f"  识别影响：{effects}",
+                f"  execution_digest: {current_subject.execution_digest}",
+                f"计划有效期：{plan.expires_at.isoformat()}",
+                f"plan_id: {plan.plan_id}",
+                f"hash: {plan.action_plan_hash}",
+                "输入 /approve 批准整次调用，或 /deny 拒绝",
+            )
+        )
+        return "\n".join(lines)
+
+    assert isinstance(current_subject, RemoteActionPlanSubject)
+    write_directories = {
+        clause.get("step_id"): clause.get("working_directory")
+        for clause in plan.permission_snapshot.get("clauses", [])
+        if clause.get("stage") == "write"
+    }
+    approval_map = {
+        sa.step_id: sa for sa in current_subject.step_approvals
+    }
     step_index = 0
     approved_count = 0
     pending_count = 0
     rejected_count = 0
-    if plan.tool_name == "local_execute_command":
-        step = plan.step_approvals[0] if plan.step_approvals else None
-        status_label = _step_approval_label(step)
-        step_index = 1
-        if step and step.approval.value in ("auto", "approved"):
-            approved_count = 1
-        elif step and step.approval.value == "rejected":
-            rejected_count = 1
-        else:
-            pending_count = 1
-        lines.extend(
-            (
-                f"  [1] {value.get('command_text', '')}",
-                f"       cwd: {value.get('working_directory') or plan.permission_snapshot.get('workspace_root', '')} {status_label}",
-                "",
-            )
-        )
     for b_idx, batch in enumerate(value.get("batches", []), start=1):
         label = "（canary）" if b_idx == 1 else ""
         lines.append(f"批次 {b_idx}{label}：{batch.get('batch_id', '')}")
@@ -287,7 +300,7 @@ def render_action_plan(plan: ActionPlan) -> str:
                 sid = str(step.get("step_id", step_index))
                 sa = approval_map.get(sid)
                 status_label = _step_approval_label(sa)
-                if sa and sa.approval.value in ("auto", "approved"):
+                if sa and sa.approval.value == "approved":
                     approved_count += 1
                 elif sa and sa.approval.value == "rejected":
                     rejected_count += 1
@@ -338,5 +351,5 @@ def _step_approval_label(sa: object | None) -> str:
     status = getattr(sa, "approval", None)
     if status is None:
         return "[Pending]"
-    labels = {"auto": "[Auto]", "approved": "[Approved]", "rejected": "[Rejected]", "denied": "[Denied]"}
+    labels = {"approved": "[Approved]", "rejected": "[Rejected]"}
     return labels.get(str(status.value), "[Pending]")

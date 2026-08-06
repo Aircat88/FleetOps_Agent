@@ -12,8 +12,10 @@ from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest, FleetOpsResponseStatus
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
 from fleetops.application.ports.remote_access import RemoteCommandResult
+from fleetops.application.ports.local_execution import LocalExecutionSettingsSnapshot
 from fleetops.application.services.inventory_service import InventoryService, InventoryTargetResolver
 from fleetops.application.services.controlled_execution_service import ControlledExecutionService
+from fleetops.application.services.local_process_service import LocalExecutionService
 from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.context import ContextSettings
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
@@ -22,11 +24,12 @@ from fleetops.testing.fake_llm import FakeLLM
 from fleetops.testing.fake_ports import FakeRedactor, MemoryAuditPort, MemoryEvidencePort, StaticPolicy
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
-from fleetops.infrastructure.local.process_executor import LocalProcessExecutor
+from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
 from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
+from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
 from tests.conftest import make_context
 
 
@@ -51,6 +54,14 @@ def response(*, text=None, calls=()):
 
 
 def build_agent(responses):
+    local_settings = LocalExecutionSettingsSnapshot(
+        observe_window_ms=100,
+        global_timeout_ms=5_000,
+        pending_output_limit_chars=256_000,
+        tail_output_limit_chars=1_000_000,
+        doom_loop_threshold=8,
+        termination_grace_ms=3_000,
+    )
     source = InventoryService(
         YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
     )
@@ -65,7 +76,11 @@ def build_agent(responses):
             ControlledExecutionService(
                 remote, audit, source.inventory.ssh.working_directory
             ),
-            LocalProcessExecutor(),
+            LocalExecutionService(
+                WindowsLocalProcessDriver(settings=local_settings),
+                local_settings,
+                audit,
+            ),
         ),
     )
     llm = FakeLLM(
@@ -83,7 +98,10 @@ def build_agent(responses):
         environment_id="demo",
         max_concurrent_tools=4,
         permission_requests=FleetOpsPermissionRequestFactory(
-            TreeSitterBashParser(), policy_version=policy.version
+            TreeSitterBashParser(),
+            policy_version=policy.version,
+            local_command_parser=PowerShellAstParser(),
+            local_execution_settings=local_settings,
         ),
         action_plans=ActionPlanService(),
         approvals=ApprovalService(),

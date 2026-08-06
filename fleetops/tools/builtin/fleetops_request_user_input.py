@@ -6,11 +6,15 @@ from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     ToolDefinition,
+    ToolConvergenceGroup,
     ToolDirective,
     ToolExecutionContext,
     ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolRisk,
+    ToolEffectKind,
+    ToolProgressKind,
+    ToolStatus,
     ToolTargetKind,
     UserInputRequest,
 )
@@ -64,6 +68,9 @@ class RequestUserInputTool(FleetOpsTool):
             idempotent=False,
             risk=ToolRisk.LOW,
             timeout_seconds=5.0,
+            effect_kind=ToolEffectKind.NONE,
+            progress_kind=ToolProgressKind.USER_INPUT,
+            convergence_group=ToolConvergenceGroup.INTERACTION,
             target_kind=ToolTargetKind.NONE,
             allowed_directives=frozenset({ToolDirective.AWAIT_USER_INPUT}),
         )
@@ -83,6 +90,7 @@ class RequestUserInputTool(FleetOpsTool):
             output=ToolHandlerOutput(
                 data=output.model_dump(mode="json"),
                 model_text="Waiting for the user to provide the requested information.",
+                status=ToolStatus.SUCCESS,
             ),
             directive=ToolDirective.AWAIT_USER_INPUT,
             directive_payload=UserInputRequest(

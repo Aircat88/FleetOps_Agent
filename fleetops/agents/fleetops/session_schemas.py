@@ -23,6 +23,7 @@ class SessionErrorCode(StrEnum):
     RUN_FAILED = "session_run_failed"
     APPROVAL_REQUIRED = "session_approval_required"
     APPROVAL_MISMATCH = "session_approval_mismatch"
+    UNAVAILABLE = "application_shutting_down"
 
 
 _SAFE_ERROR_MESSAGES = {
@@ -37,6 +38,7 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.RUN_FAILED: "Session run failed",
     SessionErrorCode.APPROVAL_REQUIRED: "Session is waiting for typed approval",
     SessionErrorCode.APPROVAL_MISMATCH: "Approval does not match the pending action plan",
+    SessionErrorCode.UNAVAILABLE: "Application is shutting down",
 }
 
 

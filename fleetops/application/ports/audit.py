@@ -52,6 +52,8 @@ class RunAuditRecord(BaseModel):
     event: Literal["run_summary"] = "run_summary"
     occurred_at: datetime
     run_id: str = Field(min_length=1)
+    session_id: str | None = None
+    session_revision: int | None = Field(default=None, ge=1)
     actor_id: str = Field(min_length=1)
     environment_id: str = Field(min_length=1)
     model_id: str = Field(min_length=1)
@@ -165,6 +167,39 @@ class ControlledExecutionAuditRecord(BaseModel):
         return value
 
 
+class LocalProcessAuditRecord(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event: Literal[
+        "local_process_starting",
+        "local_process_started",
+        "local_process_observed",
+        "local_process_killed",
+        "local_process_settled",
+        "local_process_failed",
+    ]
+    occurred_at: datetime
+    process_id: str = Field(min_length=16)
+    pid: int | None = Field(default=None, gt=0)
+    session_id: str = Field(min_length=1)
+    source_run_id: str = Field(min_length=1)
+    source_call_id: str = Field(min_length=1)
+    operation_call_id: str | None = None
+    previous_status: str | None = None
+    final_status: str | None = None
+    settlement_reason: str | None = None
+    error_code: str | None = None
+    execution_digest: str = Field(min_length=64, max_length=64)
+    settings_digest: str = Field(min_length=64, max_length=64)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_aware_time(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise ValueError("audit timestamp must be UTC aware")
+        return value
+
+
 class AuditPort(Protocol):
     async def append(
         self,
@@ -172,5 +207,6 @@ class AuditPort(Protocol):
         | RunAuditRecord
         | SessionRunAuditRecord
         | SessionLifecycleAuditRecord
-        | ControlledExecutionAuditRecord,
+        | ControlledExecutionAuditRecord
+        | LocalProcessAuditRecord,
     ) -> None: ...

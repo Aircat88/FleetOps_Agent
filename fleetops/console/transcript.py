@@ -7,8 +7,11 @@ import json
 from pathlib import Path
 import re
 from threading import Lock
-from typing import Mapping
+from collections.abc import Mapping, Sequence
+from typing import Any
 from uuid import uuid4
+
+from fleetops.application.ports.redaction import Redactor
 
 
 class SessionTranscript:
@@ -20,6 +23,7 @@ class SessionTranscript:
         *,
         environment_id: str,
         debug: bool,
+        redactor: Redactor,
     ) -> None:
         safe_environment = re.sub(r"[^A-Za-z0-9_.-]+", "_", environment_id)
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -38,6 +42,7 @@ class SessionTranscript:
         self._sequence = 0
         self._closed = False
         self._write_error: str | None = None
+        self._redactor = redactor
         self.record(
             "transcript_started",
             {
@@ -63,8 +68,8 @@ class SessionTranscript:
                 value = {
                     "sequence": self._sequence,
                     "occurred_at": datetime.now(timezone.utc).isoformat(),
-                    "event": event,
-                    "data": dict(data or {}),
+                    "event": self._redactor.redact(event),
+                    "data": self._redact(dict(data or {})),
                 }
                 self._stream.write(
                     json.dumps(value, ensure_ascii=False, default=str) + "\n"
@@ -72,6 +77,22 @@ class SessionTranscript:
                 self._stream.flush()
         except Exception as exc:
             self._write_error = f"{type(exc).__name__}: {exc}"
+
+    def _redact(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self._redactor.redact(value)
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        if isinstance(value, Mapping):
+            return {
+                str(key): self._redact(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, Sequence) and not isinstance(
+            value, (str, bytes, bytearray)
+        ):
+            return [self._redact(item) for item in value]
+        return self._redactor.redact(str(value))
 
     async def observe_session_run(self, snapshot: Mapping[str, object]) -> None:
         self.record("session_run_snapshot", snapshot)

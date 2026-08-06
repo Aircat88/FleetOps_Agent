@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = [
+    "import-linter>=2.1,<3.0",
     "pytest>=8.0,<9.0",
     "pytest-asyncio>=0.23,<2.0",
 ]
@@ -34,4 +35,18 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 markers = [
     "integration: requires the local Docker SSH demo",
+]
+
+[tool.importlinter]
+root_packages = ["fleetops"]
+
+[[tool.importlinter.contracts]]
+name = "Application layer must not depend on delivery or infrastructure"
+type = "forbidden"
+source_modules = ["fleetops.application"]
+forbidden_modules = [
+    "fleetops.agent_runtime",
+    "fleetops.agents",
+    "fleetops.infrastructure",
+    "fleetops.tools",
 ]

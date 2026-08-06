@@ -18,7 +18,13 @@ from fleetops.context.types import (
     TrustLevel,
 )
 from fleetops.tools.core.types import ToolDirective, ToolOutcome, ToolResult
-from fleetops.tools.core.types import ToolErrorCategory, ToolStatus
+from fleetops.tools.core.types import (
+    ToolConvergenceGroup,
+    ToolEffectKind,
+    ToolErrorCategory,
+    ToolProgressKind,
+    ToolStatus,
+)
 from fleetops.agents.fleetops.state import ToolAttemptRecord
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.config.context import ContextSettings
@@ -207,7 +213,18 @@ def test_single_turn_compaction_drops_old_tool_exchanges_without_dangling_calls(
         )
     assembler = FleetOpsContextAssembler(ContextSettings(max_tokens=257))
 
-    selected, compacted = assembler.select_history(tuple(messages), (), ())
+    inventory_attempt = ToolAttemptRecord(
+        call_id="call-0",
+        tool_name="arbitrary_context_provider",
+        effect_kind=ToolEffectKind.NONE,
+        progress_kind=ToolProgressKind.ENVIRONMENT_CONTEXT,
+        convergence_group=ToolConvergenceGroup.CONTEXT,
+        argument_digest="0" * 64,
+        status=ToolStatus.SUCCESS,
+    )
+    selected, compacted = assembler.select_history(
+        tuple(messages), (inventory_attempt,), ()
+    )
 
     assert compacted is True
     assert len(selected) < len(messages) + 1

@@ -17,6 +17,7 @@ from fleetops.agent_runtime.events import EventEmitter
 from fleetops.agent_runtime.run_context import CancellationToken
 from fleetops.llm.types import LLMToolSpec
 from fleetops.application.ports.policy import CapabilityProtocol
+from fleetops.application.ports.local_execution import FrozenLocalExecution
 
 
 class ToolStatus(StrEnum):
@@ -51,6 +52,7 @@ class ToolErrorCategory(StrEnum):
     TIMEOUT = "timeout"
     TRANSPORT = "transport"
     REMOTE_EXECUTION = "remote_execution"
+    LOCAL_EXECUTION = "local_execution"
     INTERNAL = "internal"
     CANCELLED = "cancelled"
 
@@ -259,6 +261,32 @@ class ToolResult:
 _TOOL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 
 
+class ToolEffectKind(StrEnum):
+    NONE = "none"
+    READ = "read"
+    WRITE = "write"
+
+
+class ToolProgressKind(StrEnum):
+    NONE = "none"
+    ENVIRONMENT_CONTEXT = "environment_context"
+    INVESTIGATION = "investigation"
+    CALCULATION = "calculation"
+    USER_INPUT = "user_input"
+    LOCAL_EXECUTION = "local_execution"
+    CONTROLLED_EXECUTION = "controlled_execution"
+
+
+class ToolConvergenceGroup(StrEnum):
+    DEFAULT = "default"
+    CONTEXT = "context"
+    REMOTE_EXECUTION = "remote_execution"
+    CALCULATION = "calculation"
+    INTERACTION = "interaction"
+    LOCAL_EXECUTION = "local_execution"
+    CONTROLLED_EXECUTION = "controlled_execution"
+
+
 def validate_tool_name(name: str) -> str:
     if not _TOOL_NAME_PATTERN.fullmatch(name):
         raise ValueError(f"invalid tool name: {name}")
@@ -277,6 +305,9 @@ class ToolDefinition:
     idempotent: bool
     risk: ToolRisk
     timeout_seconds: float
+    effect_kind: ToolEffectKind = ToolEffectKind.NONE
+    progress_kind: ToolProgressKind = ToolProgressKind.NONE
+    convergence_group: ToolConvergenceGroup = ToolConvergenceGroup.DEFAULT
     protocol: CapabilityProtocol = CapabilityProtocol.INTERNAL
     target_kind: ToolTargetKind = ToolTargetKind.HOST_SET
     allowed_directives: frozenset[ToolDirective] = frozenset(
@@ -295,6 +326,12 @@ class ToolDefinition:
             raise TypeError("tool schemas must be Pydantic BaseModel classes")
         if self.timeout_seconds <= 0:
             raise ValueError("tool timeout must be positive")
+        if not isinstance(self.effect_kind, ToolEffectKind):
+            raise TypeError("effect_kind must be ToolEffectKind")
+        if not isinstance(self.progress_kind, ToolProgressKind):
+            raise TypeError("progress_kind must be ToolProgressKind")
+        if not isinstance(self.convergence_group, ToolConvergenceGroup):
+            raise TypeError("convergence_group must be ToolConvergenceGroup")
         if not self.allowed_directives:
             raise ValueError("allowed_directives must not be empty")
         if not 1 <= self.max_attempts <= 3:
@@ -363,6 +400,7 @@ class ToolExecutionContext:
     events: EventEmitter | None = None
 
     workspace_root: str | None = None
+    local_execution: FrozenLocalExecution | None = None
 
 @dataclass(frozen=True, slots=True)
 class ToolHandlerOutput:
@@ -370,6 +408,8 @@ class ToolHandlerOutput:
     model_text: str = field(repr=False)
     raw_output: str | None = field(default=None, repr=False)
     target_results: tuple[TargetResult, ...] = ()
+    status: ToolStatus | None = None
+    error: ToolErrorInfo | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
+from fleetops.application.ports.local_execution import FrozenLocalExecution
+
 
 class PolicyDisposition(StrEnum):
     ALLOW = "allow"
@@ -100,6 +102,7 @@ class PermissionRequest:
     service_ids: tuple[str, ...] = ()
     inventory_snapshot_id: str | None = None
     workspace_root: str | None = None
+    local_execution: FrozenLocalExecution | None = None
 
     def __post_init__(self) -> None:
         required = (
@@ -115,6 +118,16 @@ class PermissionRequest:
             raise ValueError("permission request is incomplete")
         if self.target_count != len(self.target_ids):
             raise ValueError("permission target count does not match target IDs")
+        if (
+            self.protocol is CapabilityProtocol.LOCAL_SHELL
+            and self.local_execution is None
+        ):
+            raise ValueError("local Shell permission requires a frozen execution")
+        if (
+            self.protocol is not CapabilityProtocol.LOCAL_SHELL
+            and self.local_execution is not None
+        ):
+            raise ValueError("non-local permission cannot carry local execution")
 
 
 @dataclass(frozen=True, slots=True)

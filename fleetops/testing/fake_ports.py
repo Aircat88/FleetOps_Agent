@@ -5,14 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel
-
-from fleetops.agent_runtime.events import JSONValue
-from fleetops.agent_runtime.run_context import RunContext
-from fleetops.tools.core.types import TargetResult, ToolDefinition
 from fleetops.application.ports.audit import (
     AuditRecord,
     ControlledExecutionAuditRecord,
+    LocalProcessAuditRecord,
     RunAuditRecord,
     SessionLifecycleAuditRecord,
     SessionRunAuditRecord,
@@ -20,12 +16,16 @@ from fleetops.application.ports.audit import (
 from fleetops.application.ports.evidence import (
     EvidenceMetadata,
     EvidenceRef,
+    EvidenceTargetResult,
 )
 from fleetops.application.ports.policy import (
     PolicyDecision,
     PolicyDisposition,
 )
-from fleetops.application.ports.target_resolver import TargetResolutionError
+from fleetops.application.ports.target_resolver import (
+    TargetResolutionError,
+    TargetResolutionRequest,
+)
 
 
 class MemoryAuditPort:
@@ -36,6 +36,7 @@ class MemoryAuditPort:
             | SessionRunAuditRecord
             | SessionLifecycleAuditRecord
             | ControlledExecutionAuditRecord
+            | LocalProcessAuditRecord
         ] = []
         self.fail_on_event = fail_on_event
 
@@ -45,7 +46,8 @@ class MemoryAuditPort:
         | RunAuditRecord
         | SessionRunAuditRecord
         | SessionLifecycleAuditRecord
-        | ControlledExecutionAuditRecord,
+        | ControlledExecutionAuditRecord
+        | LocalProcessAuditRecord,
     ) -> None:
         event = record.event.value if hasattr(record.event, "value") else record.event
         if self.fail_on_event == event:
@@ -63,9 +65,9 @@ class MemoryEvidencePort:
         run_id: str,
         tool_name: str,
         target_ids: tuple[str, ...],
-        sanitized_data: JSONValue,
+        sanitized_data: object,
         sanitized_raw_output: str | None,
-        sanitized_target_results: tuple[TargetResult, ...],
+        sanitized_target_results: tuple[EvidenceTargetResult, ...],
         metadata: EvidenceMetadata,
     ) -> EvidenceRef:
         if self.fail:
@@ -106,12 +108,9 @@ class StaticTargetResolver:
 
     async def resolve(
         self,
-        definition: ToolDefinition,
-        validated_input: BaseModel,
-        run: RunContext,
+        request: TargetResolutionRequest,
     ) -> tuple[str, ...]:
-        del definition, run
-        value = getattr(validated_input, "target_id", None)
+        value = getattr(request.validated_input, "target_id", None)
         if not isinstance(value, str) or value not in self.allowed_targets:
             raise TargetResolutionError("Target is not registered or authorized")
         return (value,)

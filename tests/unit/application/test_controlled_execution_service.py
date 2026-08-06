@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from fleetops.agent_runtime.events import EventEmitter
+from fleetops.agent_runtime.events import EventEmitter, RuntimeEventType
 from fleetops.agent_runtime.run_context import CancellationToken
 from fleetops.application.ports.remote_access import (
     ControlledShellResult,
@@ -12,11 +12,13 @@ from fleetops.application.ports.remote_access import (
     EffectStatus,
     RemoteCommandResult,
 )
-from fleetops.application.services.controlled_execution_service import ControlledExecutionService
+from fleetops.application.services.controlled_execution_service import (
+    ControlledExecutionService,
+    ExecutionCorrelation,
+)
 from fleetops.testing.fake_event_sink import MemoryEventSink
 from fleetops.testing.fake_ports import MemoryAuditPort
 from fleetops.tools.builtin.linux_execute_controlled_commands import ExecuteControlledCommandsInput
-from fleetops.tools.core.types import ToolExecutionContext
 from tests.unit.tools.test_linux_execute_controlled_commands import plan_payload
 
 
@@ -69,13 +71,17 @@ class ScriptedRemote:
         )
 
 
-def context() -> ToolExecutionContext:
-    return ToolExecutionContext(
+def context() -> ExecutionCorrelation:
+    cancellation = CancellationToken()
+    events = EventEmitter("run-1", MemoryEventSink())
+
+    async def emit_event(event_type: str, payload: dict[str, object]) -> object:
+        return await events.emit(RuntimeEventType(event_type), payload)
+
+    return ExecutionCorrelation(
         run_id="run-1",
         actor_id="fleetops-console",
         environment_id="demo",
-        target_ids=("app-01", "app-02"),
-        attempt=1,
         call_id="call-1",
         session_id="session-1",
         session_revision=2,
@@ -83,8 +89,8 @@ def context() -> ToolExecutionContext:
         action_plan_hash="a" * 64,
         approval_id="approval-1",
         authorization_id="authorization-1",
-        cancellation=CancellationToken(),
-        events=EventEmitter("run-1", MemoryEventSink()),
+        raise_if_cancelled=cancellation.raise_if_cancelled,
+        emit_event=emit_event,
     )
 
 

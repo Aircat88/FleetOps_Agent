@@ -7,9 +7,11 @@ import json
 import pytest
 
 from fleetops.agent_runtime.events import RuntimeEvent, RuntimeEventType
-from fleetops.tools.core.types import TargetResult, ToolStatus
 from fleetops.application.ports.audit import AuditEvent, AuditRecord
-from fleetops.application.ports.evidence import EvidenceMetadata
+from fleetops.application.ports.evidence import (
+    EvidenceMetadata,
+    EvidenceTargetResult,
+)
 from fleetops.infrastructure.audit.jsonl import JsonlAuditPort
 from fleetops.infrastructure.observability.event_sinks import JsonlEventSink
 from fleetops.infrastructure.persistence.file_evidence import FileEvidencePort
@@ -24,7 +26,7 @@ async def test_file_evidence_is_content_addressed_and_hash_verified(tmp_path):
         ("app-01",),
         {"secret": "[REDACTED]"},
         "safe output",
-        (TargetResult("app-01", ToolStatus.SUCCESS, {"ok": True}),),
+        (EvidenceTargetResult(target_id="app-01", status="success", data={"ok": True}),),
         EvidenceMetadata(
             collected_at=datetime.now(timezone.utc),
             content_type="application/json",
@@ -53,7 +55,13 @@ async def test_file_evidence_serializes_concurrent_writes(tmp_path):
                 ("app-01",),
                 {"index": index},
                 None,
-                (TargetResult("app-01", ToolStatus.SUCCESS, {"index": index}),),
+                (
+                    EvidenceTargetResult(
+                        target_id="app-01",
+                        status="success",
+                        data={"index": index},
+                    ),
+                ),
                 metadata,
             )
             for index in range(20)

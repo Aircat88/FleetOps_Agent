@@ -39,6 +39,9 @@ from fleetops.tools.core.types import (
     ToolTargetKind,
     ToolValidationIssue,
     UserInputRequest,
+    ToolConvergenceGroup,
+    ToolEffectKind,
+    ToolProgressKind,
 )
 from tests.conftest import make_context
 
@@ -56,6 +59,9 @@ class LookupTool(FleetOpsTool):
     description = "Return a trusted test observation for workflow contract tests."
     input_model = EmptyInput
     output_model = EmptyOutput
+    effect_kind = ToolEffectKind.READ
+    progress_kind = ToolProgressKind.NONE
+    convergence_group = ToolConvergenceGroup.DEFAULT
 
     def get_definition(self) -> ToolDefinition:
         return ToolDefinition(
@@ -69,6 +75,9 @@ class LookupTool(FleetOpsTool):
             idempotent=True,
             risk=ToolRisk.LOW,
             timeout_seconds=1,
+            effect_kind=self.effect_kind,
+            progress_kind=self.progress_kind,
+            convergence_group=self.convergence_group,
             target_kind=ToolTargetKind.NONE,
         )
 
@@ -100,6 +109,8 @@ class ChangeTool(LookupTool):
 
 class ReadOnlyCommandsTool(LookupTool):
     name = "linux_execute_readonly_commands"
+    progress_kind = ToolProgressKind.INVESTIGATION
+    convergence_group = ToolConvergenceGroup.REMOTE_EXECUTION
 
 
 def registry(tool: FleetOpsTool | None = None) -> ToolRegistry:

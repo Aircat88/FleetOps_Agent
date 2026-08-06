@@ -2,7 +2,20 @@
 
 from pathlib import Path
 
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class EnvironmentProfile(BaseModel):
+    """Trusted environment values frozen before product assembly."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    environment_id: str = Field(min_length=1)
+    environment_kind: str = Field(pattern="^(test|staging|production)$")
+    inventory_path: Path
+    policy_path: Path
+    workspace_root: Path
 
 
 class FleetOpsSettings(BaseSettings):
@@ -22,3 +35,10 @@ class FleetOpsSettings(BaseSettings):
     audit_path: Path = Path("audit/audit.jsonl")
     trace_path: Path = Path("trace/runtime.jsonl")
     trace_enabled: bool = True
+    local_observe_window_ms: int = Field(default=8_000, gt=0)
+    local_global_timeout_ms: int = Field(default=300_000, gt=0)
+    local_pending_output_limit_chars: int = Field(default=256_000, gt=0)
+    local_tail_output_limit_chars: int = Field(default=1_000_000, gt=0)
+    local_doom_loop_threshold: int = Field(default=8, gt=0)
+    local_termination_grace_ms: int = Field(default=3_000, gt=0)
+    session_expiry_scan_seconds: float = Field(default=5.0, gt=0)

@@ -7,11 +7,15 @@ from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     ToolDefinition,
+    ToolConvergenceGroup,
     ToolDirective,
     ToolExecutionContext,
     ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolRisk,
+    ToolEffectKind,
+    ToolProgressKind,
+    ToolStatus,
     ToolTargetKind,
 )
 
@@ -90,6 +94,9 @@ class GetEnvironmentContextTool(FleetOpsTool):
             idempotent=True,
             risk=ToolRisk.LOW,
             timeout_seconds=5.0,
+            effect_kind=ToolEffectKind.NONE,
+            progress_kind=ToolProgressKind.ENVIRONMENT_CONTEXT,
+            convergence_group=ToolConvergenceGroup.CONTEXT,
             target_kind=ToolTargetKind.ENVIRONMENT,
             allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),
         )
@@ -135,6 +142,7 @@ class GetEnvironmentContextTool(FleetOpsTool):
                     f"Loaded trusted context for environment {inventory.environment.id}: "
                     f"{len(output.hosts)} hosts and {len(output.services)} services."
                 ),
+                status=ToolStatus.SUCCESS,
             ),
             directive=ToolDirective.CONTINUE_REASONING,
         )

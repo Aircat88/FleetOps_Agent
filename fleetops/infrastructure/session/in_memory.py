@@ -73,6 +73,39 @@ class InMemorySessionRepository(Generic[StateT]):
         async with self._lock:
             self._records.pop(session_id, None)
 
+    async def claim_expired(
+        self, now: datetime, *, limit: int = 100
+    ) -> tuple[SessionRecord[StateT], ...]:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("session expiry claim time must be aware")
+        if limit <= 0:
+            raise ValueError("session expiry claim limit must be positive")
+        claimed: list[SessionRecord[StateT]] = []
+        actual_now = now.astimezone(timezone.utc)
+        async with self._lock:
+            for session_id, record in tuple(self._records.items()):
+                if len(claimed) >= limit:
+                    break
+                if (
+                    record.status
+                    in {
+                        SessionStatus.OPEN,
+                        SessionStatus.AWAITING_USER_INPUT,
+                        SessionStatus.AWAITING_APPROVAL,
+                    }
+                    and actual_now >= record.expires_at
+                ):
+                    expired = replace(
+                        record,
+                        status=SessionStatus.EXPIRED,
+                        revision=record.revision + 1,
+                        updated_at=actual_now,
+                        expires_at=actual_now,
+                    )
+                    self._records[session_id] = expired
+                    claimed.append(deepcopy(expired))
+        return tuple(claimed)
+
     def _expire_if_idle(
         self, record: SessionRecord[StateT]
     ) -> SessionRecord[StateT]:

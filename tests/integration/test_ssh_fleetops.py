@@ -358,7 +358,7 @@ async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
         proposal = (await application.runtime.runtime.tools.invoke_many((intent,), run_a))[0]
         assert proposal.directive is ToolDirective.AWAIT_APPROVAL
         plan = proposal.directive_payload.plan
-        for step in plan.step_approvals:
+        for step in plan.subject.step_approvals:
             await application.runtime.runtime.tools.decide_plan_step(
                 plan,
                 step_id=step.step_id,

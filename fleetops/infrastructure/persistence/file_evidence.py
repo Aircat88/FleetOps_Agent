@@ -10,9 +10,11 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from fleetops.agent_runtime.events import JSONValue
-from fleetops.tools.core.types import TargetResult
-from fleetops.application.ports.evidence import EvidenceMetadata, EvidenceRef
+from fleetops.application.ports.evidence import (
+    EvidenceMetadata,
+    EvidenceRef,
+    EvidenceTargetResult,
+)
 
 
 _IDENTIFIER = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
@@ -29,9 +31,9 @@ class FileEvidencePort:
         run_id: str,
         tool_name: str,
         target_ids: tuple[str, ...],
-        sanitized_data: JSONValue,
+        sanitized_data: object,
         sanitized_raw_output: str | None,
-        sanitized_target_results: tuple[TargetResult, ...],
+        sanitized_target_results: tuple[EvidenceTargetResult, ...],
         metadata: EvidenceMetadata,
     ) -> EvidenceRef:
         if not _IDENTIFIER.fullmatch(run_id):
@@ -43,7 +45,9 @@ class FileEvidencePort:
             "target_ids": list(target_ids),
             "data": sanitized_data,
             "raw_output": sanitized_raw_output,
-            "target_results": [_target_result(item) for item in sanitized_target_results],
+            "target_results": [
+                item.model_dump(mode="json") for item in sanitized_target_results
+            ],
             "metadata": metadata.model_dump(mode="json"),
         }
         canonical = _canonical_bytes(payload)
@@ -107,22 +111,3 @@ def _canonical_bytes(payload: object) -> bytes:
     return json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
-
-
-def _target_result(item: TargetResult) -> dict[str, object]:
-    error = item.error
-    return {
-        "target_id": item.target_id,
-        "status": item.status.value,
-        "data": dict(item.data),
-        "error": (
-            {
-                "code": error.code,
-                "category": error.category.value,
-                "safe_message": error.safe_message,
-                "retryable": error.retryable,
-            }
-            if error is not None
-            else None
-        ),
-    }

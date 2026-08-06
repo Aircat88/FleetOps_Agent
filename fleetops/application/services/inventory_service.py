@@ -5,12 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 
-from pydantic import BaseModel
-
-from fleetops.agent_runtime.run_context import RunContext
-from fleetops.tools.core.types import ToolDefinition
 from fleetops.application.ports.target_resolver import (
     TargetResolutionError,
+    TargetResolutionRequest,
     TargetResolver,
 )
 from fleetops.domain.inventory import HostRecord, Inventory, ServiceRecord
@@ -104,13 +101,11 @@ class InventoryTargetResolver(TargetResolver):
 
     async def resolve(
         self,
-        definition: ToolDefinition,
-        validated_input: BaseModel,
-        run: RunContext,
+        request: TargetResolutionRequest,
     ) -> tuple[str, ...]:
-        if run.spec.environment_id != self._inventory.environment_id:
+        if request.environment_id != self._inventory.environment_id:
             raise TargetResolutionError("Tool environment is not in inventory")
-        payload = validated_input.model_dump()
+        payload = request.validated_input.model_dump()
         raw = payload.get("target_ids")
         if not isinstance(raw, (tuple, list)) or not raw:
             raise TargetResolutionError("Tool input has no stable target IDs")

@@ -16,7 +16,10 @@ from fleetops.application.ports.remote_access import (
     RemoteAccessError,
     RemoteCommand,
 )
-from fleetops.application.ports.target_resolver import TargetResolutionError
+from fleetops.application.ports.target_resolver import (
+    TargetResolutionError,
+    TargetResolutionRequest,
+)
 from fleetops.application.services.inventory_service import (
     InventoryService,
     InventoryTargetResolver,
@@ -66,11 +69,17 @@ async def test_target_resolver_rejects_unregistered_hosts(make_run_context):
     resolver = InventoryTargetResolver(inventory)
     run = make_run_context(environment_id="demo", tool_names=("linux_test",))
     assert await resolver.resolve(
-        definition(), TargetInput(target_ids=("app-01",)), run
+        TargetResolutionRequest(
+            environment_id=run.spec.environment_id,
+            validated_input=TargetInput(target_ids=("app-01",)),
+        )
     ) == ("app-01",)
     with pytest.raises(TargetResolutionError):
         await resolver.resolve(
-            definition(), TargetInput(target_ids=("10.0.0.1",)), run
+            TargetResolutionRequest(
+                environment_id=run.spec.environment_id,
+                validated_input=TargetInput(target_ids=("10.0.0.1",)),
+            )
         )
 
 

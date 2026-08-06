@@ -9,7 +9,13 @@ from fleetops.agents.fleetops.schemas import (
 )
 from fleetops.llm.types import LLMMessage, LLMToolCall
 from fleetops.application.services.action_plan_service import ApprovalRequest
-from fleetops.tools.core.types import ToolErrorCategory, ToolStatus
+from fleetops.tools.core.types import (
+    ToolConvergenceGroup,
+    ToolEffectKind,
+    ToolErrorCategory,
+    ToolProgressKind,
+    ToolStatus,
+)
 
 
 class ToolAttemptRecord(BaseModel):
@@ -17,6 +23,9 @@ class ToolAttemptRecord(BaseModel):
 
     call_id: str = Field(min_length=1)
     tool_name: str = Field(min_length=1)
+    effect_kind: ToolEffectKind = ToolEffectKind.NONE
+    progress_kind: ToolProgressKind = ToolProgressKind.NONE
+    convergence_group: ToolConvergenceGroup = ToolConvergenceGroup.DEFAULT
     argument_digest: str = Field(min_length=64, max_length=64)
     status: ToolStatus
     error_category: ToolErrorCategory | None = None

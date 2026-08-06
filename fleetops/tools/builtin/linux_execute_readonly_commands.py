@@ -18,6 +18,7 @@ from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     TargetResult,
+    ToolConvergenceGroup,
     ToolDefinition,
     ToolDirective,
     ToolErrorCategory,
@@ -26,6 +27,8 @@ from fleetops.tools.core.types import (
     ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolRisk,
+    ToolEffectKind,
+    ToolProgressKind,
     ToolStatus,
     ToolTargetKind,
 )
@@ -132,6 +135,9 @@ class ExecuteReadOnlyCommandsTool(FleetOpsTool):
             idempotent=True,
             risk=ToolRisk.MEDIUM,
             timeout_seconds=35.0,
+            effect_kind=ToolEffectKind.READ,
+            progress_kind=ToolProgressKind.INVESTIGATION,
+            convergence_group=ToolConvergenceGroup.REMOTE_EXECUTION,
             protocol=CapabilityProtocol.SHELL_ARGV,
             target_kind=ToolTargetKind.HOST_SET,
             allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),

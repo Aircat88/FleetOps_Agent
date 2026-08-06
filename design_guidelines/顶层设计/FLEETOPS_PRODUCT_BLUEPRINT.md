@@ -4,9 +4,9 @@
 >
 > 产品阶段：面向秋招作品的两个月 MVP
 >
-> 当前里程碑：Phase 4 通用智能助手与安全治理验证
+> 当前里程碑：Phase 4.5 架构与本地安全治理收敛
 >
-> 最近更新：2026-08-05
+> 最近更新：2026-08-06
 >
 > 文档作用：统一产品定位、Agent 范式、系统边界、开发优先级和验收标准。实现如与本文冲突，应先更新本文并说明原因。
 
@@ -421,7 +421,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图与文档索引
 
-Phase 0～3 均已完成；当前阶段为 Phase 4 通用智能助手与安全治理验证。阶段状态以本节为准，数据结构、实现步骤和验收证据只在对应具体设计文档维护。
+Phase 0～4 均已完成；当前阶段为 Phase 4.5 架构与本地安全治理收敛。阶段状态以本节为准，数据结构、实现步骤和验收证据只在对应具体设计文档维护。
 
 ### 9.1 新任务阅读规则
 
@@ -438,7 +438,8 @@ Phase 0～3 均已完成；当前阶段为 Phase 4 通用智能助手与安全�
 | Phase 2.5 后短硬化（已完成） | [nanobot 路线图第 6、12 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#6-phase-25-完成后的短硬化窗口已完成) | Context 自愈、LLM 有界重试、类型化产品事件和参考模板改造边界 |
 | Phase 3 开工前置重构（已完成） | [成熟 Agent 命令执行升级方案第 6 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites) | Schema/Policy 分离、Shell AST、PermissionRequest、两阶段 Runtime、冻结计划、一次性授权、unknown 与低权限环境 |
 | Phase 3 受控执行（已完成） | [Phase 3 实施指南](../具体设计文档/Phase%203%20受控执行/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、[成熟方案第 7 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[Session 第 25 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#25-phase-3-如何复用-session-v1)、[nanobot 第 7 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#7-phase-3受控写操作闭环)、[OpenCode 源码研究与修复设计](../具体设计文档/Phase%203%20受控执行/OPENCODE_SOURCE_RESEARCH_AND_FLEETOPS_REMEDIATION_DESIGN_20260727.md) | 通用受控 Shell、动态精确命令、计划冻结审批、canary、恢复验证、失败/unknown 收口和全过程审计 |
-| Phase 4 通用智能助手与安全治理验证（当前阶段） | [Phase 4 实施指南](../具体设计文档/Phase%204%20CLI%20Demo%20与故障验证/PHASE4_IMPLEMENTATION_GUIDE.md) | 本地异步执行与轮询续传、工作区边界、危险命令拦截（YAML 可配置）、逐条审批、3 个 Docker 故障远程闭环、通用任务自主执行验证 |
+| Phase 4 通用智能助手与安全治理验证（已完成） | [Phase 4 实施指南](../具体设计文档/Phase%204%20CLI%20Demo%20与故障验证/PHASE4_IMPLEMENTATION_GUIDE.md)、[架构评审](../具体设计文档/Phase%204%20CLI%20Demo%20与故障验证/PHASE4_PROJECT_ARCHITECTURE_REVIEW_20260806.md) | 本地异步执行与轮询续传、工作区路径治理、危险命令拦截、审批交互、3 个 Docker 故障远程闭环和 2 个通用任务真实 CLI 验收；功能验收不代表生产安全认证 |
+| Phase 4.5 架构与本地安全治理收敛（当前阶段） | [Phase 4.5 实施指南](../具体设计文档/Phase%204.5%20架构与本地安全治理收敛/PHASE4_5_ARCHITECTURE_OPTIMIZATION_GUIDE.md) | 本地副作用分类、Tool 结果语义、Session 进程所有权、冻结执行对象、转录脱敏、审批粒度和局部分层收口；不新增业务能力或插件市场 |
 | MVP 后持久化与产品化 | [成熟方案第 9 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#post-mvp-evolution)、[Session 第 26 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#26-mvp-后持久化演进)、[nanobot 第 9～12 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#9-mvp-后持久-session-与恢复) | 持久审批恢复和按协议/信任边界扩展 Patch、SQL、HTTP/API、平台 SDK；不按业务动作扩展 Tool |
 
 跨阶段文档只存放在首要责任阶段，其他阶段通过章节链接复用，不复制文件。阶段评审记录与其评审对象归档在同一目录。
@@ -452,7 +453,8 @@ Phase 0～3 均已完成；当前阶段为 Phase 4 通用智能助手与安全�
 | Phase 2.5 与短硬化 | 已完成 | 内存 Session、统一 ToolRuntime、Context 自愈、重试和类型化事件；不做跨进程恢复 |
 | Phase 3 前置重构 | 已完成 | 写操作治理底座和开工门禁；不单独形成业务能力 |
 | Phase 3 | 已完成 | 测试环境完成一个通用受控写闭环；生产环境只读，不新增专用业务动作 Tool |
-| Phase 4 | 进行中 | 通用智能助手：本地异步执行与轮询续传、工作区边界、危险命令拦截（YAML 可配置）、逐条审批；3 个 Docker 故障验证远程受控写闭环；至少 2 个通用任务验证 Agent 需求理解与自主执行能力 |
+| Phase 4 | 已完成 | 已通过 2 个通用任务与 Fault 01～03 真实 CLI 验收；证明 Demo 功能闭环，不宣称已达到生产安全要求 |
+| Phase 4.5 | 当前阶段 | 收敛 A-01～A-10 中的当前关键问题；第一批处理本地副作用、结果合同、Session 进程生命周期及冻结执行参数 |
 | MVP 后 | 待规划 | RAG、事件记忆、持久恢复和新协议能力；不得反向阻塞 MVP |
 
 ### 9.3 Phase 3 收口记录（2026-07-27）
@@ -460,6 +462,12 @@ Phase 0～3 均已完成；当前阶段为 Phase 4 通用智能助手与安全�
 本阶段在完成受控执行初版后，进一步研究 OpenCode 源码（参考提交 `bc2d3df05f882dcc3291208e69881e625fd55c31`），并按“权限拒绝终止 Agent 循环、Provider 重试与模型纠错分离、Tool Call/Result 成对保留、上下文确定性压缩”的思路进行替换式重构，不保留旧执行分支或兼容层。详见 [OpenCode 源码研究与 FleetOps 修复设计](../具体设计文档/Phase%203%20受控执行/OPENCODE_SOURCE_RESEARCH_AND_FLEETOPS_REMEDIATION_DESIGN_20260727.md)。
 
 收口重构解决了受控写 Policy 拒绝后继续尝试、模型猜测工作目录、上下文伪压缩、截止时间与 Provider 重试错误混淆、策略错误缺少安全定位和只读调查不收敛等根因；受控命令改为确认过的绝对路径，工作目录由可信 Inventory 注入并随权限快照冻结。最终通过全量自动化测试、真实 Docker/SSH 集成测试和真实模型端到端验收：模型调查 Supervisor 部署与当前状态，生成计划哈希，等待人工批准，先重启并验证 app-01 的新进程、服务状态和监听端口，再处理 app-02，两个批次均成功并生成 Evidence。由此 Phase 3 的通用受控写闭环判定为已完成；外部模型服务的偶发超时作为运行风险进入 Phase 4 评测，不阻塞本阶段收口。
+
+### 9.4 Phase 4 收口与 Phase 4.5 开工记录（2026-08-06）
+
+Phase 4 的 Tetris、UDP 与 Fault 01～03 已完成真实 CLI 验收，历史自动验证为 `235 passed`，其中包含 4 个 Docker SSH 集成测试。后续本地复测为 `231 passed, 4 deselected`，未重跑 Docker，因此只作为非集成回归证据。功能验收与生产安全必须分开表述。
+
+架构复核确认本地失败状态穿透、Session 进程所有权和工作区内非文件副作用是 P0；转录脱敏、审批粒度、局部分层等进入 P1/P2。Phase 4.5 先处理 P0，并以冻结的本地执行对象保证 Policy、审批和执行一致；不借机扩建插件系统或重写 Agent 主循环。
 
 ## 10. MVP 完成定义
 
@@ -478,7 +486,8 @@ Phase 0～3 均已完成；当前阶段为 Phase 4 通用智能助手与安全�
 - 一个测试环境写操作完成计划哈希绑定的审批、canary、执行、恢复验证和写前/写后审计。
 - 状态未知动作不自动重放，审批过期或目标、参数变化会拒绝执行。
 - 本地通用任务执行（本地异步轮询 + 工作区边界 + 危险命令拦截 + 逐条审批）+ 3 个 Docker 故障远程受控写闭环。
-- 核心控制流、安全策略和 Tool 合同有单元测试；SSH 和完整闭环有集成或端到端测试。\n- 完整的 CLI Demo：通用任务（Agent 自主理解需求、拆分、执行、验证） + 故障诊断（调查→诊断→审批→修复→验证闭环）+ 人工评判。
+- 核心控制流、安全策略和 Tool 合同有单元测试；SSH 和完整闭环有集成或端到端测试。
+- 完整的 CLI Demo：通用任务（Agent 自主理解需求、拆分、执行、验证）+ 故障诊断（调查→诊断→审批→修复→验证闭环）+ 人工评判。
 
 RAG、长期事故记忆、持久化恢复、Web、PostgreSQL 和 Kubernetes Tool 均不是招聘版 MVP 的完成条件。
 

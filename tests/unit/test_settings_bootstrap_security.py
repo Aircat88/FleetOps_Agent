@@ -190,6 +190,8 @@ async def test_application_enforces_configured_actor_allowlist_for_local_tool(tm
         run_id="untrusted-actor",
     )
     context.workspace_root = str(application.default_workspace_root)
+    context.session_id = "session-1"
+    context.session_revision = 1
 
     try:
         outcome = (
@@ -209,6 +211,23 @@ async def test_application_enforces_configured_actor_allowlist_for_local_tool(tm
 
     assert outcome.result.status is ToolStatus.DENIED
     assert outcome.result.error.code == "actor_denied"
+
+
+def test_application_rejects_requested_environment_before_assembly(tmp_path):
+    settings = FleetOpsSettings(
+        workspace_root=tmp_path / "workspace",
+        evidence_root=tmp_path / "evidence",
+        audit_path=tmp_path / "audit" / "audit.jsonl",
+        trace_path=tmp_path / "trace" / "runtime.jsonl",
+        trace_enabled=False,
+        _env_file=None,
+    )
+    with pytest.raises(ValueError, match="Requested environment"):
+        build_fleetops_application(
+            FakeLLM([], model_id="fake-model"),
+            application_settings=settings,
+            environment_id="unknown",
+        )
 
 
 def test_application_startup_fails_when_deny_configuration_is_missing(tmp_path):

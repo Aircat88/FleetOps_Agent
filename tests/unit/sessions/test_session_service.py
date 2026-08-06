@@ -20,6 +20,7 @@ from fleetops.agents.fleetops.session_schemas import (
     SessionServiceError,
 )
 from fleetops.agents.fleetops.session_service import FleetOpsSessionService
+from fleetops.agents.fleetops.session_expiry import SessionExpiryCoordinator
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.application.ports.session_repository import SessionStatus
 from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
@@ -32,6 +33,7 @@ from fleetops.application.services.action_plan_service import (
     ApprovalRecord,
     ApprovalRequest,
     ExecutionAuthorization,
+    RemoteActionPlanSubject,
     StepApproval,
     StepApprovalStatus,
 )
@@ -96,6 +98,24 @@ class ScriptedAgent:
         )
 
 
+class RecordingLocalResources:
+    def __init__(self) -> None:
+        self.runs: list[tuple[str, str]] = []
+        self.sessions: list[tuple[str, str]] = []
+
+    async def cleanup_run(self, session_id: str, run_id: str) -> None:
+        self.runs.append((session_id, run_id))
+
+    async def active_processes(self, session_id: str):
+        del session_id
+        return ()
+
+    async def cleanup_session(
+        self, session_id: str, reason: str = "session_closed"
+    ) -> None:
+        self.sessions.append((session_id, reason))
+
+
 def answered(text: str = "done") -> FleetOpsResponse:
     return FleetOpsResponse(
         status=FleetOpsResponseStatus.ANSWERED,
@@ -111,8 +131,21 @@ def needs_input() -> FleetOpsResponse:
 
 
 def pending_plan(now: datetime, *, with_steps: bool = False) -> ApprovalRequest:
-    return ApprovalRequest(
-        plan=ActionPlan(
+    subject = RemoteActionPlanSubject(
+        step_approvals=(
+            StepApproval(
+                step_id="write-1",
+                batch_id="canary",
+                approval=(
+                    StepApprovalStatus.PENDING
+                    if with_steps
+                    else StepApprovalStatus.USER_APPROVED
+                ),
+                actor_id=None if with_steps else "actor-1",
+            ),
+        )
+    )
+    plan = ActionPlan(
             plan_id="plan-1",
             plan_version="action-plan-v3",
             created_at=now,
@@ -134,17 +167,9 @@ def pending_plan(now: datetime, *, with_steps: bool = False) -> ApprovalRequest:
             executor_version="executor-v1",
             policy_rule_ids=("rule-1",),
             action_plan_hash="2" * 64,
-            step_approvals=(
-                StepApproval(
-                    step_id="write-1",
-                    batch_id="canary",
-                    approval=StepApprovalStatus.PENDING,
-                ),
-            )
-            if with_steps
-            else (),
+            subject=subject,
         )
-    )
+    return ApprovalRequest(plan=plan, subject=subject)
 
 
 def spec_factory(environment_id: str) -> RunSpec:
@@ -175,7 +200,9 @@ def context_factory(
     )
 
 
-def make_service(agent, clock, *, audit=None, run_observer=None):
+def make_service(
+    agent, clock, *, audit=None, run_observer=None, local_resources=None
+):
     repository = InMemorySessionRepository[FleetOpsAgentState](clock=clock)
     actual_audit = audit or MemoryAuditPort()
     service = FleetOpsSessionService(
@@ -187,8 +214,137 @@ def make_service(agent, clock, *, audit=None, run_observer=None):
         clock=clock,
         session_id_factory=lambda: "s-test",
         run_observer=run_observer,
+        local_resources=local_resources,
     )
     return service, repository, actual_audit
+
+
+@pytest.mark.asyncio
+async def test_session_lifecycle_settles_local_resources():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    resources = RecordingLocalResources()
+    service, _, _ = make_service(
+        ScriptedAgent([(RunStatus.COMPLETED, answered())]),
+        clock,
+        local_resources=resources,
+    )
+    started = await service.start_session(
+        query="inspect", environment_id="demo", actor_id="actor-1"
+    )
+    await service.close_session(
+        session_id=started.session_id,
+        actor_id="actor-1",
+        expected_revision=started.revision,
+    )
+    assert resources.sessions == [(started.session_id, "session_closed")]
+
+    expired_resources = RecordingLocalResources()
+    expired_service, _, _ = make_service(
+        ScriptedAgent([(RunStatus.COMPLETED, answered())]),
+        clock,
+        local_resources=expired_resources,
+    )
+    expired = await expired_service.start_session(
+        query="inspect", environment_id="demo", actor_id="actor-1"
+    )
+    clock.value += timedelta(minutes=31)
+    metadata = await expired_service.get_session(
+        session_id=expired.session_id, actor_id="actor-1"
+    )
+    assert metadata.status is SessionStatus.EXPIRED
+    assert expired_resources.sessions == [(expired.session_id, "session_expired")]
+
+
+@pytest.mark.asyncio
+async def test_expiry_coordinator_settles_without_later_session_access():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    resources = RecordingLocalResources()
+    service, _, audit = make_service(
+        ScriptedAgent([(RunStatus.COMPLETED, answered())]),
+        clock,
+        local_resources=resources,
+    )
+    started = await service.start_session(
+        query="inspect", environment_id="demo", actor_id="actor-1"
+    )
+    clock.value += timedelta(minutes=31)
+
+    claimed = await SessionExpiryCoordinator(service).run_once()
+
+    assert claimed == (started.session_id,)
+    assert resources.sessions == [(started.session_id, "session_expired")]
+    assert "session_expired" in [record.event for record in audit.records]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_run_settles_only_that_runs_local_resources():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    resources = RecordingLocalResources()
+    agent = ScriptedAgent(
+        [
+            (RunStatus.COMPLETED, needs_input()),
+            (RunStatus.COMPLETED, answered()),
+        ]
+    )
+    agent.continue_gate = asyncio.Event()
+    service, _, _ = make_service(agent, clock, local_resources=resources)
+    started = await service.start_session(
+        query="inspect", environment_id="demo", actor_id="actor-1"
+    )
+    task = asyncio.create_task(
+        service.submit_message(
+            session_id=started.session_id,
+            user_input="continue",
+            actor_id="actor-1",
+            expected_revision=started.revision,
+        )
+    )
+    while agent.continue_calls == 0:
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(resources.runs) == 1
+    assert resources.runs[0][0] == started.session_id
+
+
+@pytest.mark.asyncio
+async def test_application_shutdown_rejects_new_turns_and_cancels_active_runs():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    resources = RecordingLocalResources()
+    agent = ScriptedAgent(
+        [
+            (RunStatus.COMPLETED, needs_input()),
+            (RunStatus.COMPLETED, answered()),
+        ]
+    )
+    agent.continue_gate = asyncio.Event()
+    service, _, _ = make_service(agent, clock, local_resources=resources)
+    started = await service.start_session(
+        query="inspect", environment_id="demo", actor_id="actor-1"
+    )
+    active = asyncio.create_task(
+        service.submit_message(
+            session_id=started.session_id,
+            user_input="continue",
+            actor_id="actor-1",
+            expected_revision=started.revision,
+        )
+    )
+    while agent.continue_calls == 0:
+        await asyncio.sleep(0)
+
+    await service.stop_accepting()
+    with pytest.raises(SessionServiceError) as unavailable:
+        await service.start_session(
+            query="new", environment_id="demo", actor_id="actor-1"
+        )
+    assert unavailable.value.code is SessionErrorCode.UNAVAILABLE
+    await service.cancel_active_runs()
+
+    assert active.cancelled()
+    assert len(resources.runs) == 1
+    assert resources.runs[0][0] == started.session_id
 
 
 @pytest.mark.asyncio
@@ -536,6 +692,8 @@ async def test_approval_requires_typed_api_and_run_b_does_not_regenerate_plan():
                 approval_id="approval-1",
                 plan_id=plan.plan_id,
                 action_plan_hash=plan.action_plan_hash,
+                subject=plan.subject,
+                subject_digest="3" * 64,
                 actor_id=plan.actor_id,
                 environment_id=plan.environment_id,
                 session_id=plan.session_id,
@@ -548,6 +706,8 @@ async def test_approval_requires_typed_api_and_run_b_does_not_regenerate_plan():
                 approval_id=approval.approval_id,
                 plan_id=plan.plan_id,
                 action_plan_hash=plan.action_plan_hash,
+                subject=plan.subject,
+                subject_digest="3" * 64,
                 actor_id=plan.actor_id,
                 environment_id=plan.environment_id,
                 session_id=plan.session_id,
@@ -653,7 +813,8 @@ async def test_step_decision_uses_cas_and_workspace_switch_invalidates_plan(tmp_
 
     class StepTools:
         def __init__(self) -> None:
-            self.decisions = request.plan.step_approvals
+            assert isinstance(request.subject, RemoteActionPlanSubject)
+            self.decisions = request.subject.step_approvals
             self.denied = []
 
         async def decide_plan_step(self, plan, *, step_id, approved, **scope):
@@ -670,7 +831,9 @@ async def test_step_decision_uses_cas_and_workspace_switch_invalidates_plan(tmp_
                 else item
                 for item in self.decisions
             )
-            return self.decisions
+            return request.subject.model_copy(
+                update={"step_approvals": self.decisions}
+            )
 
         async def deny_plan(self, plan, **scope):
             self.denied.append((plan, scope))
@@ -741,7 +904,7 @@ async def test_step_decision_uses_cas_and_workspace_switch_invalidates_plan(tmp_
     )
     assert update.revision == first.revision + 1
     assert (
-        update.approval_request.plan.step_approvals[0].approval
+        update.approval_request.subject.step_approvals[0].approval
         is StepApprovalStatus.USER_APPROVED
     )
 

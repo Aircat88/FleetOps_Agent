@@ -63,7 +63,7 @@ class FleetOpsContextAssembler:
         required_blocks = set()
         if tool_blocks:
             required_blocks.add(tool_blocks[-1])
-        inventory = self._latest_inventory_block(messages, tool_blocks)
+        inventory = self._latest_inventory_block(messages, tool_blocks, attempts)
         if inventory is not None:
             required_blocks.add(inventory)
         for role in (LLMRole.USER, LLMRole.ASSISTANT):
@@ -129,10 +129,16 @@ class FleetOpsContextAssembler:
     def _latest_inventory_block(
         messages: tuple[LLMMessage, ...],
         tool_blocks: tuple[tuple[int, ...], ...],
+        attempts: tuple[ToolAttemptRecord, ...],
     ) -> tuple[int, ...] | None:
+        context_call_ids = {
+            attempt.call_id
+            for attempt in attempts
+            if attempt.progress_kind == "environment_context"
+        }
         for block in reversed(tool_blocks):
             if any(
-                call.name == "fleetops_get_environment_context"
+                call.id in context_call_ids
                 for call in messages[block[0]].tool_calls
             ):
                 return block

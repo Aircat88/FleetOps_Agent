@@ -1,9 +1,24 @@
 """Mandatory product-level run summary audit."""
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from fleetops.agent_runtime.run_context import RunContext
 from fleetops.application.ports.audit import AuditPort, RunAuditRecord
+
+
+@dataclass(frozen=True, slots=True)
+class RunAuditContext:
+    run_id: str
+    session_id: str | None
+    session_revision: int | None
+    actor_id: str
+    environment_id: str
+    model_id: str
+    agent_version: str
+    workflow_id: str
+    workflow_version: str
+    prompt_version: str
+    policy_version: str
 
 
 class RunAuditService:
@@ -12,26 +27,27 @@ class RunAuditService:
 
     async def record(
         self,
-        run: RunContext,
+        run: RunAuditContext,
         *,
         evidence_refs: tuple[str, ...],
         status: str,
         response_status: str | None,
         error_code: str | None,
     ) -> None:
-        spec = run.spec
         await self._audit.append(
             RunAuditRecord(
                 occurred_at=datetime.now(timezone.utc),
                 run_id=run.run_id,
+                session_id=run.session_id,
+                session_revision=run.session_revision,
                 actor_id=run.actor_id,
-                environment_id=spec.environment_id,
-                model_id=spec.model_id,
-                agent_version=spec.agent_version,
-                workflow_id=spec.workflow_id,
-                workflow_version=spec.workflow_version,
-                prompt_version=spec.prompt_version,
-                policy_version=spec.policy_version,
+                environment_id=run.environment_id,
+                model_id=run.model_id,
+                agent_version=run.agent_version,
+                workflow_id=run.workflow_id,
+                workflow_version=run.workflow_version,
+                prompt_version=run.prompt_version,
+                policy_version=run.policy_version,
                 evidence_refs=evidence_refs,
                 status=status,
                 response_status=response_status,

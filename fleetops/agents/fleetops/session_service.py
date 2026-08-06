@@ -33,6 +33,7 @@ from fleetops.application.ports.audit import (
     SessionLifecycleAuditRecord,
     SessionRunAuditRecord,
 )
+from fleetops.application.ports.local_execution import LocalExecutionPort
 from fleetops.application.ports.session_repository import (
     SessionRecord,
     SessionRepository,
@@ -41,6 +42,7 @@ from fleetops.application.ports.session_repository import (
 )
 from fleetops.application.services.action_plan_service import (
     ApprovalError,
+    RemoteActionPlanSubject,
     StepApprovalStatus,
 )
 
@@ -73,6 +75,7 @@ class FleetOpsSessionService:
         clock: Callable[[], datetime] | None = None,
         session_id_factory: Callable[[], str] | None = None,
         run_observer: SessionRunObserver | None = None,
+        local_resources: LocalExecutionPort | None = None,
     ) -> None:
         if idle_ttl <= timedelta(0):
             raise ValueError("session idle TTL must be positive")
@@ -87,8 +90,35 @@ class FleetOpsSessionService:
             lambda: f"s-{token_urlsafe(24)}"
         )
         self._run_observer = run_observer
+        self._local_resources = local_resources
         self._expired_audited: set[str] = set()
         self._approval_update_lock = asyncio.Lock()
+        self._lifecycle_lock = asyncio.Lock()
+        self._accepting_turns = True
+        self._active_runs: dict[asyncio.Task[object], RunContext] = {}
+
+    async def stop_accepting(self) -> None:
+        async with self._lifecycle_lock:
+            self._accepting_turns = False
+
+    async def cancel_active_runs(self) -> None:
+        current = asyncio.current_task()
+        while True:
+            async with self._lifecycle_lock:
+                active = tuple(
+                    (task, context)
+                    for task, context in self._active_runs.items()
+                    if task is not current
+                )
+            if not active:
+                return
+            for task, context in active:
+                context.cancellation.cancel()
+                task.cancel()
+            await asyncio.gather(
+                *(task for task, _ in active),
+                return_exceptions=True,
+            )
 
     async def start_session(
         self,
@@ -98,6 +128,7 @@ class FleetOpsSessionService:
         actor_id: str,
         workspace_root: str | None = None,
     ) -> SessionTurnResult:
+        self._require_accepting()
         self._require_nonblank(query, "query")
         self._require_nonblank(environment_id, "environment_id")
         self._require_nonblank(actor_id, "actor_id")
@@ -136,6 +167,7 @@ class FleetOpsSessionService:
                 actor_id, spec, record.session_id, record.revision
             )
             context.workspace_root = workspace_root
+            await self._attach_local_resources(context, record.session_id)
         except Exception as exc:
             await self._mark_claim_failed(record)
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
@@ -156,6 +188,7 @@ class FleetOpsSessionService:
         actor_id: str,
         expected_revision: int,
     ) -> SessionTurnResult:
+        self._require_accepting()
         self._require_nonblank(session_id, "session_id")
         self._require_nonblank(user_input, "user_input")
         self._require_nonblank(actor_id, "actor_id")
@@ -187,6 +220,7 @@ class FleetOpsSessionService:
                 actor_id, spec, claimed.session_id, claimed.revision
             )
             context.workspace_root = record.state.workspace_root
+            await self._attach_local_resources(context, record.session_id)
         except Exception as exc:
             await self._mark_claim_failed(claimed)
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
@@ -207,6 +241,7 @@ class FleetOpsSessionService:
     ) -> SessionTurnResult:
         """Approve one exact pending plan and start a deterministic Run B."""
 
+        self._require_accepting()
         async with self._approval_update_lock:
             record = await self._require_approval_record(
                 session_id=session_id,
@@ -218,21 +253,16 @@ class FleetOpsSessionService:
             assert record.state is not None
             request = record.state.awaiting_approval
             assert request is not None
-            decisions = request.plan.step_approvals
-            if any(
-                item.approval is StepApprovalStatus.PENDING for item in decisions
-            ) or (
-                decisions
-                and not any(
-                    item.approval
-                    in {
-                        StepApprovalStatus.AUTO_APPROVED,
-                        StepApprovalStatus.USER_APPROVED,
-                    }
+            if isinstance(request.subject, RemoteActionPlanSubject):
+                decisions = request.subject.step_approvals
+                if any(
+                    item.approval is StepApprovalStatus.PENDING
                     for item in decisions
-                )
-            ):
-                raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH)
+                ) or not any(
+                    item.approval is StepApprovalStatus.USER_APPROVED
+                    for item in decisions
+                ):
+                    raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH)
             now = self._now()
             claimed = replace(
                 record,
@@ -259,6 +289,7 @@ class FleetOpsSessionService:
                     actor_id, spec, claimed.session_id, claimed.revision
                 )
                 context.workspace_root = record.state.workspace_root
+                await self._attach_local_resources(context, record.session_id)
             except ApprovalError as exc:
                 await self._mark_claim_failed(claimed)
                 raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
@@ -287,6 +318,7 @@ class FleetOpsSessionService:
     ) -> SessionMetadata:
         """Deny one exact pending plan without treating chat text as approval."""
 
+        self._require_accepting()
         async with self._approval_update_lock:
             record = await self._require_approval_record(
                 session_id=session_id,
@@ -348,6 +380,7 @@ class FleetOpsSessionService:
     ) -> SessionApprovalUpdate:
         """Record one step decision while retaining the frozen plan."""
 
+        self._require_accepting()
         self._require_nonblank(step_id, "step_id")
         async with self._approval_update_lock:
             record = await self._require_approval_record(
@@ -361,7 +394,7 @@ class FleetOpsSessionService:
             request = record.state.awaiting_approval
             assert request is not None
             try:
-                decisions = await self._agent.runtime.tools.decide_plan_step(
+                subject = await self._agent.runtime.tools.decide_plan_step(
                     request.plan,
                     step_id=step_id,
                     approved=approved,
@@ -371,8 +404,7 @@ class FleetOpsSessionService:
                 )
             except ApprovalError as exc:
                 raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
-            plan = request.plan.model_copy(update={"step_approvals": decisions})
-            updated_request = request.model_copy(update={"plan": plan})
+            updated_request = request.model_copy(update={"subject": subject})
             response = FleetOpsResponse(
                 status=FleetOpsResponseStatus.NEEDS_APPROVAL,
                 approval_request=updated_request,
@@ -418,6 +450,7 @@ class FleetOpsSessionService:
     ) -> SessionMetadata:
         """Switch workspace and invalidate any plan frozen under the old root."""
 
+        self._require_accepting()
         path = Path(workspace_root)
         if not path.is_absolute() or not path.is_dir():
             raise ValueError("workspace_root must be an existing absolute directory")
@@ -564,9 +597,54 @@ class FleetOpsSessionService:
         ):
             current = await self._require_record(session_id)
             await self._reject_stale(current, actor_id)
+        if self._local_resources is not None:
+            await self._local_resources.cleanup_session(session_id)
         await self._audit_lifecycle("session_closed", closed)
 
+    async def expire_due_sessions(self) -> tuple[str, ...]:
+        records = await self._repository.claim_expired(self._now())
+        for record in records:
+            await self._audit_expired_once(record)
+        return tuple(record.session_id for record in records)
+
+    async def _attach_local_resources(
+        self, context: RunContext, session_id: str
+    ) -> None:
+        if self._local_resources is None:
+            return
+        handles = await self._local_resources.active_processes(session_id)
+        context.resource_snapshot = tuple(
+            {
+                "process_id": item.process_id,
+                "status": "running",
+                "retention_scope": item.retention_scope.value,
+                "source_run_id": item.source_run_id,
+            }
+            for item in handles
+        )
+
     async def _execute_claimed(
+        self,
+        claimed: SessionRecord[FleetOpsAgentState],
+        context: RunContext,
+        operation: Awaitable[RunOutcome[FleetOpsAgentState]],
+    ) -> SessionTurnResult:
+        task = asyncio.current_task()
+        if task is None:
+            raise RuntimeError("Session Run requires an asyncio Task")
+        async with self._lifecycle_lock:
+            if not self._accepting_turns:
+                context.cancellation.cancel()
+            self._active_runs[task] = context
+        try:
+            return await self._execute_claimed_active(
+                claimed, context, operation
+            )
+        finally:
+            async with self._lifecycle_lock:
+                self._active_runs.pop(task, None)
+
+    async def _execute_claimed_active(
         self,
         claimed: SessionRecord[FleetOpsAgentState],
         context: RunContext,
@@ -576,6 +654,12 @@ class FleetOpsSessionService:
             outcome = await operation
         except asyncio.CancelledError:
             try:
+                if self._local_resources is not None:
+                    await asyncio.shield(
+                        self._local_resources.cleanup_run(
+                            claimed.session_id, context.run_id
+                        )
+                    )
                 await asyncio.shield(
                     self._record_failed_run(
                         claimed, context, "session_run_cancelled"
@@ -817,6 +901,10 @@ class FleetOpsSessionService:
             or record.session_id in self._expired_audited
         ):
             return
+        if self._local_resources is not None:
+            await self._local_resources.cleanup_session(
+                record.session_id, reason="session_expired"
+            )
         await self._audit_lifecycle("session_expired", record)
         self._expired_audited.add(record.session_id)
 
@@ -905,6 +993,10 @@ class FleetOpsSessionService:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("session clock must return an aware datetime")
         return value.astimezone(timezone.utc)
+
+    def _require_accepting(self) -> None:
+        if not self._accepting_turns:
+            raise SessionServiceError(SessionErrorCode.UNAVAILABLE)
 
     def _new_session_id(self) -> str:
         value = self._session_id_factory()

@@ -8,7 +8,10 @@ import os
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponseStatus
 from fleetops.agents.fleetops.session_schemas import SessionServiceError, SessionTurnResult
-from fleetops.application.services.action_plan_service import ApprovalRequest
+from fleetops.application.services.action_plan_service import (
+    ApprovalRequest,
+    RemoteActionPlanSubject,
+)
 from fleetops.bootstrap.application import FleetOpsApplication
 from fleetops.console.display import ConsoleIO, render_action_plan
 
@@ -124,18 +127,23 @@ class OperatorSession:
             return
         assert self._session_id is not None and self._revision is not None
         plan = self._pending_approval.plan
-        if any(item.approval.value == "pending" for item in plan.step_approvals):
-            self._io.line(
-                "FleetOps> 请先逐条处理所有待审批步骤，再输入 /approve 执行已批准步骤。"
-            )
-            return
-        if plan.step_approvals and not any(
-            item.approval.value in {"auto", "approved"}
-            for item in plan.step_approvals
-        ):
-            self._io.line("FleetOps> 没有已批准步骤，计划将按拒绝处理。")
-            await self._deny()
-            return
+        subject = self._pending_approval.subject
+        if isinstance(subject, RemoteActionPlanSubject):
+            if any(
+                item.approval.value == "pending"
+                for item in subject.step_approvals
+            ):
+                self._io.line(
+                    "FleetOps> 请先逐条处理所有待审批步骤，再输入 /approve 执行已批准步骤。"
+                )
+                return
+            if not any(
+                item.approval.value == "approved"
+                for item in subject.step_approvals
+            ):
+                self._io.line("FleetOps> 没有已批准步骤，计划将按拒绝处理。")
+                await self._deny()
+                return
         self._history.append(ConversationEntry("You", "/approve"))
         result = await self._application.sessions.approve_action(
             session_id=self._session_id,
@@ -196,7 +204,10 @@ class OperatorSession:
         elif response.status is FleetOpsResponseStatus.NEEDS_APPROVAL:
             assert response.approval_request is not None
             self._pending_approval = response.approval_request
-            message = render_action_plan(response.approval_request.plan)
+            message = render_action_plan(
+                response.approval_request.plan,
+                response.approval_request.subject,
+            )
         else:
             assert response.answer is not None
             message = response.answer
@@ -268,7 +279,11 @@ class OperatorSession:
             self._io.line("FleetOps> 请输入有效的步骤序号，例如 /approve-step 1。")
             return
         index = int(parts[1]) - 1
-        approvals = self._pending_approval.plan.step_approvals
+        subject = self._pending_approval.subject
+        if not isinstance(subject, RemoteActionPlanSubject):
+            self._io.line("FleetOps> 本地命令按整次调用审批，不支持逐步骤决定。")
+            return
+        approvals = subject.step_approvals
         if index < 0 or index >= len(approvals):
             self._io.line("FleetOps> 步骤序号超出范围。")
             return
@@ -285,7 +300,10 @@ class OperatorSession:
         )
         self._revision = update.revision
         self._pending_approval = update.approval_request
-        message = render_action_plan(update.approval_request.plan)
+        message = render_action_plan(
+            update.approval_request.plan,
+            update.approval_request.subject,
+        )
         self._history.append(ConversationEntry("You", user_input))
         self._history.append(ConversationEntry("FleetOps", message))
         self._io.line(f"FleetOps> {message}")

@@ -1,12 +1,9 @@
 """Canonical sanitized Evidence boundary."""
 
 from datetime import datetime, timedelta
-from typing import NewType, Protocol
+from typing import Any, NewType, Protocol
 
 from pydantic import BaseModel, ConfigDict, field_validator
-
-from fleetops.agent_runtime.events import JSONValue
-from fleetops.tools.core.types import TargetResult
 
 EvidenceRef = NewType("EvidenceRef", str)
 
@@ -26,15 +23,24 @@ class EvidenceMetadata(BaseModel):
         return value
 
 
+class EvidenceTargetResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    target_id: str
+    status: str
+    data: dict[str, Any]
+    error: dict[str, Any] | None = None
+
+
 class EvidencePort(Protocol):
     async def save_tool_output(
         self,
         run_id: str,
         tool_name: str,
         target_ids: tuple[str, ...],
-        sanitized_data: JSONValue,
+        sanitized_data: Any,
         sanitized_raw_output: str | None,
-        sanitized_target_results: tuple[TargetResult, ...],
+        sanitized_target_results: tuple[EvidenceTargetResult, ...],
         metadata: EvidenceMetadata,
     ) -> EvidenceRef: ...
 

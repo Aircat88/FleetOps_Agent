@@ -9,8 +9,7 @@ from fleetops.agents.fleetops.schemas import (
     RunTerminationPayload,
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
-from fleetops.tools.builtin.linux_execute_controlled_commands import TOOL_NAME
-from fleetops.tools.core.types import ToolStatus
+from fleetops.tools.core.types import ToolConvergenceGroup, ToolStatus
 
 
 def project_run_termination(
@@ -21,7 +20,9 @@ def project_run_termination(
 ) -> FleetOpsResponse:
     remote_write_state = _remote_write_state(state, error_code)
     controlled_attempts = tuple(
-        attempt for attempt in state.tool_attempts if attempt.tool_name == TOOL_NAME
+        attempt
+        for attempt in state.tool_attempts
+        if attempt.convergence_group is ToolConvergenceGroup.CONTROLLED_EXECUTION
     )
     return FleetOpsResponse(
         status=FleetOpsResponseStatus.UNABLE_TO_COMPLETE,
@@ -49,7 +50,9 @@ def _remote_write_state(
     if error_code == "controlled_execution_unknown":
         return RemoteWriteState.UNKNOWN
     controlled = tuple(
-        attempt for attempt in state.tool_attempts if attempt.tool_name == TOOL_NAME
+        attempt
+        for attempt in state.tool_attempts
+        if attempt.convergence_group is ToolConvergenceGroup.CONTROLLED_EXECUTION
     )
     if (
         controlled

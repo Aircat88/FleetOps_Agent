@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 from typing import Any
 
-from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.application.ports.audit import (
     AuditPort,
     ControlledExecutionAuditRecord,
@@ -20,7 +21,22 @@ from fleetops.application.ports.remote_access import (
     RemoteAccessError,
     RemoteCommand,
 )
-from fleetops.tools.core.types import ToolExecutionContext
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionCorrelation:
+    run_id: str
+    actor_id: str
+    environment_id: str
+    session_id: str
+    session_revision: int
+    call_id: str
+    plan_id: str
+    action_plan_hash: str
+    approval_id: str
+    authorization_id: str
+    raise_if_cancelled: Callable[[], None]
+    emit_event: Callable[[str, dict[str, Any]], Awaitable[object]]
 
 
 class ControlledExecutionService:
@@ -31,21 +47,21 @@ class ControlledExecutionService:
         self._audit = audit
         self._working_directory = working_directory
 
-    async def execute(self, plan: Any, context: ToolExecutionContext) -> dict[str, Any]:
+    async def execute(self, plan: Any, context: ExecutionCorrelation) -> dict[str, Any]:
         completed: list[str] = []
         results: list[dict[str, Any]] = []
         write_results: dict[str, dict[str, Any]] = {}
         stop_reason: str | None = None
         execution_status = "completed"
 
-        await self._emit(context, RuntimeEventType.ACTION_EXECUTION_STARTED, plan_id=context.plan_id)
+        await self._emit(context, "action_execution_started", plan_id=context.plan_id)
         for batch_index, batch in enumerate(plan.batches):
             if batch_index == 0 and len(batch.target_ids) != 1:
                 raise ValueError("first controlled batch must be a single-target canary")
             for target_id in batch.target_ids:
-                context.cancellation.raise_if_cancelled()
+                context.raise_if_cancelled()
                 for step in (item for item in batch.write_steps if item.target_id == target_id):
-                    context.cancellation.raise_if_cancelled()
+                    context.raise_if_cancelled()
                     command_text = step.command.canonical_text
                     digest = hashlib.sha256(command_text.encode("utf-8")).hexdigest()
                     if not await self._step_audit(
@@ -59,7 +75,7 @@ class ControlledExecutionService:
                         stop_reason = "controlled_step_audit_failed"
                         break
                     await self._emit_step(
-                        context, RuntimeEventType.ACTION_STEP_STARTED, batch.batch_id,
+                        context, "action_step_started", batch.batch_id,
                         step.step_id, target_id, "write"
                     )
                     try:
@@ -112,7 +128,7 @@ class ControlledExecutionService:
                         result=item,
                     )
                     await self._emit_step(
-                        context, RuntimeEventType.ACTION_STEP_COMPLETED, batch.batch_id,
+                        context, "action_step_completed", batch.batch_id,
                         step.step_id, target_id, "write", item
                     )
                     if not completed_audit:
@@ -128,7 +144,7 @@ class ControlledExecutionService:
                     break
 
                 for step in (item for item in batch.verification_steps if item.target_id == target_id):
-                    context.cancellation.raise_if_cancelled()
+                    context.raise_if_cancelled()
                     if step.kind == "command":
                         digest_source = "\x00".join(step.argv)
                     else:
@@ -145,7 +161,7 @@ class ControlledExecutionService:
                         stop_reason = "controlled_step_audit_failed"
                         break
                     await self._emit_step(
-                        context, RuntimeEventType.ACTION_STEP_STARTED, batch.batch_id,
+                        context, "action_step_started", batch.batch_id,
                         step.step_id, target_id, "verification"
                     )
                     try:
@@ -209,7 +225,7 @@ class ControlledExecutionService:
                         result=item,
                     )
                     await self._emit_step(
-                        context, RuntimeEventType.ACTION_VERIFICATION_COMPLETED,
+                        context, "action_verification_completed",
                         batch.batch_id, step.step_id, target_id, "verification", item
                     )
                     if not completed_audit:
@@ -241,7 +257,7 @@ class ControlledExecutionService:
             )
             await self._emit(
                 context,
-                RuntimeEventType.ACTION_EXECUTION_STOPPED,
+                "action_execution_stopped",
                 plan_id=context.plan_id,
                 error_code=stop_reason,
             )
@@ -271,7 +287,7 @@ class ControlledExecutionService:
 
     async def _step_audit(
         self,
-        context: ToolExecutionContext,
+        context: ExecutionCorrelation,
         *,
         event: str,
         batch_id: str | None,
@@ -314,13 +330,15 @@ class ControlledExecutionService:
             return False
 
     @staticmethod
-    async def _emit(context: ToolExecutionContext, event_type: RuntimeEventType, **payload: Any) -> None:
-        await context.events.emit(event_type, payload)
+    async def _emit(
+        context: ExecutionCorrelation, event_type: str, **payload: Any
+    ) -> None:
+        await context.emit_event(event_type, payload)
 
     @staticmethod
     async def _emit_step(
-        context: ToolExecutionContext,
-        event_type: RuntimeEventType,
+        context: ExecutionCorrelation,
+        event_type: str,
         batch_id: str,
         step_id: str,
         target_id: str,
@@ -341,4 +359,4 @@ class ControlledExecutionService:
                 error_code=result.get("error_code"),
                 assertion_passed=result.get("assertion_passed"),
             )
-        await context.events.emit(event_type, payload)
+        await context.emit_event(event_type, payload)

@@ -13,6 +13,13 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel
 
 from fleetops.application.ports.command_parser import CommandParseError, CommandParser, ShellDialect
+from fleetops.application.ports.local_execution import (
+    AnalysisCompleteness,
+    LocalCommandParserPort,
+    LocalEffect,
+    LocalExecutionAction,
+    LocalExecutionSettingsSnapshot,
+)
 from fleetops.application.ports.policy import (
     CapabilityClause,
     CapabilityProtocol,
@@ -25,9 +32,9 @@ from fleetops.application.ports.policy import (
     ResourceRef,
 )
 from fleetops.application.services.inventory_service import InventoryService
+from fleetops.application.services.local_execution import normalize_local_execution
 from fleetops.application.services.workspace_guard import (
-    evaluate_local_permission,
-    resolve_workspace_working_directory,
+    evaluate_normalized_local_permission,
 )
 
 if TYPE_CHECKING:
@@ -93,10 +100,14 @@ class FleetOpsPermissionRequestFactory:
         *,
         policy_version: str,
         inventory: InventoryService | None = None,
+        local_command_parser: LocalCommandParserPort | None = None,
+        local_execution_settings: LocalExecutionSettingsSnapshot | None = None,
     ) -> None:
         self._parser = parser
         self._policy_version = policy_version
         self._inventory = inventory
+        self._local_command_parser = local_command_parser
+        self._local_execution_settings = local_execution_settings
 
     def build(
         self,
@@ -113,7 +124,11 @@ class FleetOpsPermissionRequestFactory:
         tool_name: str,
         tool_schema_hash: str,
         workspace_root: str | None = None,
+        session_id: str | None = None,
+        source_run_id: str | None = None,
+        source_call_id: str | None = None,
     ) -> PermissionRequest:
+        local_execution = None
         if protocol is CapabilityProtocol.SHELL_ARGV:
             clauses = self._readonly_clauses(validated_input)
             service_ids: tuple[str, ...] = ()
@@ -124,20 +139,40 @@ class FleetOpsPermissionRequestFactory:
             )
         elif protocol is CapabilityProtocol.LOCAL_SHELL:
             command_text = str(getattr(validated_input, "command_text", ""))
-            pid = getattr(validated_input, "pid", None)
+            process_id = getattr(validated_input, "process_id", None)
             action = getattr(validated_input, "action", None) or (
-                "observe" if pid is not None else "start"
+                "observe" if process_id is not None else "start"
             )
-            requested_working_directory = (
-                getattr(validated_input, "working_directory", None) or workspace_root
-            )
-            working_directory = (
-                resolve_workspace_working_directory(
-                    requested_working_directory, workspace_root
+            if self._local_command_parser is None or self._local_execution_settings is None:
+                raise CapabilityAnalysisError(
+                    "local_parser_unavailable",
+                    "Local PowerShell parsing is not configured",
                 )
-                if requested_working_directory and workspace_root
-                else requested_working_directory
-            )
+            try:
+                local_execution = normalize_local_execution(
+                    action=action,
+                    command_text=command_text,
+                    working_directory=getattr(validated_input, "working_directory", None),
+                    shell_dialect=str(
+                        getattr(validated_input, "shell_dialect", "powershell")
+                    ),
+                    process_id=process_id,
+                    workspace_root=workspace_root,
+                    session_id=session_id,
+                    source_run_id=source_run_id or "unknown-run",
+                    source_call_id=source_call_id or "unknown-call",
+                    retention_scope=str(
+                        getattr(validated_input, "retention_scope", "run")
+                    ),
+                    settings=self._local_execution_settings,
+                    parser=self._local_command_parser,
+                    policy_version=self._policy_version,
+                    executor_version=self.executor_version,
+                )
+            except (TypeError, ValueError) as exc:
+                raise CapabilityAnalysisError(
+                    "invalid_local_execution", str(exc)
+                ) from exc
             clauses = tuple(
                 CapabilityClause(
                     stage=None,
@@ -147,11 +182,24 @@ class FleetOpsPermissionRequestFactory:
                     effect_class=(
                         EffectClass.READ if action == "observe" else EffectClass.WRITE
                     ),
-                    normalized_pattern=command_text or f"local_process:{action}",
-                    path_scope=(working_directory,) if working_directory else (),
+                    normalized_pattern=(
+                        local_execution.original_command
+                        or f"local_process:{local_execution.action.value}"
+                    ),
+                    path_scope=(
+                        (
+                            local_execution.canonical_cwd,
+                            *(
+                                item.resolved_path
+                                for item in local_execution.analysis.path_references
+                            ),
+                        )
+                        if local_execution.canonical_cwd
+                        else ()
+                    ),
                     timeout_seconds=timeout_seconds,
-                    working_directory=working_directory,
-                    model_declared_purpose=action,
+                    working_directory=local_execution.canonical_cwd or None,
+                    model_declared_purpose=local_execution.action.value,
                 )
                 for target_id in (target_ids or (None,))
             )
@@ -213,6 +261,7 @@ class FleetOpsPermissionRequestFactory:
             service_ids=service_ids,
             inventory_snapshot_id=inventory_snapshot_id,
             workspace_root=workspace_root,
+            local_execution=local_execution,
         )
 
     def _readonly_clauses(self, value: BaseModel) -> tuple[CapabilityClause, ...]:
@@ -577,34 +626,37 @@ class FleetOpsPolicy:
         if self._environment_kind != "test":
             return self._deny("production_write_denied", "Production writes are denied")
         clause = request.clauses[0]
-        action = clause.model_declared_purpose or "start"
-        if action == "observe":
+        execution = request.local_execution
+        if execution is None:
+            return self._deny(
+                "local_execution_not_normalized",
+                "Local execution did not cross the normalization boundary",
+            )
+        if execution.action is LocalExecutionAction.OBSERVE:
             return PolicyDecision(
                 PolicyDisposition.ALLOW,
                 "owned_process_observation",
                 "Observation of a session-owned process is allowed",
             )
-        if action == "kill":
+        if execution.action is LocalExecutionAction.KILL:
             return PolicyDecision(
                 PolicyDisposition.ALLOW,
                 "owned_process_termination",
                 "Termination of a session-owned process is allowed",
             )
         if self._local_deny_matcher is not None:
-            denied = self._local_deny_matcher.check(clause.normalized_pattern)
+            denied = self._local_deny_matcher.check(execution.original_command)
             if denied is not None:
                 return self._deny(
                     "dangerous_command_blocked",
                     f"Dangerous command blocked: {denied[1]}",
                 )
-        if not request.workspace_root or not clause.working_directory:
+        if not request.workspace_root or not execution.canonical_cwd:
             return self._deny(
                 "workspace_required", "Local command execution requires a workspace"
             )
-        disposition = evaluate_local_permission(
-            clause.normalized_pattern,
-            clause.working_directory,
-            request.workspace_root,
+        disposition = evaluate_normalized_local_permission(
+            execution, request.workspace_root
         )
         if disposition == "require_approval":
             return PolicyDecision(
@@ -613,10 +665,34 @@ class FleetOpsPolicy:
                 "Local command may write outside the workspace",
                 ("workspace_boundary",),
             )
+        if execution.analysis.completeness is AnalysisCompleteness.INCOMPLETE:
+            return PolicyDecision(
+                PolicyDisposition.REQUIRE_APPROVAL,
+                "local_analysis_incomplete",
+                "Local command could not be analyzed completely",
+                tuple(
+                    f"local_analysis:{item}"
+                    for item in execution.analysis.reason_codes
+                ) or ("local_analysis:unknown",),
+            )
+        allowed_effects = {
+            LocalEffect.WORKSPACE_READ,
+            LocalEffect.WORKSPACE_WRITE,
+            LocalEffect.DEPENDENCY_CHANGE,
+        }
+        disallowed = execution.analysis.effects - allowed_effects
+        if disallowed:
+            names = tuple(sorted(item.value for item in disallowed))
+            return PolicyDecision(
+                PolicyDisposition.REQUIRE_APPROVAL,
+                "local_effects_require_approval",
+                "Local command has an environment-level effect",
+                tuple(f"local_effect:{item}" for item in names),
+            )
         return PolicyDecision(
             PolicyDisposition.ALLOW,
-            "workspace_write_allowed",
-            "Local command is confined to the active workspace",
+            "local_workspace_effects_allowed",
+            "Local command has a recognized workspace-confined effect",
         )
 
     @staticmethod

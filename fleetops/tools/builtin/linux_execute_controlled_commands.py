@@ -10,14 +10,17 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.application.ports.policy import CapabilityProtocol
 from fleetops.application.services.controlled_execution_service import (
     ControlledExecutionService,
+    ExecutionCorrelation,
 )
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     TargetResult,
+    ToolConvergenceGroup,
     ToolDefinition,
     ToolDirective,
     ToolErrorCategory,
@@ -26,6 +29,8 @@ from fleetops.tools.core.types import (
     ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolRisk,
+    ToolEffectKind,
+    ToolProgressKind,
     ToolStatus,
     ToolTargetKind,
     ToolValidationIssue,
@@ -361,6 +366,9 @@ class ExecuteControlledCommandsTool(FleetOpsTool):
             idempotent=False,
             risk=ToolRisk.HIGH,
             timeout_seconds=110,
+            effect_kind=ToolEffectKind.WRITE,
+            progress_kind=ToolProgressKind.CONTROLLED_EXECUTION,
+            convergence_group=ToolConvergenceGroup.CONTROLLED_EXECUTION,
             protocol=CapabilityProtocol.CONTROLLED_SHELL,
             target_kind=ToolTargetKind.HOST_SET,
             allowed_directives=frozenset(
@@ -390,7 +398,36 @@ class ExecuteControlledCommandsTool(FleetOpsTool):
             raise ValueError("controlled Tool requires a complete authorization context")
         if request.target_ids != context.target_ids:
             raise ValueError("resolved targets do not match the frozen controlled plan")
-        data = await self._execution.execute(request, context)
+        assert context.call_id is not None
+        assert context.session_id is not None
+        assert context.session_revision is not None
+        assert context.plan_id is not None
+        assert context.action_plan_hash is not None
+        assert context.approval_id is not None
+        assert context.authorization_id is not None
+        assert context.cancellation is not None
+        assert context.events is not None
+
+        async def emit_event(event_type: str, payload: dict[str, object]) -> object:
+            return await context.events.emit(RuntimeEventType(event_type), payload)
+
+        data = await self._execution.execute(
+            request,
+            ExecutionCorrelation(
+                run_id=context.run_id,
+                actor_id=context.actor_id,
+                environment_id=context.environment_id,
+                session_id=context.session_id,
+                session_revision=context.session_revision,
+                call_id=context.call_id,
+                plan_id=context.plan_id,
+                action_plan_hash=context.action_plan_hash,
+                approval_id=context.approval_id,
+                authorization_id=context.authorization_id,
+                raise_if_cancelled=context.cancellation.raise_if_cancelled,
+                emit_event=emit_event,
+            ),
+        )
         output = ExecuteControlledCommandsOutput.model_validate(data)
         target_results = _target_results(output, request.target_ids)
         return ToolHandlerOutcome(

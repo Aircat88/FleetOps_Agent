@@ -71,6 +71,7 @@ class RunContext:
     session_id: str | None = None
     session_revision: int | None = None
     workspace_root: str | None = None
+    resource_snapshot: tuple[dict[str, object], ...] = ()
 
     @classmethod
     def create(

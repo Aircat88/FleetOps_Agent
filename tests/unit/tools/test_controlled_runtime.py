@@ -15,7 +15,13 @@ from fleetops.application.ports.policy import (
     PolicyDecision,
     PolicyDisposition,
 )
-from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalError, ApprovalService
+from fleetops.application.services.action_plan_service import (
+    ActionPlanService,
+    ApprovalError,
+    ApprovalService,
+    RemoteActionPlanSubject,
+    StepApprovalStatus,
+)
 from fleetops.application.services.inventory_service import InventoryService, InventoryTargetResolver
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
@@ -27,11 +33,14 @@ from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.tools.core.types import (
     ToolCallIntent,
+    ToolConvergenceGroup,
     ToolDefinition,
     ToolDirective,
     ToolExecutionContext,
     ToolHandlerOutcome,
     ToolHandlerOutput,
+    ToolEffectKind,
+    ToolProgressKind,
     ToolRisk,
     ToolStatus,
     ToolTargetKind,
@@ -67,6 +76,9 @@ class RecordingWriteTool(FleetOpsTool):
             idempotent=False,
             risk=ToolRisk.HIGH,
             timeout_seconds=5,
+            effect_kind=ToolEffectKind.WRITE,
+            progress_kind=ToolProgressKind.CONTROLLED_EXECUTION,
+            convergence_group=ToolConvergenceGroup.CONTROLLED_EXECUTION,
             protocol=CapabilityProtocol.CONTROLLED_SHELL,
             target_kind=ToolTargetKind.HOST_SET,
             allowed_directives=frozenset(
@@ -79,7 +91,11 @@ class RecordingWriteTool(FleetOpsTool):
         self.calls += 1
         self.requests.append(request)
         return ToolHandlerOutcome(
-            ToolHandlerOutput({"changed": True}, "Controlled change completed"),
+            ToolHandlerOutput(
+                {"changed": True},
+                "Controlled change completed",
+                status=ToolStatus.SUCCESS,
+            ),
             ToolDirective.CONTINUE_REASONING,
         )
 
@@ -184,7 +200,8 @@ def setup_runtime(*, audit=None, decision: PolicyDecision | None = None):
 
 
 async def approve_all_steps(runtime, plan, actor_id="operator"):
-    for step in plan.step_approvals:
+    assert isinstance(plan.subject, RemoteActionPlanSubject)
+    for step in plan.subject.step_approvals:
         await runtime.decide_plan_step(
             plan,
             step_id=step.step_id,
@@ -228,12 +245,21 @@ async def test_unapproved_proposal_never_calls_handler_and_authorization_is_sing
     assert tool.calls == 0
     request = proposal.directive_payload
     plan = request.plan
+    assert isinstance(plan.subject, RemoteActionPlanSubject)
+    assert request.subject == plan.subject
     await approve_all_steps(runtime, plan)
     approval, authorization = await runtime.approve_plan(
         plan,
         actor_id="operator",
         action_plan_hash=plan.action_plan_hash,
         session_revision=plan.session_revision,
+    )
+    assert isinstance(approval.subject, RemoteActionPlanSubject)
+    assert approval.subject == authorization.subject
+    assert approval.subject_digest == authorization.subject_digest
+    assert all(
+        step.approval is StepApprovalStatus.USER_APPROVED
+        for step in approval.subject.step_approvals
     )
 
     completed = await runtime.execute_authorized_plan(

@@ -11,6 +11,10 @@ from fleetops.agent_runtime.runtime import AgentRuntime
 from fleetops.agent_runtime.workflow.runner import WorkflowRunner
 from fleetops.application.ports.audit import AuditPort
 from fleetops.application.ports.evidence import EvidencePort
+from fleetops.application.ports.local_execution import (
+    LocalCommandParserPort,
+    LocalExecutionSettingsSnapshot,
+)
 from fleetops.application.ports.policy import PolicyEvaluator
 from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
@@ -75,6 +79,8 @@ def build_runtime(
     *,
     environment_id: str,
     inventory: InventoryService | None = None,
+    local_command_parser: LocalCommandParserPort | None = None,
+    local_execution_settings: LocalExecutionSettingsSnapshot | None = None,
 ) -> RuntimeBundle:
     toolset = registry.snapshot()
     tools = ToolRuntime(
@@ -87,7 +93,11 @@ def build_runtime(
         environment_id=environment_id,
         max_concurrent_tools=runtime_settings.max_concurrent_tools,
         permission_requests=FleetOpsPermissionRequestFactory(
-            TreeSitterBashParser(), policy_version=policy.version, inventory=inventory
+            TreeSitterBashParser(),
+            policy_version=policy.version,
+            inventory=inventory,
+            local_command_parser=local_command_parser,
+            local_execution_settings=local_execution_settings,
         ),
         action_plans=ActionPlanService(),
         approvals=ApprovalService(),

@@ -1,66 +1,156 @@
-"""Asynchronous local subprocess execution with bounded output and hard stops."""
+"""Windows process driver without Session or policy ownership."""
 
 from __future__ import annotations
 
 import asyncio
+import ctypes
+from ctypes import wintypes
 import hashlib
 import os
-import signal
 import subprocess
 import time
 from dataclasses import dataclass, field
-from enum import StrEnum
-from typing import Literal
+from secrets import token_urlsafe
+
+from fleetops.application.ports.local_execution import (
+    LocalDriverProcessHandle,
+    LocalExecutionSettingsSnapshot,
+    LocalProcessLaunch,
+    LocalProcessObservation,
+    LocalProcessStatus,
+)
 
 
-_DEFAULT_OBSERVE_WINDOW_MS = 8_000
-_DEFAULT_GLOBAL_TIMEOUT_MS = 300_000
-_KILL_GRACE_MS = 1_000
-_DOOM_POLL_THRESHOLD = 8
-_MAX_PENDING_CHARS = 256_000
-_MAX_TAIL_CHARS = 1_000_000
+class _JobObjectBasicLimitInformation(ctypes.Structure):
+    _fields_ = (
+        ("per_process_user_time_limit", ctypes.c_longlong),
+        ("per_job_user_time_limit", ctypes.c_longlong),
+        ("limit_flags", wintypes.DWORD),
+        ("minimum_working_set_size", ctypes.c_size_t),
+        ("maximum_working_set_size", ctypes.c_size_t),
+        ("active_process_limit", wintypes.DWORD),
+        ("affinity", ctypes.c_size_t),
+        ("priority_class", wintypes.DWORD),
+        ("scheduling_class", wintypes.DWORD),
+    )
 
 
-class ProcessStatus(StrEnum):
-    RUNNING = "running"
-    COMPLETED = "completed"
-    KILLED = "killed"
-    TIMEOUT = "timeout"
-    ERROR = "error"
+class _IoCounters(ctypes.Structure):
+    _fields_ = (
+        ("read_operation_count", ctypes.c_ulonglong),
+        ("write_operation_count", ctypes.c_ulonglong),
+        ("other_operation_count", ctypes.c_ulonglong),
+        ("read_transfer_count", ctypes.c_ulonglong),
+        ("write_transfer_count", ctypes.c_ulonglong),
+        ("other_transfer_count", ctypes.c_ulonglong),
+    )
 
 
-@dataclass(frozen=True, slots=True)
-class RunningProcess:
-    pid: int
-    started_at_ms: int
-    command_text: str
-    cwd: str
-    dialect: str
+class _JobObjectExtendedLimitInformation(ctypes.Structure):
+    _fields_ = (
+        ("basic_limit_information", _JobObjectBasicLimitInformation),
+        ("io_info", _IoCounters),
+        ("process_memory_limit", ctypes.c_size_t),
+        ("job_memory_limit", ctypes.c_size_t),
+        ("peak_process_memory_used", ctypes.c_size_t),
+        ("peak_job_memory_used", ctypes.c_size_t),
+    )
 
 
-@dataclass(frozen=True, slots=True)
-class ProcessObservation:
-    status: ProcessStatus
-    exit_code: int | None = None
-    stdout: str = ""
-    stderr: str = ""
-    pid: int | None = None
-    elapsed_ms: int = 0
-    duration_ms: int = 0
-    killed_by: str | None = None
+class _WindowsJobObject:
+    _KILL_ON_CLOSE = 0x00002000
+    _EXTENDED_LIMIT_INFORMATION = 9
+    _PROCESS_TERMINATE = 0x0001
+    _PROCESS_SET_QUOTA = 0x0100
+
+    def __init__(self, kernel32, handle: int) -> None:
+        self._kernel32 = kernel32
+        self._handle = handle
+
+    @classmethod
+    def create_for_process(cls, pid: int) -> _WindowsJobObject:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = (
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        )
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = (
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        )
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = (
+            wintypes.HANDLE,
+            wintypes.HANDLE,
+        )
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        kernel32.TerminateJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job_handle = kernel32.CreateJobObjectW(None, None)
+        if not job_handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        process_handle = None
+        try:
+            limits = _JobObjectExtendedLimitInformation()
+            limits.basic_limit_information.limit_flags = cls._KILL_ON_CLOSE
+            if not kernel32.SetInformationJobObject(
+                job_handle,
+                cls._EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(limits),
+                ctypes.sizeof(limits),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            process_handle = kernel32.OpenProcess(
+                cls._PROCESS_TERMINATE | cls._PROCESS_SET_QUOTA,
+                False,
+                pid,
+            )
+            if not process_handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not kernel32.AssignProcessToJobObject(job_handle, process_handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return cls(kernel32, job_handle)
+        except Exception:
+            kernel32.CloseHandle(job_handle)
+            raise
+        finally:
+            if process_handle:
+                kernel32.CloseHandle(process_handle)
+
+    def terminate(self) -> bool:
+        return bool(
+            self._handle
+            and self._kernel32.TerminateJobObject(self._handle, 1)
+        )
+
+    def close(self) -> None:
+        if self._handle:
+            self._kernel32.CloseHandle(self._handle)
+            self._handle = 0
 
 
 @dataclass
 class _StreamBuffer:
+    pending_limit: int
+    tail_limit: int
     pending: str = ""
     tail: str = ""
     truncated: bool = False
 
     def append(self, value: str) -> None:
         self.pending += value
-        self.tail = (self.tail + value)[-_MAX_TAIL_CHARS:]
-        if len(self.pending) > _MAX_PENDING_CHARS:
-            self.pending = self.pending[-_MAX_PENDING_CHARS:]
+        self.tail = (self.tail + value)[-self.tail_limit:]
+        if len(self.pending) > self.pending_limit:
+            self.pending = self.pending[-self.pending_limit:]
             self.truncated = True
 
     def drain(self) -> str:
@@ -73,12 +163,13 @@ class _StreamBuffer:
 
 
 @dataclass
-class _ManagedProcess:
+class _DrivenProcess:
     process: asyncio.subprocess.Process
-    info: RunningProcess
-    owner_key: str | None
-    stdout: _StreamBuffer = field(default_factory=_StreamBuffer)
-    stderr: _StreamBuffer = field(default_factory=_StreamBuffer)
+    info: LocalDriverProcessHandle
+    settings: LocalExecutionSettingsSnapshot
+    stdout: _StreamBuffer
+    stderr: _StreamBuffer
+    job: _WindowsJobObject
     stdout_task: asyncio.Task[None] | None = None
     stderr_task: asyncio.Task[None] | None = None
     watchdog_task: asyncio.Task[None] | None = None
@@ -88,211 +179,232 @@ class _ManagedProcess:
     lifecycle_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-class LocalProcessExecutor:
-    """Manage local subprocess lifecycle for one active process per owner."""
+class WindowsLocalProcessDriver:
+    executor_version = "fleetops-tool-executor-v4"
 
-    def __init__(
-        self,
-        *,
-        default_observe_window_ms: int = _DEFAULT_OBSERVE_WINDOW_MS,
-        global_timeout_ms: int = _DEFAULT_GLOBAL_TIMEOUT_MS,
-    ) -> None:
-        if default_observe_window_ms <= 0 or global_timeout_ms <= 0:
-            raise ValueError("timeouts must be positive")
-        self._default_observe_window_ms = default_observe_window_ms
-        self._global_timeout_ms = global_timeout_ms
-        self._processes: dict[int, _ManagedProcess] = {}
+    def __init__(self, *, settings: LocalExecutionSettingsSnapshot) -> None:
+        self._settings = settings
+        self._processes: dict[str, _DrivenProcess] = {}
         self._lock = asyncio.Lock()
 
     async def start(
-        self,
-        command_text: str,
-        cwd: str,
-        dialect: Literal["powershell", "cmd"] = "powershell",
-        *,
-        owner_key: str | None = None,
-    ) -> RunningProcess:
-        if not command_text.strip():
-            raise ValueError("command_text must not be blank")
-        if not cwd or not os.path.isdir(cwd):
-            raise ValueError(f"working directory does not exist: {cwd}")
-        if dialect == "cmd":
-            program = os.environ.get("ComSpec", "cmd.exe")
-            args = [program, "/D", "/C", command_text]
-        else:
-            program = "pwsh.exe"
-            args = [program, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command_text]
+        self, launch: LocalProcessLaunch
+    ) -> tuple[LocalDriverProcessHandle, LocalProcessObservation]:
+        if launch.settings != self._settings:
+            raise ValueError("local process launch settings do not match driver settings")
+        if not os.path.isdir(launch.canonical_cwd):
+            raise ValueError(f"working directory does not exist: {launch.canonical_cwd}")
+        process = await asyncio.create_subprocess_exec(
+            "pwsh.exe",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            launch.command,
+            cwd=launch.canonical_cwd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=(
+                subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            ),
+        )
+        try:
+            job = _WindowsJobObject.create_for_process(process.pid or 0)
+        except Exception:
+            process.kill()
+            await process.wait()
+            raise
+        info = LocalDriverProcessHandle(
+            driver_id=f"driver-{token_urlsafe(18)}",
+            pid=process.pid or 0,
+            started_at_ms=int(time.time() * 1000),
+        )
+        driven = _DrivenProcess(
+            process=process,
+            info=info,
+            settings=launch.settings,
+            stdout=_StreamBuffer(
+                launch.settings.pending_output_limit_chars,
+                launch.settings.tail_output_limit_chars,
+            ),
+            stderr=_StreamBuffer(
+                launch.settings.pending_output_limit_chars,
+                launch.settings.tail_output_limit_chars,
+            ),
+            job=job,
+        )
+        driven.stdout_task = asyncio.create_task(
+            self._pump(process.stdout, driven.stdout),
+            name=f"local-stdout-{info.pid}",
+        )
+        driven.stderr_task = asyncio.create_task(
+            self._pump(process.stderr, driven.stderr),
+            name=f"local-stderr-{info.pid}",
+        )
+        driven.watchdog_task = asyncio.create_task(
+            self._watchdog(driven), name=f"local-timeout-{info.pid}"
+        )
         async with self._lock:
-            if any(
-                item.owner_key == owner_key and item.process.returncode is None
-                for item in self._processes.values()
-            ):
-                raise ValueError("an owner may have only one active local process")
-            proc = await asyncio.create_subprocess_exec(
-                *args,
-                cwd=cwd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP
-                    | subprocess.CREATE_NO_WINDOW
-                ),
-            )
-            now_ms = int(time.time() * 1000)
-            info = RunningProcess(proc.pid or 0, now_ms, command_text, cwd, dialect)
-            managed = _ManagedProcess(proc, info, owner_key)
-            managed.stdout_task = asyncio.create_task(
-                self._pump(proc.stdout, managed.stdout), name=f"local-stdout-{info.pid}"
-            )
-            managed.stderr_task = asyncio.create_task(
-                self._pump(proc.stderr, managed.stderr), name=f"local-stderr-{info.pid}"
-            )
-            managed.watchdog_task = asyncio.create_task(
-                self._watchdog(managed), name=f"local-timeout-{info.pid}"
-            )
-            self._processes[info.pid] = managed
+            self._processes[info.driver_id] = driven
             self._discard_old_completed()
-        return info
+        try:
+            observation = await self._observe_driven(driven)
+        except asyncio.CancelledError:
+            async with driven.lifecycle_lock:
+                if driven.process.returncode is None:
+                    await self._terminate_locked(driven, "run_cancelled")
+            raise
+        except Exception:
+            async with driven.lifecycle_lock:
+                if driven.process.returncode is None:
+                    await self._terminate_locked(driven, "driver_start_failed")
+            raise
+        return info, observation
 
-    async def observe(
-        self,
-        pid: int,
-        max_wait_ms: int | None = None,
-        *,
-        owner_key: str | None = None,
-    ) -> ProcessObservation:
-        managed = self._owned_process(pid, owner_key)
-        if managed is None:
-            return self._not_found(pid)
-        wait_ms = max_wait_ms or self._default_observe_window_ms
-        if wait_ms <= 0:
-            raise ValueError("max_wait_ms must be positive")
-
-        async with managed.lifecycle_lock:
-            if managed.process.returncode is None:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(managed.process.wait()), wait_ms / 1000.0
-                    )
-                except asyncio.TimeoutError:
-                    pass
-            if managed.process.returncode is not None:
-                return await self._completed(managed)
-
-            progress_hash = hashlib.sha256(
-                (managed.stdout.tail[-512:] + managed.stderr.tail[-512:]).encode("utf-8")
-            ).hexdigest()
-            if progress_hash == managed.last_progress_hash:
-                managed.unchanged_polls += 1
-            else:
-                managed.last_progress_hash = progress_hash
-                managed.unchanged_polls = 1
-            if managed.unchanged_polls >= _DOOM_POLL_THRESHOLD:
-                return await self._terminate_locked(managed, "doom_loop")
-            return self._observation(managed, ProcessStatus.RUNNING)
+    async def observe(self, driver_id: str) -> LocalProcessObservation:
+        driven = self._processes.get(driver_id)
+        if driven is None:
+            return LocalProcessObservation(
+                status=LocalProcessStatus.ERROR,
+                stderr="process driver resource is unavailable",
+                reason_code="local_driver_process_not_found",
+            )
+        return await self._observe_driven(driven)
 
     async def kill(
-        self, pid: int, *, owner_key: str | None = None
-    ) -> ProcessObservation:
-        managed = self._owned_process(pid, owner_key)
-        if managed is None:
-            return self._not_found(pid)
-        async with managed.lifecycle_lock:
-            if managed.process.returncode is not None:
-                return await self._completed(managed)
-            return await self._terminate_locked(managed, "agent_requested")
+        self, driver_id: str, reason: str
+    ) -> LocalProcessObservation:
+        driven = self._processes.get(driver_id)
+        if driven is None:
+            return LocalProcessObservation(
+                status=LocalProcessStatus.ERROR,
+                stderr="process driver resource is unavailable",
+                reason_code="local_driver_process_not_found",
+            )
+        async with driven.lifecycle_lock:
+            if driven.process.returncode is not None:
+                return await self._completed(driven)
+            return await self._terminate_locked(driven, reason)
 
-    async def cleanup_orphans(self) -> None:
+    async def cleanup_all(self) -> None:
         async with self._lock:
-            managed_processes = tuple(self._processes.values())
-        for managed in managed_processes:
-            if managed.process.returncode is None:
+            processes = tuple(self._processes.values())
+        for driven in processes:
+            if driven.process.returncode is None:
                 try:
-                    async with managed.lifecycle_lock:
-                        await self._terminate_locked(managed, "cleanup")
+                    async with driven.lifecycle_lock:
+                        await self._terminate_locked(driven, "application_shutdown")
                 except Exception:
                     pass
-            self._cancel_task(managed.watchdog_task)
+            else:
+                await self._completed(driven)
+            self._cancel_task(driven.watchdog_task)
         async with self._lock:
             self._processes.clear()
 
-    async def _watchdog(self, managed: _ManagedProcess) -> None:
+    async def _observe_driven(
+        self, driven: _DrivenProcess
+    ) -> LocalProcessObservation:
+        async with driven.lifecycle_lock:
+            if driven.process.returncode is None:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(driven.process.wait()),
+                        driven.settings.observe_window_ms / 1000.0,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+            await asyncio.sleep(0.05)
+            if driven.process.returncode is not None:
+                return await self._completed(driven)
+            if (
+                not driven.stdout.tail
+                and not driven.stderr.tail
+                and int(time.time() * 1000) - driven.info.started_at_ms < 2_000
+            ):
+                return self._observation(driven, LocalProcessStatus.RUNNING)
+            progress_hash = hashlib.sha256(
+                (driven.stdout.tail[-512:] + driven.stderr.tail[-512:]).encode(
+                    "utf-8"
+                )
+            ).hexdigest()
+            if progress_hash == driven.last_progress_hash:
+                driven.unchanged_polls += 1
+            else:
+                driven.last_progress_hash = progress_hash
+                driven.unchanged_polls = 1
+            if driven.unchanged_polls >= driven.settings.doom_loop_threshold:
+                return await self._terminate_locked(driven, "doom_loop")
+            return self._observation(driven, LocalProcessStatus.RUNNING)
+
+    async def _watchdog(self, driven: _DrivenProcess) -> None:
         try:
-            await asyncio.sleep(self._global_timeout_ms / 1000.0)
-            async with managed.lifecycle_lock:
-                if managed.process.returncode is None:
-                    await self._terminate_locked(managed, "global_timeout")
+            await asyncio.sleep(driven.settings.global_timeout_ms / 1000.0)
+            async with driven.lifecycle_lock:
+                if driven.process.returncode is None:
+                    await self._terminate_locked(driven, "global_timeout")
         except asyncio.CancelledError:
             return
 
     async def _terminate_locked(
-        self, managed: _ManagedProcess, reason: str
-    ) -> ProcessObservation:
-        managed.terminal_reason = reason
-        proc = managed.process
-        try:
-            proc.send_signal(signal.CTRL_BREAK_EVENT)
-            await asyncio.wait_for(proc.wait(), _KILL_GRACE_MS / 1000.0)
-        except (asyncio.TimeoutError, OSError):
-            if proc.returncode is None:
-                await self._force_kill_tree(proc)
-        return await self._completed(managed)
+        self, driven: _DrivenProcess, reason: str
+    ) -> LocalProcessObservation:
+        driven.terminal_reason = reason
+        await self._force_kill_tree(driven, driven.settings.termination_grace_ms)
+        return await self._completed(driven)
 
     @staticmethod
-    async def _force_kill_tree(proc: asyncio.subprocess.Process) -> None:
-        try:
-            killer = await asyncio.create_subprocess_exec(
-                "taskkill.exe",
-                "/PID",
-                str(proc.pid),
-                "/T",
-                "/F",
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            await asyncio.wait_for(killer.wait(), timeout=3.0)
-        except (FileNotFoundError, asyncio.TimeoutError):
-            proc.kill()
-        if proc.returncode is None:
+    async def _force_kill_tree(
+        driven: _DrivenProcess, grace_ms: int
+    ) -> None:
+        process = driven.process
+        if not driven.job.terminate() and process.returncode is None:
+            process.kill()
+        if process.returncode is None:
             try:
-                await asyncio.wait_for(proc.wait(), timeout=3.0)
+                await asyncio.wait_for(process.wait(), timeout=grace_ms / 1000.0)
             except asyncio.TimeoutError:
-                proc.kill()
+                process.kill()
 
-    async def _completed(self, managed: _ManagedProcess) -> ProcessObservation:
+    async def _completed(
+        self, driven: _DrivenProcess
+    ) -> LocalProcessObservation:
+        driven.job.close()
         pumps = tuple(
-            task for task in (managed.stdout_task, managed.stderr_task) if task is not None
+            task
+            for task in (driven.stdout_task, driven.stderr_task)
+            if task is not None
         )
         if pumps:
             await asyncio.gather(*pumps, return_exceptions=True)
-        self._cancel_task(managed.watchdog_task)
-        reason = managed.terminal_reason
+        self._cancel_task(driven.watchdog_task)
+        reason = driven.terminal_reason
         if reason == "global_timeout":
-            status = ProcessStatus.TIMEOUT
+            status = LocalProcessStatus.TIMEOUT
+        elif reason == "run_cancelled":
+            status = LocalProcessStatus.CANCELLED
         elif reason is not None:
-            status = ProcessStatus.KILLED
+            status = LocalProcessStatus.KILLED
         else:
-            status = (
-                ProcessStatus.COMPLETED
-                if managed.process.returncode == 0
-                else ProcessStatus.ERROR
-            )
-        return self._observation(managed, status)
+            status = LocalProcessStatus.EXITED
+        return self._observation(driven, status)
 
+    @staticmethod
     def _observation(
-        self, managed: _ManagedProcess, status: ProcessStatus
-    ) -> ProcessObservation:
-        now_ms = int(time.time() * 1000)
-        elapsed_ms = now_ms - managed.info.started_at_ms
-        return ProcessObservation(
+        driven: _DrivenProcess, status: LocalProcessStatus
+    ) -> LocalProcessObservation:
+        elapsed_ms = int(time.time() * 1000) - driven.info.started_at_ms
+        return LocalProcessObservation(
             status=status,
-            exit_code=managed.process.returncode,
-            stdout=managed.stdout.drain(),
-            stderr=managed.stderr.drain(),
-            pid=managed.info.pid,
+            exit_code=driven.process.returncode,
+            stdout=driven.stdout.drain(),
+            stderr=driven.stderr.drain(),
+            pid=driven.info.pid,
             elapsed_ms=elapsed_ms,
-            duration_ms=elapsed_ms if status is not ProcessStatus.RUNNING else 0,
-            killed_by=managed.terminal_reason,
+            duration_ms=(
+                elapsed_ms if status is not LocalProcessStatus.RUNNING else 0
+            ),
+            reason_code=driven.terminal_reason,
         )
 
     @staticmethod
@@ -307,20 +419,14 @@ class LocalProcessExecutor:
                 return
             buffer.append(chunk.decode("utf-8", errors="replace"))
 
-    def _owned_process(
-        self, pid: int, owner_key: str | None
-    ) -> _ManagedProcess | None:
-        managed = self._processes.get(pid)
-        if managed is None or managed.owner_key != owner_key:
-            return None
-        return managed
-
     def _discard_old_completed(self) -> None:
         if len(self._processes) <= 128:
             return
-        for pid, managed in tuple(self._processes.items()):
-            if managed.process.returncode is not None:
-                self._processes.pop(pid, None)
+        for driver_id, driven in tuple(self._processes.items()):
+            if driven.process.returncode is not None:
+                driven.job.close()
+                self._cancel_task(driven.watchdog_task)
+                self._processes.pop(driver_id, None)
             if len(self._processes) <= 128:
                 break
 
@@ -328,11 +434,3 @@ class LocalProcessExecutor:
     def _cancel_task(task: asyncio.Task[None] | None) -> None:
         if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
-
-    @staticmethod
-    def _not_found(pid: int) -> ProcessObservation:
-        return ProcessObservation(
-            status=ProcessStatus.ERROR,
-            pid=pid,
-            stderr="process is not available for this session",
-        )
