@@ -6,3 +6,4 @@ tools:
   - linux_execute_readonly_commands
   - calculator_calculate_expression
   - linux_execute_controlled_commands
+  - local_execute_command

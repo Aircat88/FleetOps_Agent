@@ -70,6 +70,7 @@ class RunContext:
     events: EventEmitter
     session_id: str | None = None
     session_revision: int | None = None
+    workspace_root: str | None = None
 
     @classmethod
     def create(
@@ -84,6 +85,7 @@ class RunContext:
         run_id: str | None = None,
         session_id: str | None = None,
         session_revision: int | None = None,
+        workspace_root: str | None = None,
     ) -> RunContext:
         actual_run_id = run_id or uuid4().hex
         if not actor_id:
@@ -107,4 +109,5 @@ class RunContext:
             events=events,
             session_id=session_id,
             session_revision=session_revision,
+            workspace_root=workspace_root,
         )

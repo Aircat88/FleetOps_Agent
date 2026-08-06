@@ -32,6 +32,8 @@ from fleetops.application.services.action_plan_service import (
     ApprovalRecord,
     ApprovalRequest,
     ExecutionAuthorization,
+    StepApproval,
+    StepApprovalStatus,
 )
 
 
@@ -108,7 +110,7 @@ def needs_input() -> FleetOpsResponse:
     )
 
 
-def pending_plan(now: datetime) -> ApprovalRequest:
+def pending_plan(now: datetime, *, with_steps: bool = False) -> ApprovalRequest:
     return ApprovalRequest(
         plan=ActionPlan(
             plan_id="plan-1",
@@ -132,6 +134,15 @@ def pending_plan(now: datetime) -> ApprovalRequest:
             executor_version="executor-v1",
             policy_rule_ids=("rule-1",),
             action_plan_hash="2" * 64,
+            step_approvals=(
+                StepApproval(
+                    step_id="write-1",
+                    batch_id="canary",
+                    approval=StepApprovalStatus.PENDING,
+                ),
+            )
+            if with_steps
+            else (),
         )
     )
 
@@ -633,3 +644,132 @@ async def test_approval_requires_typed_api_and_run_b_does_not_regenerate_plan():
     assert agent.resume_calls == 1
     assert agent.tools.approve_calls == 1
     assert "action_plan_approved" in [record.event for record in audit.records]
+
+
+@pytest.mark.asyncio
+async def test_step_decision_uses_cas_and_workspace_switch_invalidates_plan(tmp_path):
+    now = datetime(2026, 7, 24, tzinfo=timezone.utc)
+    request = pending_plan(now, with_steps=True)
+
+    class StepTools:
+        def __init__(self) -> None:
+            self.decisions = request.plan.step_approvals
+            self.denied = []
+
+        async def decide_plan_step(self, plan, *, step_id, approved, **scope):
+            assert plan.plan_id == request.plan_id
+            assert scope["session_revision"] == request.plan.session_revision
+            status = (
+                StepApprovalStatus.USER_APPROVED
+                if approved
+                else StepApprovalStatus.USER_REJECTED
+            )
+            self.decisions = tuple(
+                item.model_copy(update={"approval": status})
+                if item.step_id == step_id
+                else item
+                for item in self.decisions
+            )
+            return self.decisions
+
+        async def deny_plan(self, plan, **scope):
+            self.denied.append((plan, scope))
+
+    class StepAgent:
+        def __init__(self) -> None:
+            self.tools = StepTools()
+            self.runtime = SimpleNamespace(tools=self.tools)
+
+        async def run(self, original, context):
+            response = FleetOpsResponse(
+                status=FleetOpsResponseStatus.NEEDS_APPROVAL,
+                approval_request=request,
+            )
+            state = FleetOpsAgentState(
+                query=original.query,
+                environment_id=original.environment_id,
+                messages=(LLMMessage(role=LLMRole.USER, content=original.query),),
+                awaiting_approval=request,
+                response=response,
+                workspace_root=context.workspace_root,
+            )
+            return RunOutcome(
+                RunStatus.COMPLETED,
+                state,
+                "await_approval",
+                None,
+                None,
+                context.budget.snapshot(),
+            )
+
+    workspace = tmp_path / "workspace"
+    replacement = tmp_path / "replacement"
+    workspace.mkdir()
+    replacement.mkdir()
+    clock = MutableClock(now)
+    agent = StepAgent()
+    service, repository, audit = make_service(agent, clock)
+    first = await service.start_session(
+        query="change one step",
+        environment_id="demo",
+        actor_id="actor-1",
+        workspace_root=str(workspace),
+    )
+
+    with pytest.raises(SessionServiceError) as pending:
+        await service.approve_action(
+            session_id=first.session_id,
+            plan_id=request.plan_id,
+            action_plan_hash=request.action_plan_hash,
+            actor_id="actor-1",
+            expected_revision=first.revision,
+        )
+    assert pending.value.code is SessionErrorCode.APPROVAL_MISMATCH
+    unchanged = await repository.get(first.session_id)
+    assert unchanged is not None
+    assert unchanged.status is SessionStatus.AWAITING_APPROVAL
+    assert unchanged.revision == first.revision
+
+    update = await service.decide_action_step(
+        session_id=first.session_id,
+        plan_id=request.plan_id,
+        action_plan_hash=request.action_plan_hash,
+        step_id="write-1",
+        approved=True,
+        actor_id="actor-1",
+        expected_revision=first.revision,
+    )
+    assert update.revision == first.revision + 1
+    assert (
+        update.approval_request.plan.step_approvals[0].approval
+        is StepApprovalStatus.USER_APPROVED
+    )
+
+    with pytest.raises(SessionServiceError) as stale:
+        await service.decide_action_step(
+            session_id=first.session_id,
+            plan_id=request.plan_id,
+            action_plan_hash=request.action_plan_hash,
+            step_id="write-1",
+            approved=True,
+            actor_id="actor-1",
+            expected_revision=first.revision,
+        )
+    assert stale.value.code is SessionErrorCode.STALE_REVISION
+
+    metadata = await service.set_workspace(
+        session_id=first.session_id,
+        workspace_root=str(replacement),
+        actor_id="actor-1",
+        expected_revision=update.revision,
+    )
+    stored = await repository.get(first.session_id)
+
+    assert metadata.revision == update.revision + 1
+    assert metadata.status is SessionStatus.OPEN
+    assert stored is not None and stored.state is not None
+    assert stored.state.workspace_root == str(replacement.resolve())
+    assert stored.state.awaiting_approval is None
+    assert len(agent.tools.denied) == 1
+    assert "action_plan_step_approved" in [record.event for record in audit.records]
+    assert "workspace_changed" in [record.event for record in audit.records]

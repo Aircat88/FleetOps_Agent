@@ -53,6 +53,7 @@ class RecordingWriteTool(FleetOpsTool):
 
     def __init__(self) -> None:
         self.calls = 0
+        self.requests = []
 
     def get_definition(self) -> ToolDefinition:
         return ToolDefinition(
@@ -74,8 +75,9 @@ class RecordingWriteTool(FleetOpsTool):
         )
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext):
-        del request, context
+        del context
         self.calls += 1
+        self.requests.append(request)
         return ToolHandlerOutcome(
             ToolHandlerOutput({"changed": True}, "Controlled change completed"),
             ToolDirective.CONTINUE_REASONING,
@@ -171,6 +173,18 @@ def setup_runtime(*, audit=None, decision: PolicyDecision | None = None):
     return runtime, tool, context, ToolCallIntent("write-1", tool.name, arguments)
 
 
+async def approve_all_steps(runtime, plan, actor_id="operator"):
+    for step in plan.step_approvals:
+        await runtime.decide_plan_step(
+            plan,
+            step_id=step.step_id,
+            approved=True,
+            actor_id=actor_id,
+            action_plan_hash=plan.action_plan_hash,
+            session_revision=plan.session_revision,
+        )
+
+
 @pytest.mark.asyncio
 async def test_policy_denial_exposes_only_safe_step_location():
     decision = PolicyDecision(
@@ -204,6 +218,7 @@ async def test_unapproved_proposal_never_calls_handler_and_authorization_is_sing
     assert tool.calls == 0
     request = proposal.directive_payload
     plan = request.plan
+    await approve_all_steps(runtime, plan)
     approval, authorization = await runtime.approve_plan(
         plan,
         actor_id="operator",
@@ -241,6 +256,23 @@ async def test_tampering_and_concurrent_approval_fail_closed():
         )
     assert caught.value.code == "action_plan_tampered"
 
+    pending_results = await asyncio.gather(
+        *(
+            runtime.approve_plan(
+                plan,
+                actor_id="operator",
+                action_plan_hash=plan.action_plan_hash,
+                session_revision=plan.session_revision,
+            )
+            for _ in range(2)
+        ),
+        return_exceptions=True,
+    )
+    assert all(
+        getattr(item, "code", None) == "approval_steps_pending"
+        for item in pending_results
+    )
+    await approve_all_steps(runtime, plan)
     results = await asyncio.gather(
         *(
             runtime.approve_plan(
@@ -263,6 +295,7 @@ async def test_authorization_is_burned_when_write_before_audit_fails():
     runtime, tool, context, intent = setup_runtime(audit=audit)
     proposal = (await runtime.invoke_many((intent,), context))[0]
     plan = proposal.directive_payload.plan
+    await approve_all_steps(runtime, plan)
     approval, authorization = await runtime.approve_plan(
         plan,
         actor_id="operator",
@@ -276,3 +309,101 @@ async def test_authorization_is_burned_when_write_before_audit_fails():
     assert failed.result.error.code == "audit_authorized_failed"
     assert replay.result.error.code == "authorization_consumed"
     assert tool.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_rejected_step_is_filtered_and_approved_step_executes_as_partial():
+    runtime, tool, context, _ = setup_runtime()
+    arguments = {
+        "goal": "restore service",
+        "summary": "restart canary and rollout",
+        "service_id": "order-service",
+        "target_ids": ["app-01", "app-02"],
+        "expected_impact": "brief interruption",
+        "batches": [
+            {
+                "batch_id": "canary",
+                "target_ids": ["app-01"],
+                "write_steps": [
+                    {
+                        "step_id": "change-app-01",
+                        "target_id": "app-01",
+                        "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                        "timeout_seconds": 10,
+                        "purpose": "restart canary",
+                        "expected_effect": "service restarts",
+                    }
+                ],
+                "verification_steps": [
+                    {
+                        "step_id": "verify-app-01",
+                        "target_id": "app-01",
+                        "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
+                        "timeout_seconds": 5,
+                        "purpose": "verify canary",
+                        "assertion": {"expected_exit_status": 0},
+                    }
+                ],
+            },
+            {
+                "batch_id": "rollout",
+                "target_ids": ["app-02"],
+                "write_steps": [
+                    {
+                        "step_id": "change-app-02",
+                        "target_id": "app-02",
+                        "command_text": "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service",
+                        "timeout_seconds": 10,
+                        "purpose": "restart rollout",
+                        "expected_effect": "service restarts",
+                    }
+                ],
+                "verification_steps": [
+                    {
+                        "step_id": "verify-app-02",
+                        "target_id": "app-02",
+                        "argv": ["pgrep", "-f", "/opt/fleetops-demo/app.py"],
+                        "timeout_seconds": 5,
+                        "purpose": "verify rollout",
+                        "assertion": {"expected_exit_status": 0},
+                    }
+                ],
+            },
+        ],
+    }
+    intent = ToolCallIntent("write-2", tool.name, json.dumps(arguments))
+    proposal = (await runtime.invoke_many((intent,), context))[0]
+    plan = proposal.directive_payload.plan
+    await runtime.decide_plan_step(
+        plan,
+        step_id="change-app-01",
+        approved=True,
+        actor_id="operator",
+        action_plan_hash=plan.action_plan_hash,
+        session_revision=plan.session_revision,
+    )
+    await runtime.decide_plan_step(
+        plan,
+        step_id="change-app-02",
+        approved=False,
+        actor_id="operator",
+        action_plan_hash=plan.action_plan_hash,
+        session_revision=plan.session_revision,
+    )
+    approval, authorization = await runtime.approve_plan(
+        plan,
+        actor_id="operator",
+        action_plan_hash=plan.action_plan_hash,
+        session_revision=plan.session_revision,
+    )
+
+    outcome = await runtime.execute_authorized_plan(
+        plan, approval, authorization, context
+    )
+
+    assert outcome.result.status is ToolStatus.PARTIAL
+    assert tool.calls == 1
+    executed = tool.requests[0]
+    assert executed.target_ids == ("app-01",)
+    assert [batch.batch_id for batch in executed.batches] == ["canary"]
+    assert executed.batches[0].write_steps[0].step_id == "change-app-01"

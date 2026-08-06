@@ -31,11 +31,15 @@ COPY sshd_config /etc/ssh/sshd_config
 COPY app.py /opt/fleetops-demo/app.py
 COPY demo-entrypoint.sh /usr/local/bin/demo-entrypoint
 COPY demo-health.sh /usr/local/bin/demo-health
+COPY fleetops-repair-app-permissions.sh /usr/local/sbin/fleetops-repair-app-permissions
+COPY fleetops-restore-nginx-config.sh /usr/local/sbin/fleetops-restore-nginx-config
 
 RUN chmod 0755 \
     /usr/local/bin/demo-entrypoint \
     /usr/local/bin/demo-health \
-    /opt/fleetops-demo/app.py
+    /opt/fleetops-demo/app.py \
+    /usr/local/sbin/fleetops-repair-app-permissions \
+    /usr/local/sbin/fleetops-restore-nginx-config
 
 EXPOSE 22 8080 6379
 

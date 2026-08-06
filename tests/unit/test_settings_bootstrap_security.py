@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -11,6 +13,8 @@ from fleetops.bootstrap.runtime import (
     build_runtime,
     new_run_context,
 )
+from fleetops.bootstrap.application import build_fleetops_application
+from fleetops.config.application import FleetOpsSettings
 from fleetops.config.llm import LLMSettings
 from fleetops.config.runtime import RuntimeSettings
 from fleetops.security.redaction import SecretRedactor
@@ -25,6 +29,8 @@ from fleetops.testing.fake_ports import (
 )
 from fleetops.tools.builtin.fleetops_request_user_input import RequestUserInputTool
 from fleetops.tools.core.registry import ToolRegistry
+from fleetops.tools.core.types import ToolCallIntent, ToolStatus
+from tests.conftest import make_context, make_spec
 
 
 def registry():
@@ -139,3 +145,85 @@ private-material
     assert "fixed-secret" not in result
     assert "abc.def" not in result
     assert "private-material" not in result
+
+
+@pytest.mark.asyncio
+async def test_application_builds_and_closes_with_local_executor(tmp_path):
+    settings = FleetOpsSettings(
+        workspace_root=tmp_path / "workspace",
+        evidence_root=tmp_path / "evidence",
+        audit_path=tmp_path / "audit" / "audit.jsonl",
+        trace_path=tmp_path / "trace" / "runtime.jsonl",
+        trace_enabled=False,
+        _env_file=None,
+    )
+
+    application = build_fleetops_application(
+        FakeLLM([], model_id="fake-model"),
+        application_settings=settings,
+    )
+    await application.close()
+
+    assert application.default_workspace_root == (tmp_path / "workspace").resolve()
+    assert application.default_workspace_root.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_application_enforces_configured_actor_allowlist_for_local_tool(tmp_path):
+    settings = FleetOpsSettings(
+        workspace_root=tmp_path / "workspace",
+        evidence_root=tmp_path / "evidence",
+        audit_path=tmp_path / "audit" / "audit.jsonl",
+        trace_path=tmp_path / "trace" / "runtime.jsonl",
+        trace_enabled=False,
+        _env_file=None,
+    )
+    application = build_fleetops_application(
+        FakeLLM([], model_id="fake-model"),
+        application_settings=settings,
+    )
+    context, _ = make_context(
+        spec=make_spec(
+            tool_names=application.runtime.toolset.names,
+            max_environment="demo",
+        ),
+        run_id="untrusted-actor",
+    )
+    context.workspace_root = str(application.default_workspace_root)
+
+    try:
+        outcome = (
+            await application.runtime.runtime.tools.invoke_many(
+                (
+                    ToolCallIntent(
+                        "local",
+                        "local_execute_command",
+                        json.dumps({"command_text": "Write-Output blocked"}),
+                    ),
+                ),
+                context,
+            )
+        )[0]
+    finally:
+        await application.close()
+
+    assert outcome.result.status is ToolStatus.DENIED
+    assert outcome.result.error.code == "actor_denied"
+
+
+def test_application_startup_fails_when_deny_configuration_is_missing(tmp_path):
+    settings = FleetOpsSettings(
+        deny_patterns_path=tmp_path / "missing-deny-patterns.yaml",
+        workspace_root=tmp_path / "workspace",
+        evidence_root=tmp_path / "evidence",
+        audit_path=tmp_path / "audit" / "audit.jsonl",
+        trace_path=tmp_path / "trace" / "runtime.jsonl",
+        trace_enabled=False,
+        _env_file=None,
+    )
+
+    with pytest.raises(FileNotFoundError, match="deny-pattern configuration not found"):
+        build_fleetops_application(
+            FakeLLM([], model_id="fake-model"),
+            application_settings=settings,
+        )

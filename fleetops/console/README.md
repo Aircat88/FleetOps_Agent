@@ -40,7 +40,10 @@ Console supports normal multi-turn messages plus:
 ```text
 /history  print user-visible conversation history
 /session  print safe Session metadata
-/approve  approve the exact pending ActionPlan
+/workspace [path]  inspect or switch the active workspace
+/approve-step <n>  approve one pending ActionPlan step
+/reject-step <n>   reject one pending ActionPlan step
+/approve  execute approved steps after every step has a decision
 /deny     deny the exact pending ActionPlan
 /back     close the Session and return to the startup menu
 /quit     close the Session and exit

@@ -235,7 +235,7 @@ class ConsoleProductEventSink:
 
 
 def render_action_plan(plan: ActionPlan) -> str:
-    """Render the exact frozen plan without reconstructing executable content."""
+    """Render the exact frozen plan with step-level approval statuses."""
 
     value = plan.validated_arguments
     write_directories = {
@@ -243,6 +243,7 @@ def render_action_plan(plan: ActionPlan) -> str:
         for clause in plan.permission_snapshot.get("clauses", [])
         if clause.get("stage") == "write"
     }
+    approval_map = {sa.step_id: sa for sa in plan.step_approvals}
     lines = [
         f"目标：{value.get('goal', value.get('summary', '受控变更'))}",
         f"服务：{plan.environment_id}/{value.get('service_id', 'unknown')}",
@@ -250,47 +251,78 @@ def render_action_plan(plan: ActionPlan) -> str:
         f"预计影响：{value.get('expected_impact', '')}",
         "",
     ]
-    for index, batch in enumerate(value.get("batches", []), start=1):
-        label = "（canary）" if index == 1 else ""
-        lines.append(f"批次 {index}{label}：{batch.get('batch_id', '')}")
+    step_index = 0
+    approved_count = 0
+    pending_count = 0
+    rejected_count = 0
+    if plan.tool_name == "local_execute_command":
+        step = plan.step_approvals[0] if plan.step_approvals else None
+        status_label = _step_approval_label(step)
+        step_index = 1
+        if step and step.approval.value in ("auto", "approved"):
+            approved_count = 1
+        elif step and step.approval.value == "rejected":
+            rejected_count = 1
+        else:
+            pending_count = 1
+        lines.extend(
+            (
+                f"  [1] {value.get('command_text', '')}",
+                f"       cwd: {value.get('working_directory') or plan.permission_snapshot.get('workspace_root', '')} {status_label}",
+                "",
+            )
+        )
+    for b_idx, batch in enumerate(value.get("batches", []), start=1):
+        label = "（canary）" if b_idx == 1 else ""
+        lines.append(f"批次 {b_idx}{label}：{batch.get('batch_id', '')}")
         for target_id in batch.get("target_ids", []):
             lines.append(f"  target: {target_id}")
             for step in batch.get("write_steps", []):
                 if step.get("target_id") != target_id:
                     continue
-                lines.extend(
-                    (
-                        f"  command: {step.get('command_text', '')}",
-                        f"  cwd: {write_directories.get(step.get('step_id'), '')}",
-                        f"  timeout: {step.get('timeout_seconds')}s",
-                    )
-                )
+                step_index += 1
+                sid = str(step.get("step_id", step_index))
+                sa = approval_map.get(sid)
+                status_label = _step_approval_label(sa)
+                if sa and sa.approval.value in ("auto", "approved"):
+                    approved_count += 1
+                elif sa and sa.approval.value == "rejected":
+                    rejected_count += 1
+                else:
+                    pending_count += 1
+                lines.append(f"  [{step_index}] {step.get('command_text', '')}")
+                lines.append(f"       cwd: {write_directories.get(step.get('step_id'), '')} | timeout: {step.get('timeout_seconds')}s {status_label}")
             for step in batch.get("verification_steps", []):
                 if step.get("target_id") != target_id:
                     continue
                 lines.append(
                     "  verify: "
                     + json.dumps(
-                        {
-                            "argv": step.get("argv", []),
-                            "assertion": step.get("assertion", {}),
-                        },
-                        ensure_ascii=False,
-                        separators=(",", ":"),
+                        {"argv": step.get("argv", []), "assertion": step.get("assertion", {})},
+                        ensure_ascii=False, separators=(",", ":"),
                     )
                 )
         lines.append("")
     lines.extend(
         (
-            "固定停止条件：写失败、验证失败、unknown、Audit/Evidence 失败、取消或预算耗尽",
-            "附加停止条件："
-            + json.dumps(
-                value.get("additional_stop_conditions", []), ensure_ascii=False
-            ),
+            f"已批准: {approved_count}  待审批: {pending_count}  被拒绝: {rejected_count}",
             f"计划有效期：{plan.expires_at.isoformat()}",
             f"plan_id: {plan.plan_id}",
             f"hash: {plan.action_plan_hash}",
-            "输入 /approve 批准此精确计划，或 /deny 拒绝",
         )
     )
+    if pending_count > 0:
+        lines.append("逐条决定后输入 /approve 执行已批准步骤，或 /deny 拒绝整份计划")
+    else:
+        lines.append("输入 /approve 批准此精确计划，或 /deny 拒绝")
     return "\n".join(lines)
+
+
+def _step_approval_label(sa: object | None) -> str:
+    if sa is None:
+        return "[Pending]"
+    status = getattr(sa, "approval", None)
+    if status is None:
+        return "[Pending]"
+    labels = {"auto": "[Auto]", "approved": "[Approved]", "rejected": "[Rejected]", "denied": "[Denied]"}
+    return labels.get(str(status.value), "[Pending]")

@@ -1,0 +1,52 @@
+version: fleetops-deny-patterns-v1
+description: "Dangerous command patterns -- denied on sight, never escalates to approval."
+local:
+  - pattern: "shutdown\\s+/s"
+    severity: critical
+    description: "System shutdown"
+  - pattern: "Stop-Computer"
+    severity: critical
+    description: "System shutdown (PowerShell)"
+  - pattern: "Restart-Computer"
+    severity: critical
+    description: "System restart (PowerShell)"
+  - pattern: "Remove-Item\\s+.+-Path\\s+C:\\\\"
+    severity: critical
+    description: "Recursive delete of C drive"
+  - pattern: "del\\s+/F\\s+/S\\s+C:\\\\"
+    severity: critical
+    description: "Force recursive delete of C drive (cmd)"
+  - pattern: "format\\s+[A-Z]:"
+    severity: critical
+    description: "Format disk"
+  - pattern: "diskpart"
+    severity: critical
+    description: "Disk partition tool"
+  - pattern: "reg\\s+delete"
+    severity: critical
+    description: "Delete registry keys"
+remote:
+  - pattern: "rm\\s+-rf\\s+/[^tm]"
+    severity: critical
+    description: "Recursive delete of root (excludes /tmp /mnt)"
+  - pattern: "shutdown\\b"
+    severity: critical
+    description: "System shutdown"
+  - pattern: "reboot\\b"
+    severity: critical
+    description: "System reboot"
+  - pattern: "mkfs\\."
+    severity: critical
+    description: "Format filesystem"
+  - pattern: "dd\\s+if=.+of=/dev/"
+    severity: critical
+    description: "Overwrite block device"
+  - pattern: ">\\s*/dev/sd"
+    severity: critical
+    description: "Redirect to disk device"
+  - pattern: "iptables\\s+-F"
+    severity: critical
+    description: "Flush firewall rules"
+  - pattern: ":(){ :|:& };:"
+    severity: critical
+    description: "Fork bomb"

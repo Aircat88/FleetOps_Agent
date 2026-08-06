@@ -12,6 +12,7 @@ from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoadError, ToolLoader
 from fleetops.tools.core.registry import DuplicateToolError, ToolRegistry
 from fleetops.tools.builtin.fleetops_request_user_input import RequestUserInputTool
+from fleetops.application.services.deny_patterns import DenyPatternMatcher
 
 
 def dependencies() -> ToolDependencies:
@@ -24,10 +25,13 @@ def dependencies() -> ToolDependencies:
         controlled_execution=ControlledExecutionService(
             object(), MemoryAuditPort(), "/home/fleetops"  # type: ignore[arg-type]
         ),
+        local_executor=object(),  # type: ignore[arg-type]
     )
+    object.__setattr__(deps, "local_deny_matcher", DenyPatternMatcher.empty())
+    return deps
 
 
-def test_real_allowlist_loads_exactly_five_frozen_tools():
+def test_real_allowlist_loads_exactly_six_frozen_tools():
     config = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
     registry = ToolLoader().load(config.tools, dependencies())
 
@@ -38,6 +42,7 @@ def test_real_allowlist_loads_exactly_five_frozen_tools():
         "linux_execute_readonly_commands",
         "linux_execute_controlled_commands",
         "calculator_calculate_expression",
+        "local_execute_command",
     }
     assert registry.snapshot().names == tuple(sorted(config.tools))
     assert {item.name for item in registry.get_llm_specs(registry.snapshot().names)} == set(config.tools)

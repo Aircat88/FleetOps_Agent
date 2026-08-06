@@ -87,3 +87,29 @@ def load_policy_config(path: Path) -> PolicyConfig:
     if not isinstance(value, dict):
         raise ValueError("policy root must be a mapping")
     return PolicyConfig.model_validate(value)
+
+class DenyPatternEntry(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pattern: str = Field(min_length=1)
+    severity: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+
+
+class DenyPatternsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: str = Field(min_length=1)
+    description: str = ""
+    local: tuple[DenyPatternEntry, ...] = ()
+    remote: tuple[DenyPatternEntry, ...] = ()
+
+
+def load_deny_patterns(path: Path) -> DenyPatternsConfig:
+    if not path.exists():
+        raise FileNotFoundError(f"deny-pattern configuration not found: {path}")
+    with path.resolve().open("r", encoding="utf-8") as stream:
+        value = yaml.safe_load(stream)
+    if not isinstance(value, dict):
+        raise ValueError("deny patterns root must be a mapping")
+    return DenyPatternsConfig.model_validate(value)

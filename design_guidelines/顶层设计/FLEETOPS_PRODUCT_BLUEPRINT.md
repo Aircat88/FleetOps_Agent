@@ -4,9 +4,9 @@
 >
 > 产品阶段：面向秋招作品的两个月 MVP
 >
-> 当前里程碑：Phase 0～3 已完成；下一阶段为 Phase 4 评测与作品化
+> 当前里程碑：Phase 4 通用智能助手与安全治理验证
 >
-> 最近更新：2026-07-27
+> 最近更新：2026-08-05
 >
 > 文档作用：统一产品定位、Agent 范式、系统边界、开发优先级和验收标准。实现如与本文冲突，应先更新本文并说明原因。
 
@@ -421,7 +421,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图与文档索引
 
-Phase 0～3 均已完成；下一阶段为 Phase 4 评测与作品化。阶段状态以本节为准，数据结构、实现步骤和验收证据只在对应具体设计文档维护。
+Phase 0～3 均已完成；当前阶段为 Phase 4 通用智能助手与安全治理验证。阶段状态以本节为准，数据结构、实现步骤和验收证据只在对应具体设计文档维护。
 
 ### 9.1 新任务阅读规则
 
@@ -438,7 +438,7 @@ Phase 0～3 均已完成；下一阶段为 Phase 4 评测与作品化。阶段�
 | Phase 2.5 后短硬化（已完成） | [nanobot 路线图第 6、12 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#6-phase-25-完成后的短硬化窗口已完成) | Context 自愈、LLM 有界重试、类型化产品事件和参考模板改造边界 |
 | Phase 3 开工前置重构（已完成） | [成熟 Agent 命令执行升级方案第 6 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-prerequisites) | Schema/Policy 分离、Shell AST、PermissionRequest、两阶段 Runtime、冻结计划、一次性授权、unknown 与低权限环境 |
 | Phase 3 受控执行（已完成） | [Phase 3 实施指南](../具体设计文档/Phase%203%20受控执行/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、[成熟方案第 7 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[Session 第 25 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#25-phase-3-如何复用-session-v1)、[nanobot 第 7 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#7-phase-3受控写操作闭环)、[OpenCode 源码研究与修复设计](../具体设计文档/Phase%203%20受控执行/OPENCODE_SOURCE_RESEARCH_AND_FLEETOPS_REMEDIATION_DESIGN_20260727.md) | 通用受控 Shell、动态精确命令、计划冻结审批、canary、恢复验证、失败/unknown 收口和全过程审计 |
-| Phase 4 评测与作品化（下一阶段） | [成熟方案第 8 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase4-evaluation)、[nanobot 第 8 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#8-phase-4评测可靠性和作品化) | 命令生成质量、安全治理、对比基线、故障注入、CLI 反馈、威胁模型和可重复评测 |
+| Phase 4 通用智能助手与安全治理验证（当前阶段） | [Phase 4 实施指南](../具体设计文档/Phase%204%20CLI%20Demo%20与故障验证/PHASE4_IMPLEMENTATION_GUIDE.md) | 本地异步执行与轮询续传、工作区边界、危险命令拦截（YAML 可配置）、逐条审批、3 个 Docker 故障远程闭环、通用任务自主执行验证 |
 | MVP 后持久化与产品化 | [成熟方案第 9 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#post-mvp-evolution)、[Session 第 26 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#26-mvp-后持久化演进)、[nanobot 第 9～12 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#9-mvp-后持久-session-与恢复) | 持久审批恢复和按协议/信任边界扩展 Patch、SQL、HTTP/API、平台 SDK；不按业务动作扩展 Tool |
 
 跨阶段文档只存放在首要责任阶段，其他阶段通过章节链接复用，不复制文件。阶段评审记录与其评审对象归档在同一目录。
@@ -452,7 +452,7 @@ Phase 0～3 均已完成；下一阶段为 Phase 4 评测与作品化。阶段�
 | Phase 2.5 与短硬化 | 已完成 | 内存 Session、统一 ToolRuntime、Context 自愈、重试和类型化事件；不做跨进程恢复 |
 | Phase 3 前置重构 | 已完成 | 写操作治理底座和开工门禁；不单独形成业务能力 |
 | Phase 3 | 已完成 | 测试环境完成一个通用受控写闭环；生产环境只读，不新增专用业务动作 Tool |
-| Phase 4 | 待开始 | 可重复故障评测、基线对比、CLI Demo、威胁模型和作品化 |
+| Phase 4 | 进行中 | 通用智能助手：本地异步执行与轮询续传、工作区边界、危险命令拦截（YAML 可配置）、逐条审批；3 个 Docker 故障验证远程受控写闭环；至少 2 个通用任务验证 Agent 需求理解与自主执行能力 |
 | MVP 后 | 待规划 | RAG、事件记忆、持久恢复和新协议能力；不得反向阻塞 MVP |
 
 ### 9.3 Phase 3 收口记录（2026-07-27）
@@ -477,8 +477,8 @@ Phase 0～3 均已完成；下一阶段为 Phase 4 评测与作品化。阶段�
 - Tool 重名启动失败；模型和正常产品路径不能绕过 ToolRuntime；Trace 关闭不影响强制 Audit。
 - 一个测试环境写操作完成计划哈希绑定的审批、canary、执行、恢复验证和写前/写后审计。
 - 状态未知动作不自动重放，审批过期或目标、参数变化会拒绝执行。
-- 8～10 个故障场景可重复注入，并有同模型、可比上下文的基线结果。
-- 核心控制流、安全策略和 Tool 合同有单元测试；SSH 和完整闭环有集成或端到端测试。
+- 本地通用任务执行（本地异步轮询 + 工作区边界 + 危险命令拦截 + 逐条审批）+ 3 个 Docker 故障远程受控写闭环。
+- 核心控制流、安全策略和 Tool 合同有单元测试；SSH 和完整闭环有集成或端到端测试。\n- 完整的 CLI Demo：通用任务（Agent 自主理解需求、拆分、执行、验证） + 故障诊断（调查→诊断→审批→修复→验证闭环）+ 人工评判。
 
 RAG、长期事故记忆、持久化恢复、Web、PostgreSQL 和 Kubernetes Tool 均不是招聘版 MVP 的完成条件。
 

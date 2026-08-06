@@ -1,0 +1,48 @@
+version: fleetops-deny-patterns-v1
+description: "Dangerous command patterns denied before execution or approval."
+
+local:
+  - pattern: "\\bshutdown(?:\\.exe)?\\b[^\\r\\n]*(?:/s|/r)"
+    severity: critical
+    description: "System shutdown or restart"
+  - pattern: "\\b(?:Stop-Computer|Restart-Computer)\\b"
+    severity: critical
+    description: "PowerShell system shutdown or restart"
+  - pattern: "\\b(?:Remove-Item|ri|rm|rmdir|del)\\b[^\\r\\n]*[A-Z]:\\\\(?:[\\\"']?\\s*$|\\s+[/-](?:s|recurse)\\b)"
+    severity: critical
+    description: "Recursive deletion at a drive root"
+  - pattern: "\\bformat(?:\\.com)?\\s+[A-Z]:"
+    severity: critical
+    description: "Disk formatting"
+  - pattern: "\\bdiskpart(?:\\.exe)?\\b"
+    severity: critical
+    description: "Disk partition modification"
+  - pattern: "\\breg(?:\\.exe)?\\s+delete\\b"
+    severity: critical
+    description: "Registry deletion"
+  - pattern: "\\bbcdedit(?:\\.exe)?\\b"
+    severity: critical
+    description: "Boot configuration modification"
+
+remote:
+  - pattern: "(?:^|[;&|]\\s*)rm\\s+-[^\\r\\n]*r[^\\r\\n]*f[^\\r\\n]*\\s+/(?:\\s|$|\\*)"
+    severity: critical
+    description: "Recursive deletion of the root filesystem"
+  - pattern: "\\b(?:shutdown|reboot|poweroff|halt)\\b"
+    severity: critical
+    description: "System shutdown or restart"
+  - pattern: "\\bmkfs(?:\\.[a-z0-9]+)?\\b"
+    severity: critical
+    description: "Filesystem formatting"
+  - pattern: "\\bdd\\s+[^\\r\\n]*of=/dev/"
+    severity: critical
+    description: "Block-device overwrite"
+  - pattern: ">\\s*/dev/(?:sd|nvme|vd)"
+    severity: critical
+    description: "Redirection to a block device"
+  - pattern: "\\biptables\\s+-F\\b"
+    severity: critical
+    description: "Firewall rule flush"
+  - pattern: ":\\(\\)\\s*\\{\\s*:\\|:&\\s*;\\s*\\}\\s*;?"
+    severity: critical
+    description: "Fork bomb"

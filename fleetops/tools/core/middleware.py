@@ -198,6 +198,7 @@ class HandlerExecutor:
                 authorization_id=authorization.authorization_id if authorization else None,
                 cancellation=run.cancellation,
                 events=run.events,
+                workspace_root=run.workspace_root,
             )
             try:
                 outcome = await asyncio.wait_for(

@@ -10,6 +10,7 @@ rules:
     target_ids: [app-01, app-02]
     command_patterns:
       - "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf restart order-service"
+      - "/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf start order-service"
     path_prefixes: [/run/fleetops, /opt/fleetops-demo, /home/fleetops]
     max_target_count: 2
     max_timeout_seconds: 30
@@ -21,6 +22,18 @@ rules:
     target_ids: [gateway-01]
     command_patterns:
       - "sudo -n /usr/sbin/nginx -s reload"
-    path_prefixes: [/usr/sbin/nginx, /home/fleetops]
+      - "sudo -n /usr/local/sbin/fleetops-restore-nginx-config"
+    path_prefixes: [/usr/sbin/nginx, /usr/local/sbin, /home/fleetops, /etc/nginx]
+    max_target_count: 1
+    max_timeout_seconds: 30
+
+  - rule_id: demo_app_permission_repair_requires_approval
+    disposition: require_approval
+    protocols: [controlled_shell]
+    service_ids: [order-service]
+    target_ids: [app-02]
+    command_patterns:
+      - "sudo -n /usr/local/sbin/fleetops-repair-app-permissions"
+    path_prefixes: [/usr/local/sbin, /home/fleetops]
     max_target_count: 1
     max_timeout_seconds: 30

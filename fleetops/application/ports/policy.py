@@ -19,6 +19,7 @@ class CapabilityProtocol(StrEnum):
     SHELL_ARGV = "shell_argv"
     CONTROLLED_SHELL = "controlled_shell"
 
+    LOCAL_SHELL = "local_shell"
 
 class EffectClass(StrEnum):
     NONE = "none"
@@ -98,6 +99,7 @@ class PermissionRequest:
     executor_version: str
     service_ids: tuple[str, ...] = ()
     inventory_snapshot_id: str | None = None
+    workspace_root: str | None = None
 
     def __post_init__(self) -> None:
         required = (

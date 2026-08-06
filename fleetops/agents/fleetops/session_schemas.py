@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponse
 from fleetops.application.ports.session_repository import SessionStatus, SessionUsage
+from fleetops.application.services.action_plan_service import ApprovalRequest
 
 
 class SessionErrorCode(StrEnum):
@@ -53,6 +54,14 @@ class SessionTurnResult(BaseModel):
     run_id: str = Field(min_length=1)
     session_status: SessionStatus
     response: FleetOpsResponse
+
+
+class SessionApprovalUpdate(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    session_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+    approval_request: ApprovalRequest
 
 
 class SessionMetadata(BaseModel):

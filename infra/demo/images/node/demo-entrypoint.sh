@@ -34,14 +34,20 @@ chmod 0644 /etc/fleetops-demo/service.conf
 
 case "$NODE_ROLE" in
     gateway)
+        install -o root -g root -m 0644 \
+            /etc/nginx/nginx.conf /run/fleetops/nginx.conf.known-good
         printf '%s\n' \
-            'fleetops ALL=(root) NOPASSWD: /usr/sbin/nginx -s reload' \
+            'fleetops ALL=(root) NOPASSWD: /usr/sbin/nginx -s reload, /usr/local/sbin/fleetops-restore-nginx-config' \
             > /etc/sudoers.d/fleetops-demo-nginx
         chmod 0440 /etc/sudoers.d/fleetops-demo-nginx
         nginx -c /etc/nginx/nginx.conf -g 'daemon off;' \
             >> /var/log/fleetops-demo/gateway.log 2>&1 &
         ;;
     application)
+        printf '%s\n' \
+            'fleetops ALL=(root) NOPASSWD: /usr/local/sbin/fleetops-repair-app-permissions' \
+            > /etc/sudoers.d/fleetops-demo-app
+        chmod 0440 /etc/sudoers.d/fleetops-demo-app
         cat > /run/fleetops/supervisord.conf <<EOF
 [unix_http_server]
 file=/run/fleetops/supervisor.sock
@@ -60,7 +66,7 @@ serverurl=unix:///run/fleetops/supervisor.sock
 [program:order-service]
 command=/usr/bin/env NODE_ID=$NODE_ID SERVICE_VERSION=${SERVICE_VERSION:-unknown} /usr/bin/python3 /opt/fleetops-demo/app.py
 autostart=true
-autorestart=true
+autorestart=false
 stdout_logfile=/var/log/fleetops-demo/order-service.log
 stderr_logfile=/var/log/fleetops-demo/order-service.log
 EOF

@@ -22,6 +22,7 @@ from fleetops.testing.fake_llm import FakeLLM
 from fleetops.testing.fake_ports import FakeRedactor, MemoryAuditPort, MemoryEvidencePort, StaticPolicy
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
+from fleetops.infrastructure.local.process_executor import LocalProcessExecutor
 from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
@@ -64,6 +65,7 @@ def build_agent(responses):
             ControlledExecutionService(
                 remote, audit, source.inventory.ssh.working_directory
             ),
+            LocalProcessExecutor(),
         ),
     )
     llm = FakeLLM(

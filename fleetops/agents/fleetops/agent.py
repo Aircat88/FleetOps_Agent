@@ -105,6 +105,7 @@ class FleetOpsAgent:
         initial_state = FleetOpsAgentState(
             query=request.query,
             environment_id=request.environment_id,
+            workspace_root=context.workspace_root,
             messages=history
             + (LLMMessage(role=LLMRole.USER, content=request.query),),
         )

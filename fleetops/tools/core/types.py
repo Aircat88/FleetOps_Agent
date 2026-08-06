@@ -362,6 +362,7 @@ class ToolExecutionContext:
     cancellation: CancellationToken | None = None
     events: EventEmitter | None = None
 
+    workspace_root: str | None = None
 
 @dataclass(frozen=True, slots=True)
 class ToolHandlerOutput:

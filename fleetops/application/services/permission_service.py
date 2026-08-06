@@ -1,12 +1,14 @@
 """Build normalized permission requests and apply the default FleetOps policy."""
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Callable, NoReturn
 
 from pathlib import PurePosixPath
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 import re
 import shlex
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
@@ -23,6 +25,14 @@ from fleetops.application.ports.policy import (
     ResourceRef,
 )
 from fleetops.application.services.inventory_service import InventoryService
+from fleetops.application.services.workspace_guard import (
+    evaluate_local_permission,
+    resolve_workspace_working_directory,
+)
+
+if TYPE_CHECKING:
+    from fleetops.application.services.deny_patterns import DenyPatternMatcher
+
 
 
 _EXECUTABLE_PATTERN = re.compile(
@@ -57,6 +67,12 @@ _PROGRAM_PATTERN_OPTIONS = {
         {"-name", "-iname", "-path", "-ipath", "-regex", "-iregex"}
     ),
 }
+_CURL_FLAG_OPTIONS = frozenset(
+    {"-f", "--fail", "--fail-with-body", "-I", "--head", "-s", "--silent", "-S", "--show-error"}
+)
+_CURL_TIMEOUT_OPTIONS = frozenset({"--connect-timeout", "--max-time"})
+_CURL_OUTPUT_OPTIONS = frozenset({"-o", "--output"})
+_CURL_WRITE_OUT_OPTIONS = frozenset({"-w", "--write-out"})
 
 
 class CapabilityAnalysisError(ValueError):
@@ -96,6 +112,7 @@ class FleetOpsPermissionRequestFactory:
         concurrency_safe: bool,
         tool_name: str,
         tool_schema_hash: str,
+        workspace_root: str | None = None,
     ) -> PermissionRequest:
         if protocol is CapabilityProtocol.SHELL_ARGV:
             clauses = self._readonly_clauses(validated_input)
@@ -105,6 +122,41 @@ class FleetOpsPermissionRequestFactory:
             clauses, service_ids, inventory_snapshot_id = self._controlled_clauses(
                 validated_input, target_ids
             )
+        elif protocol is CapabilityProtocol.LOCAL_SHELL:
+            command_text = str(getattr(validated_input, "command_text", ""))
+            pid = getattr(validated_input, "pid", None)
+            action = getattr(validated_input, "action", None) or (
+                "observe" if pid is not None else "start"
+            )
+            requested_working_directory = (
+                getattr(validated_input, "working_directory", None) or workspace_root
+            )
+            working_directory = (
+                resolve_workspace_working_directory(
+                    requested_working_directory, workspace_root
+                )
+                if requested_working_directory and workspace_root
+                else requested_working_directory
+            )
+            clauses = tuple(
+                CapabilityClause(
+                    stage=None,
+                    batch_id=None,
+                    step_id=None,
+                    target_id=target_id,
+                    effect_class=(
+                        EffectClass.READ if action == "observe" else EffectClass.WRITE
+                    ),
+                    normalized_pattern=command_text or f"local_process:{action}",
+                    path_scope=(working_directory,) if working_directory else (),
+                    timeout_seconds=timeout_seconds,
+                    working_directory=working_directory,
+                    model_declared_purpose=action,
+                )
+                for target_id in (target_ids or (None,))
+            )
+            service_ids: tuple[str, ...] = ()
+            inventory_snapshot_id = None
         else:
             effect = (
                 EffectClass.NONE
@@ -160,6 +212,7 @@ class FleetOpsPermissionRequestFactory:
             executor_version=self.executor_version,
             service_ids=service_ids,
             inventory_snapshot_id=inventory_snapshot_id,
+            workspace_root=workspace_root,
         )
 
     def _readonly_clauses(self, value: BaseModel) -> tuple[CapabilityClause, ...]:
@@ -312,8 +365,10 @@ class FleetOpsPermissionRequestFactory:
         if not _EXECUTABLE_PATTERN.fullmatch(executable):
             deny("Command executable is not an allowed binary form")
         executable_name = PurePosixPath(executable).name.lower()
-        if executable_name in _BLOCKED_EXECUTABLES:
+        if executable_name in _BLOCKED_EXECUTABLES and executable_name != "curl":
             deny("Command executable is blocked")
+        if executable_name == "curl":
+            _validate_loopback_curl(argv, deny)
         pattern_options = _PROGRAM_PATTERN_OPTIONS.get(executable_name, frozenset())
         for index, argument in enumerate(argv[1:], start=1):
             path_like = argument.startswith(("/", "./", "../"))
@@ -335,6 +390,65 @@ class FleetOpsPermissionRequestFactory:
             deny("Protected paths are forbidden")
 
 
+def _validate_loopback_curl(
+    argv: tuple[str, ...], deny: Callable[[str], NoReturn]
+) -> None:
+    """Allow bounded HTTP health reads without enabling external network access."""
+
+    reject = deny  # Keep the nested error factory used by the argv analyzer.
+    urls: list[str] = []
+    index = 1
+    while index < len(argv):
+        argument = argv[index]
+        if argument in _CURL_FLAG_OPTIONS:
+            index += 1
+            continue
+        if argument in _CURL_TIMEOUT_OPTIONS:
+            if index + 1 >= len(argv):
+                reject("Curl timeout option requires a value")
+            try:
+                timeout = float(argv[index + 1])
+            except ValueError:
+                reject("Curl timeout must be numeric")
+            if not 0 < timeout <= 30:
+                reject("Curl timeout exceeds the read-only limit")
+            index += 2
+            continue
+        if argument in _CURL_OUTPUT_OPTIONS:
+            if index + 1 >= len(argv) or argv[index + 1] not in {"-", "/dev/null"}:
+                reject("Curl output is limited to stdout or /dev/null")
+            index += 2
+            continue
+        if argument in _CURL_WRITE_OUT_OPTIONS:
+            if index + 1 >= len(argv) or argv[index + 1] != "%{http_code}":
+                reject("Curl write-out is limited to the HTTP status code")
+            index += 2
+            continue
+        if argument.startswith(("http://", "https://")):
+            urls.append(argument)
+            index += 1
+            continue
+        reject("Curl option is not allowed for read-only health checks")
+
+    if len(urls) != 1:
+        reject("Curl health checks require exactly one URL")
+    parsed = urlsplit(urls[0])
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+    ):
+        reject("Curl is limited to unauthenticated loopback HTTP reads")
+    try:
+        port = parsed.port
+    except ValueError:
+        reject("Curl URL port is invalid")
+    if port is not None and not 1 <= port <= 65535:
+        reject("Curl URL port is invalid")
+
+
 class FleetOpsPolicy:
     def __init__(
         self,
@@ -344,6 +458,8 @@ class FleetOpsPolicy:
         version: str = "fleetops-command-policy-v4",
         allowed_actor_ids: frozenset[str] | None = None,
         rules: tuple[CommandPolicyRule, ...] = (),
+        deny_matcher: "DenyPatternMatcher | None" = None,
+        local_deny_matcher: "DenyPatternMatcher | None" = None,
     ) -> None:
         self._environment_id = environment_id
         self._environment_kind = (
@@ -354,6 +470,8 @@ class FleetOpsPolicy:
         self.version = version
         self._allowed_actor_ids = allowed_actor_ids
         self._rules = rules
+        self._deny_matcher = deny_matcher
+        self._local_deny_matcher = local_deny_matcher
 
     async def evaluate(self, request: PermissionRequest) -> PolicyDecision:
         if request.environment_id != self._environment_id:
@@ -362,6 +480,19 @@ class FleetOpsPolicy:
             return self._deny("actor_denied", "Actor is not allowed")
         if any(clause.effect_class is EffectClass.UNKNOWN for clause in request.clauses):
             return self._deny("unknown_effect", "Command effect could not be determined")
+        # Deny pattern check for remote shell commands
+        if self._deny_matcher is not None and request.protocol.value in ("controlled_shell", "shell_argv"):
+            for clause in request.clauses:
+                denied = self._deny_matcher.check(clause.normalized_pattern)
+                if denied is not None:
+                    return self._deny(
+                        "dangerous_command_blocked",
+                        f"Dangerous command blocked: {denied[1]}",
+                        clause,
+                    )
+        if request.protocol is CapabilityProtocol.LOCAL_SHELL:
+            return self._evaluate_local(request)
+
         write_clauses = tuple(
             clause for clause in request.clauses
             if clause.effect_class is EffectClass.WRITE
@@ -377,6 +508,7 @@ class FleetOpsPolicy:
                 "governed_read",
                 "Normalized read-only capability is allowed",
             )
+
         if request.protocol is not CapabilityProtocol.CONTROLLED_SHELL:
             return self._deny("write_disabled", "Write capabilities are disabled")
         if self._environment_kind != "test":
@@ -437,6 +569,52 @@ class FleetOpsPolicy:
             "controlled_plan_requires_approval",
             "Exact controlled plan requires approval",
             tuple(dict.fromkeys(matched_ids)),
+        )
+
+    def _evaluate_local(self, request: PermissionRequest) -> PolicyDecision:
+        if self._environment_kind != "test":
+            return self._deny("production_write_denied", "Production writes are denied")
+        clause = request.clauses[0]
+        action = clause.model_declared_purpose or "start"
+        if action == "observe":
+            return PolicyDecision(
+                PolicyDisposition.ALLOW,
+                "owned_process_observation",
+                "Observation of a session-owned process is allowed",
+            )
+        if action == "kill":
+            return PolicyDecision(
+                PolicyDisposition.ALLOW,
+                "owned_process_termination",
+                "Termination of a session-owned process is allowed",
+            )
+        if self._local_deny_matcher is not None:
+            denied = self._local_deny_matcher.check(clause.normalized_pattern)
+            if denied is not None:
+                return self._deny(
+                    "dangerous_command_blocked",
+                    f"Dangerous command blocked: {denied[1]}",
+                )
+        if not request.workspace_root or not clause.working_directory:
+            return self._deny(
+                "workspace_required", "Local command execution requires a workspace"
+            )
+        disposition = evaluate_local_permission(
+            clause.normalized_pattern,
+            clause.working_directory,
+            request.workspace_root,
+        )
+        if disposition == "require_approval":
+            return PolicyDecision(
+                PolicyDisposition.REQUIRE_APPROVAL,
+                "workspace_boundary_requires_approval",
+                "Local command may write outside the workspace",
+                ("workspace_boundary",),
+            )
+        return PolicyDecision(
+            PolicyDisposition.ALLOW,
+            "workspace_write_allowed",
+            "Local command is confined to the active workspace",
         )
 
     @staticmethod

@@ -106,6 +106,9 @@ class SessionLifecycleAuditRecord(BaseModel):
         "actor_mismatch_rejected",
         "action_plan_approved",
         "action_plan_denied",
+        "action_plan_step_approved",
+        "action_plan_step_rejected",
+        "workspace_changed",
     ]
     occurred_at: datetime
     session_id: str = Field(min_length=1)

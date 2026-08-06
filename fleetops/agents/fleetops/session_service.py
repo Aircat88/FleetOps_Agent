@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 import logging
+from pathlib import Path
 from secrets import token_urlsafe
 from typing import Awaitable, Mapping, Protocol
 
@@ -20,6 +21,7 @@ from fleetops.agents.fleetops.schemas import (
 )
 from fleetops.agents.fleetops.session_schemas import (
     SessionErrorCode,
+    SessionApprovalUpdate,
     SessionMetadata,
     SessionServiceError,
     SessionTurnResult,
@@ -37,7 +39,10 @@ from fleetops.application.ports.session_repository import (
     SessionStatus,
     SessionUsage,
 )
-from fleetops.application.services.action_plan_service import ApprovalError
+from fleetops.application.services.action_plan_service import (
+    ApprovalError,
+    StepApprovalStatus,
+)
 
 
 DEFAULT_SESSION_IDLE_TTL = timedelta(minutes=30)
@@ -83,6 +88,7 @@ class FleetOpsSessionService:
         )
         self._run_observer = run_observer
         self._expired_audited: set[str] = set()
+        self._approval_update_lock = asyncio.Lock()
 
     async def start_session(
         self,
@@ -90,6 +96,7 @@ class FleetOpsSessionService:
         query: str,
         environment_id: str,
         actor_id: str,
+        workspace_root: str | None = None,
     ) -> SessionTurnResult:
         self._require_nonblank(query, "query")
         self._require_nonblank(environment_id, "environment_id")
@@ -128,6 +135,7 @@ class FleetOpsSessionService:
             context = self._context_factory(
                 actor_id, spec, record.session_id, record.revision
             )
+            context.workspace_root = workspace_root
         except Exception as exc:
             await self._mark_claim_failed(record)
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
@@ -178,6 +186,7 @@ class FleetOpsSessionService:
             context = self._context_factory(
                 actor_id, spec, claimed.session_id, claimed.revision
             )
+            context.workspace_root = record.state.workspace_root
         except Exception as exc:
             await self._mark_claim_failed(claimed)
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
@@ -198,50 +207,67 @@ class FleetOpsSessionService:
     ) -> SessionTurnResult:
         """Approve one exact pending plan and start a deterministic Run B."""
 
-        record = await self._require_approval_record(
-            session_id=session_id,
-            plan_id=plan_id,
-            action_plan_hash=action_plan_hash,
-            actor_id=actor_id,
-            expected_revision=expected_revision,
-        )
-        assert record.state is not None
-        request = record.state.awaiting_approval
-        assert request is not None
-        now = self._now()
-        claimed = replace(
-            record,
-            status=SessionStatus.RUNNING,
-            revision=record.revision + 1,
-            updated_at=now,
-            expires_at=now + self._idle_ttl,
-        )
-        if not await self._repository.compare_and_set(
-            claimed, expected_revision=record.revision
-        ):
-            current = await self._require_record(session_id)
-            await self._reject_stale(current, actor_id)
-        try:
-            approval, authorization = await self._agent.runtime.tools.approve_plan(
-                request.plan,
-                actor_id=actor_id,
+        async with self._approval_update_lock:
+            record = await self._require_approval_record(
+                session_id=session_id,
+                plan_id=plan_id,
                 action_plan_hash=action_plan_hash,
-                session_revision=request.plan.session_revision,
+                actor_id=actor_id,
+                expected_revision=expected_revision,
             )
-            await self._audit_lifecycle("action_plan_approved", claimed)
-            spec = self._spec_from_record(claimed)
-            context = self._context_factory(
-                actor_id, spec, claimed.session_id, claimed.revision
+            assert record.state is not None
+            request = record.state.awaiting_approval
+            assert request is not None
+            decisions = request.plan.step_approvals
+            if any(
+                item.approval is StepApprovalStatus.PENDING for item in decisions
+            ) or (
+                decisions
+                and not any(
+                    item.approval
+                    in {
+                        StepApprovalStatus.AUTO_APPROVED,
+                        StepApprovalStatus.USER_APPROVED,
+                    }
+                    for item in decisions
+                )
+            ):
+                raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH)
+            now = self._now()
+            claimed = replace(
+                record,
+                status=SessionStatus.RUNNING,
+                revision=record.revision + 1,
+                updated_at=now,
+                expires_at=now + self._idle_ttl,
             )
-        except ApprovalError as exc:
-            await self._mark_claim_failed(claimed)
-            raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
-        except SessionServiceError:
-            await self._mark_claim_failed(claimed)
-            raise
-        except Exception as exc:
-            await self._mark_claim_failed(claimed)
-            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
+            if not await self._repository.compare_and_set(
+                claimed, expected_revision=record.revision
+            ):
+                current = await self._require_record(session_id)
+                await self._reject_stale(current, actor_id)
+            try:
+                approval, authorization = await self._agent.runtime.tools.approve_plan(
+                    request.plan,
+                    actor_id=actor_id,
+                    action_plan_hash=action_plan_hash,
+                    session_revision=request.plan.session_revision,
+                )
+                await self._audit_lifecycle("action_plan_approved", claimed)
+                spec = self._spec_from_record(claimed)
+                context = self._context_factory(
+                    actor_id, spec, claimed.session_id, claimed.revision
+                )
+                context.workspace_root = record.state.workspace_root
+            except ApprovalError as exc:
+                await self._mark_claim_failed(claimed)
+                raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
+            except SessionServiceError:
+                await self._mark_claim_failed(claimed)
+                raise
+            except Exception as exc:
+                await self._mark_claim_failed(claimed)
+                raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
         return await self._execute_claimed(
             claimed,
             context,
@@ -261,52 +287,192 @@ class FleetOpsSessionService:
     ) -> SessionMetadata:
         """Deny one exact pending plan without treating chat text as approval."""
 
-        record = await self._require_approval_record(
-            session_id=session_id,
-            plan_id=plan_id,
-            action_plan_hash=action_plan_hash,
-            actor_id=actor_id,
-            expected_revision=expected_revision,
-        )
-        assert record.state is not None
-        request = record.state.awaiting_approval
-        assert request is not None
-        try:
-            await self._agent.runtime.tools.deny_plan(
-                request.plan,
-                actor_id=actor_id,
+        async with self._approval_update_lock:
+            record = await self._require_approval_record(
+                session_id=session_id,
+                plan_id=plan_id,
                 action_plan_hash=action_plan_hash,
-                session_revision=request.plan.session_revision,
+                actor_id=actor_id,
+                expected_revision=expected_revision,
             )
-        except ApprovalError as exc:
-            raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
-        now = self._now()
-        state = record.state.model_copy(
-            update={
-                "awaiting_approval": None,
-                "response": FleetOpsResponse(
-                    status=FleetOpsResponseStatus.ANSWERED,
-                    answer="Action plan was denied.",
-                    evidence_refs=record.state.evidence_refs,
-                    capability_observations=record.state.capability_observations,
-                ),
-            }
-        )
-        denied = replace(
-            record,
-            state=state,
-            status=SessionStatus.OPEN,
-            revision=record.revision + 1,
-            updated_at=now,
-            expires_at=now + self._idle_ttl,
-        )
-        if not await self._repository.compare_and_set(
-            denied, expected_revision=record.revision
-        ):
-            current = await self._require_record(session_id)
-            await self._reject_stale(current, actor_id)
-        await self._audit_lifecycle("action_plan_denied", denied)
-        return self._metadata(denied)
+            assert record.state is not None
+            request = record.state.awaiting_approval
+            assert request is not None
+            try:
+                await self._agent.runtime.tools.deny_plan(
+                    request.plan,
+                    actor_id=actor_id,
+                    action_plan_hash=action_plan_hash,
+                    session_revision=request.plan.session_revision,
+                )
+            except ApprovalError as exc:
+                raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
+            now = self._now()
+            state = record.state.model_copy(
+                update={
+                    "awaiting_approval": None,
+                    "response": FleetOpsResponse(
+                        status=FleetOpsResponseStatus.ANSWERED,
+                        answer="Action plan was denied.",
+                        evidence_refs=record.state.evidence_refs,
+                        capability_observations=record.state.capability_observations,
+                    ),
+                }
+            )
+            denied = replace(
+                record,
+                state=state,
+                status=SessionStatus.OPEN,
+                revision=record.revision + 1,
+                updated_at=now,
+                expires_at=now + self._idle_ttl,
+            )
+            if not await self._repository.compare_and_set(
+                denied, expected_revision=record.revision
+            ):
+                current = await self._require_record(session_id)
+                await self._reject_stale(current, actor_id)
+            await self._audit_lifecycle("action_plan_denied", denied)
+            return self._metadata(denied)
+
+    async def decide_action_step(
+        self,
+        *,
+        session_id: str,
+        plan_id: str,
+        action_plan_hash: str,
+        step_id: str,
+        approved: bool,
+        actor_id: str,
+        expected_revision: int,
+    ) -> SessionApprovalUpdate:
+        """Record one step decision while retaining the frozen plan."""
+
+        self._require_nonblank(step_id, "step_id")
+        async with self._approval_update_lock:
+            record = await self._require_approval_record(
+                session_id=session_id,
+                plan_id=plan_id,
+                action_plan_hash=action_plan_hash,
+                actor_id=actor_id,
+                expected_revision=expected_revision,
+            )
+            assert record.state is not None
+            request = record.state.awaiting_approval
+            assert request is not None
+            try:
+                decisions = await self._agent.runtime.tools.decide_plan_step(
+                    request.plan,
+                    step_id=step_id,
+                    approved=approved,
+                    actor_id=actor_id,
+                    action_plan_hash=action_plan_hash,
+                    session_revision=request.plan.session_revision,
+                )
+            except ApprovalError as exc:
+                raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
+            plan = request.plan.model_copy(update={"step_approvals": decisions})
+            updated_request = request.model_copy(update={"plan": plan})
+            response = FleetOpsResponse(
+                status=FleetOpsResponseStatus.NEEDS_APPROVAL,
+                approval_request=updated_request,
+                evidence_refs=record.state.evidence_refs,
+                capability_observations=record.state.capability_observations,
+            )
+            state = record.state.model_copy(
+                update={
+                    "awaiting_approval": updated_request,
+                    "response": response,
+                }
+            )
+            now = self._now()
+            updated = replace(
+                record,
+                state=state,
+                revision=record.revision + 1,
+                updated_at=now,
+                expires_at=now + self._idle_ttl,
+            )
+            if not await self._repository.compare_and_set(
+                updated, expected_revision=record.revision
+            ):
+                current = await self._require_record(session_id)
+                await self._reject_stale(current, actor_id)
+            await self._audit_lifecycle(
+                "action_plan_step_approved" if approved else "action_plan_step_rejected",
+                updated,
+            )
+            return SessionApprovalUpdate(
+                session_id=session_id,
+                revision=updated.revision,
+                approval_request=updated_request,
+            )
+
+    async def set_workspace(
+        self,
+        *,
+        session_id: str,
+        workspace_root: str,
+        actor_id: str,
+        expected_revision: int,
+    ) -> SessionMetadata:
+        """Switch workspace and invalidate any plan frozen under the old root."""
+
+        path = Path(workspace_root)
+        if not path.is_absolute() or not path.is_dir():
+            raise ValueError("workspace_root must be an existing absolute directory")
+        resolved = str(path.resolve())
+        async with self._approval_update_lock:
+            record = await self._require_record(session_id)
+            await self._require_actor(record, actor_id)
+            if record.revision != expected_revision:
+                await self._reject_stale(record, actor_id)
+            if record.status is SessionStatus.RUNNING:
+                raise SessionServiceError(SessionErrorCode.BUSY)
+            if record.status in {SessionStatus.CLOSED, SessionStatus.EXPIRED, SessionStatus.FAILED}:
+                raise SessionServiceError(SessionErrorCode.CLOSED)
+            if record.state is None:
+                raise SessionServiceError(SessionErrorCode.STATE_MISSING)
+            pending = record.state.awaiting_approval
+            if pending is not None:
+                try:
+                    await self._agent.runtime.tools.deny_plan(
+                        pending.plan,
+                        actor_id=actor_id,
+                        action_plan_hash=pending.action_plan_hash,
+                        session_revision=pending.plan.session_revision,
+                    )
+                except ApprovalError as exc:
+                    raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
+            response = FleetOpsResponse(
+                status=FleetOpsResponseStatus.ANSWERED,
+                answer=f"Workspace changed to {resolved}",
+                evidence_refs=record.state.evidence_refs,
+                capability_observations=record.state.capability_observations,
+            )
+            state = record.state.model_copy(
+                update={
+                    "workspace_root": resolved,
+                    "awaiting_approval": None,
+                    "response": response,
+                }
+            )
+            now = self._now()
+            updated = replace(
+                record,
+                state=state,
+                status=SessionStatus.OPEN,
+                revision=record.revision + 1,
+                updated_at=now,
+                expires_at=now + self._idle_ttl,
+            )
+            if not await self._repository.compare_and_set(
+                updated, expected_revision=record.revision
+            ):
+                current = await self._require_record(session_id)
+                await self._reject_stale(current, actor_id)
+            await self._audit_lifecycle("workspace_changed", updated)
+            return self._metadata(updated)
 
     async def get_session(
         self,

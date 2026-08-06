@@ -10,9 +10,17 @@ from types import SimpleNamespace
 import pytest
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponse, FleetOpsResponseStatus
-from fleetops.agents.fleetops.session_schemas import SessionTurnResult
+from fleetops.agents.fleetops.session_schemas import (
+    SessionApprovalUpdate,
+    SessionTurnResult,
+)
 from fleetops.application.ports.session_repository import SessionStatus
-from fleetops.application.services.action_plan_service import ActionPlan, ApprovalRequest
+from fleetops.application.services.action_plan_service import (
+    ActionPlan,
+    ApprovalRequest,
+    StepApproval,
+    StepApprovalStatus,
+)
 from fleetops.console.cli import PROGRAM_NAME, _parser, _startup_menu
 from fleetops.console.display import ConsoleIO, ConsoleTracePrinter, ObservedLLM, render_action_plan
 from fleetops.console.session import CONSOLE_ACTOR_ID, ConsoleExit, OperatorSession
@@ -102,13 +110,17 @@ def _turn(response: FleetOpsResponse, revision: int) -> SessionTurnResult:
 
 
 class FakeSessions:
-    def __init__(self) -> None:
+    def __init__(self, plan: ActionPlan | None = None) -> None:
         self.revision = 2
+        self.plan = plan or _plan()
         self.approved = []
+        self.step_decisions = []
         self.denied = []
         self.closed = []
 
-    async def start_session(self, *, query, environment_id, actor_id):
+    async def start_session(
+        self, *, query, environment_id, actor_id, workspace_root=None
+    ):
         assert (query, environment_id, actor_id) == (
             "restart order-service",
             "demo",
@@ -117,7 +129,7 @@ class FakeSessions:
         return _turn(
             FleetOpsResponse(
                 status=FleetOpsResponseStatus.NEEDS_APPROVAL,
-                approval_request=ApprovalRequest(plan=_plan()),
+                approval_request=ApprovalRequest(plan=self.plan),
             ),
             self.revision,
         )
@@ -127,13 +139,34 @@ class FakeSessions:
 
     async def approve_action(self, **kwargs):
         self.approved.append(kwargs)
-        self.revision = 4
+        self.revision += 2
         return _turn(
             FleetOpsResponse(
                 status=FleetOpsResponseStatus.ANSWERED,
                 answer="controlled execution completed",
             ),
             self.revision,
+        )
+
+    async def decide_action_step(self, **kwargs):
+        self.step_decisions.append(kwargs)
+        status = (
+            StepApprovalStatus.USER_APPROVED
+            if kwargs["approved"]
+            else StepApprovalStatus.USER_REJECTED
+        )
+        decisions = tuple(
+            item.model_copy(update={"approval": status})
+            if item.step_id == kwargs["step_id"]
+            else item
+            for item in self.plan.step_approvals
+        )
+        self.plan = self.plan.model_copy(update={"step_approvals": decisions})
+        self.revision += 1
+        return SessionApprovalUpdate(
+            session_id="session-1",
+            revision=self.revision,
+            approval_request=ApprovalRequest(plan=self.plan),
         )
 
     async def deny_action(self, **kwargs):
@@ -185,8 +218,8 @@ def test_action_plan_renderer_shows_exact_frozen_plan():
     plan = _plan()
     rendered = render_action_plan(plan)
     assert "批次 1（canary）" in rendered
-    assert "command: exact command --arg" in rendered
-    assert "cwd: /home/fleetops" in rendered
+    assert "exact command --arg" in rendered
+    assert "/home/fleetops" in rendered
     assert '"argv":["pgrep","-x","service"]' in rendered
     assert f"hash: {plan.action_plan_hash}" in rendered
 
@@ -212,7 +245,7 @@ async def test_operator_session_approves_exact_plan_and_prints_history():
     assert approved["expected_revision"] == 2
     assert sessions.closed[0]["expected_revision"] == 4
     output = stream.getvalue()
-    assert "输入 /approve 批准此精确计划" in output
+    assert "/approve" in output
     assert "controlled execution completed" in output
     assert "You> /approve" in output
     assert "FleetOps> controlled execution completed" in output
@@ -232,6 +265,47 @@ async def test_operator_session_denies_exact_plan_without_execution():
     assert len(sessions.denied) == 1
     assert sessions.approved == []
     assert sessions.closed[0]["expected_revision"] == 3
+
+
+@pytest.mark.asyncio
+async def test_operator_session_records_each_step_decision_before_execution():
+    plan = _plan().model_copy(
+        update={
+            "step_approvals": (
+                StepApproval(
+                    step_id="restart-app-01",
+                    batch_id="canary",
+                    approval=StepApprovalStatus.PENDING,
+                ),
+                StepApproval(
+                    step_id="restart-app-02",
+                    batch_id="rollout",
+                    approval=StepApprovalStatus.PENDING,
+                ),
+            )
+        }
+    )
+    sessions = FakeSessions(plan)
+    choices = iter(
+        (
+            "restart order-service",
+            "/approve-step 1",
+            "/reject-step 2",
+            "/approve",
+            "/back",
+        )
+    )
+    result = await OperatorSession(
+        SimpleNamespace(sessions=sessions),
+        ConsoleIO(StringIO(), input_fn=lambda _: next(choices)),
+        environment_id="demo",
+    ).run()
+
+    assert result is ConsoleExit.MENU
+    assert [item["approved"] for item in sessions.step_decisions] == [True, False]
+    assert [item["expected_revision"] for item in sessions.step_decisions] == [2, 3]
+    assert sessions.approved[0]["expected_revision"] == 4
+    assert sessions.closed[0]["expected_revision"] == 6
 
 
 @pytest.mark.asyncio

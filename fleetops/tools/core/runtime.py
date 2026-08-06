@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 
@@ -14,6 +14,7 @@ from fleetops.agent_runtime.run_context import RunContext
 from fleetops.application.ports.audit import AuditEvent, AuditPort
 from fleetops.application.ports.evidence import EvidencePort
 from fleetops.application.ports.policy import (
+    CapabilityProtocol,
     PermissionRequest,
     PolicyDisposition,
     PolicyEvaluator,
@@ -28,6 +29,7 @@ from fleetops.application.services.action_plan_service import (
     ApprovalRequest,
     ApprovalService,
     ExecutionAuthorization,
+    StepApprovalStatus,
 )
 from fleetops.application.services.permission_service import (
     CapabilityAnalysisError,
@@ -199,6 +201,25 @@ class ToolRuntime:
             session_revision=session_revision,
         )
 
+    async def decide_plan_step(
+        self,
+        plan: ActionPlan,
+        *,
+        step_id: str,
+        approved: bool,
+        actor_id: str,
+        action_plan_hash: str,
+        session_revision: int,
+    ):
+        return await self._approvals.decide_step(
+            plan,
+            step_id=step_id,
+            approved=approved,
+            actor_id=actor_id,
+            action_plan_hash=action_plan_hash,
+            session_revision=session_revision,
+        )
+
     async def execute_authorized_plan(
         self,
         plan: ActionPlan,
@@ -279,20 +300,92 @@ class ToolRuntime:
                 ToolErrorCategory.INTERNAL,
                 "Mandatory authorization audit failed; authorization was consumed",
             )
+        execution_input, execution_targets = self._authorized_input(
+            validated, target_ids, authorization
+        )
         prepared = PreparedExecution(
             intent,
             validated.registration,
-            validated.input,
-            target_ids,
+            execution_input,
+            execution_targets,
             permission,
             digest,
         )
-        return await self._execute_prepared(
+        outcome = await self._execute_prepared(
             prepared,
             context,
             plan=plan,
             approval=approval,
             authorization=authorization,
+        )
+        if any(
+            item.approval is StepApprovalStatus.USER_REJECTED
+            for item in authorization.step_approvals
+        ) and outcome.result.status is ToolStatus.SUCCESS:
+            outcome = replace(
+                outcome,
+                result=replace(
+                    outcome.result,
+                    status=ToolStatus.PARTIAL,
+                    summary=f"{outcome.result.summary} Some steps were rejected and skipped.",
+                ),
+            )
+        return outcome
+
+    @staticmethod
+    def _authorized_input(
+        validated: _ValidatedCall,
+        target_ids: tuple[str, ...],
+        authorization: ExecutionAuthorization,
+    ) -> tuple[BaseModel, tuple[str, ...]]:
+        approvals = authorization.step_approvals
+        if not approvals or validated.registration.definition.protocol is CapabilityProtocol.LOCAL_SHELL:
+            return validated.input, target_ids
+        approved_ids = {
+            item.step_id
+            for item in approvals
+            if item.approval
+            in {StepApprovalStatus.AUTO_APPROVED, StepApprovalStatus.USER_APPROVED}
+        }
+        payload = validated.input.model_dump(mode="json")
+        batches = payload.get("batches")
+        if not isinstance(batches, list):
+            return validated.input, target_ids
+        kept_batches = []
+        kept_targets: list[str] = []
+        for batch in batches:
+            if not isinstance(batch, dict):
+                continue
+            writes = [
+                step
+                for step in batch.get("write_steps", [])
+                if isinstance(step, dict) and step.get("step_id") in approved_ids
+            ]
+            if not writes:
+                continue
+            active_targets = tuple(
+                dict.fromkeys(str(step["target_id"]) for step in writes)
+            )
+            verifications = [
+                step
+                for step in batch.get("verification_steps", [])
+                if isinstance(step, dict) and step.get("target_id") in active_targets
+            ]
+            kept_batches.append(
+                {
+                    **batch,
+                    "target_ids": list(active_targets),
+                    "write_steps": writes,
+                    "verification_steps": verifications,
+                }
+            )
+            kept_targets.extend(active_targets)
+        payload["batches"] = kept_batches
+        if "target_ids" in payload:
+            payload["target_ids"] = list(dict.fromkeys(kept_targets))
+        return (
+            validated.registration.definition.input_model.model_validate(payload),
+            tuple(dict.fromkeys(kept_targets)),
         )
 
     def _validate(
@@ -494,7 +587,10 @@ class ToolRuntime:
             return await self._await_approval(
                 call, target_ids, digest, permission, decision, run
             )
-        if not definition.read_only:
+        if (
+            not definition.read_only
+            and permission.protocol is not CapabilityProtocol.LOCAL_SHELL
+        ):
             return await self._deny_prepared(
                 intent,
                 run,
@@ -526,6 +622,7 @@ class ToolRuntime:
             concurrency_safe=definition.concurrency_safe,
             tool_name=definition.name,
             tool_schema_hash=definition.schema_hash,
+            workspace_root=run.workspace_root,
         )
 
     async def _await_approval(

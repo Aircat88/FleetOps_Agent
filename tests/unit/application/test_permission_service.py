@@ -1,3 +1,6 @@
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
 from fleetops.application.ports.policy import (
@@ -16,6 +19,7 @@ from fleetops.application.services.permission_service import (
     FleetOpsPermissionRequestFactory,
     FleetOpsPolicy,
 )
+from fleetops.config.policy import load_policy_config
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.tools.builtin.linux_execute_readonly_commands import (
     ExecuteReadOnlyCommandsInput,
@@ -97,6 +101,90 @@ async def test_actor_rule_is_fail_closed():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target_id", "service_id", "command", "expected_rule"),
+    (
+        (
+            "app-02",
+            "order-service",
+            "sudo -n /usr/local/sbin/fleetops-repair-app-permissions",
+            "demo_app_permission_repair_requires_approval",
+        ),
+        (
+            "gateway-01",
+            "gateway-service",
+            "sudo -n /usr/local/sbin/fleetops-restore-nginx-config",
+            "demo_gateway_nginx_requires_approval",
+        ),
+    ),
+)
+async def test_demo_recovery_helpers_match_exact_approval_rules(
+    target_id, service_id, command, expected_rule
+):
+    config = load_policy_config(Path("config/policies/demo.yaml"))
+    policy = FleetOpsPolicy(
+        config.environment_id,
+        environment_kind=config.environment_kind,
+        version=config.version,
+        allowed_actor_ids=config.allowed_actor_ids,
+        rules=config.command_rules(),
+    )
+    base = request(actor="fleetops-console", effect=EffectClass.WRITE)
+    clause = replace(
+        base.clauses[0],
+        target_id=target_id,
+        normalized_pattern=command,
+        path_scope=("/usr/local/sbin", "/home/fleetops"),
+        working_directory="/home/fleetops",
+    )
+    permission = replace(
+        base,
+        resources=(ResourceRef(ResourceKind.HOST, target_id),),
+        target_ids=(target_id,),
+        clauses=(clause,),
+        service_ids=(service_id,),
+    )
+
+    decision = await policy.evaluate(permission)
+
+    assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
+    assert decision.matched_rule_ids == (expected_rule,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ("start", "restart"))
+async def test_demo_order_service_lifecycle_commands_require_approval(verb):
+    config = load_policy_config(Path("config/policies/demo.yaml"))
+    policy = FleetOpsPolicy(
+        config.environment_id,
+        environment_kind=config.environment_kind,
+        version=config.version,
+        allowed_actor_ids=config.allowed_actor_ids,
+        rules=config.command_rules(),
+    )
+    base = request(actor="fleetops-console", effect=EffectClass.WRITE)
+    clause = replace(
+        base.clauses[0],
+        normalized_pattern=(
+            f"/usr/bin/supervisorctl -c /run/fleetops/supervisord.conf {verb} order-service"
+        ),
+        path_scope=("/run/fleetops", "/home/fleetops"),
+        working_directory="/home/fleetops",
+    )
+    permission = replace(
+        base,
+        clauses=(clause,),
+        actor_id="fleetops-console",
+        service_ids=("order-service",),
+    )
+
+    decision = await policy.evaluate(permission)
+
+    assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
+    assert decision.matched_rule_ids == ("demo_order_supervisor_requires_approval",)
+
+
+@pytest.mark.asyncio
 async def test_declarative_deny_wins_over_matching_approval_rule():
     approval = CommandPolicyRule(
         "approval",
@@ -166,3 +254,39 @@ def test_direct_argv_allows_program_owned_find_patterns():
     )
 
     assert permission.clauses[0].normalized_pattern
+
+
+def test_direct_argv_allows_bounded_loopback_http_health_check():
+    permission = _build_readonly_argv(
+        (
+            "/usr/bin/curl",
+            "--fail",
+            "--silent",
+            "--max-time",
+            "5",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{http_code}",
+            "http://127.0.0.1:8080/health",
+        )
+    )
+
+    assert permission.clauses[0].normalized_pattern
+
+
+@pytest.mark.parametrize(
+    "argv",
+    (
+        ("curl", "--silent", "https://api.example.com/health"),
+        ("curl", "--location", "http://127.0.0.1:8080/health"),
+        ("curl", "--output", "result.txt", "http://127.0.0.1:8080/health"),
+        ("curl", "--write-out", "%{url_effective}", "http://127.0.0.1:8080/health"),
+        ("curl", "--max-time", "31", "http://localhost:8080/health"),
+    ),
+)
+def test_direct_argv_rejects_unsafe_curl_forms(argv):
+    with pytest.raises(CapabilityAnalysisError) as caught:
+        _build_readonly_argv(argv)
+
+    assert caught.value.code == "command_not_allowed"

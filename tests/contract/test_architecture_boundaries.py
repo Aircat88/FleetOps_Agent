@@ -106,6 +106,7 @@ def test_concrete_tools_do_not_import_each_other_and_have_one_factory_each():
         "linux_execute_readonly_commands",
         "linux_execute_controlled_commands",
         "calculator_calculate_expression",
+        "local_execute_command",
     }
     for path in modules:
         source = path.read_text(encoding="utf-8")

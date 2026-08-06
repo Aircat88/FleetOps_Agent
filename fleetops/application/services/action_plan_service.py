@@ -13,7 +13,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from fleetops.application.ports.policy import PermissionRequest, PolicyDecision
+from fleetops.application.ports.policy import (
+    EffectClass,
+    PermissionRequest,
+    PolicyDecision,
+)
 
 
 def _utc_now() -> datetime:
@@ -27,6 +31,26 @@ def _stable_json(value: Any) -> str:
         separators=(",", ":"),
         ensure_ascii=False,
     )
+
+
+
+
+class StepApprovalStatus(StrEnum):
+    PENDING = "pending"
+    AUTO_APPROVED = "auto"
+    USER_APPROVED = "approved"
+    USER_REJECTED = "rejected"
+    DENIED = "denied"
+
+
+class StepApproval(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    step_id: str = Field(min_length=1)
+    batch_id: str = Field(min_length=1)
+    approval: StepApprovalStatus
+    reason: str = ""
+    actor_id: str | None = None
 
 
 class ActionPlan(BaseModel):
@@ -55,6 +79,7 @@ class ActionPlan(BaseModel):
     policy_rule_ids: tuple[str, ...] = Field(min_length=1)
     policy_disposition: str = Field(default="require_approval", pattern="^require_approval$")
     action_plan_hash: str = Field(min_length=64, max_length=64)
+    step_approvals: tuple[StepApproval, ...] = ()
 
     @field_validator("created_at", "expires_at")
     @classmethod
@@ -64,7 +89,7 @@ class ActionPlan(BaseModel):
         return value
 
     def hash_payload(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude={"action_plan_hash"})
+        return self.model_dump(mode="json", exclude={"action_plan_hash", "step_approvals"})
 
 
 class ApprovalDecision(StrEnum):
@@ -78,6 +103,7 @@ class ApprovalRecord(BaseModel):
     approval_id: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
     action_plan_hash: str = Field(min_length=64, max_length=64)
+    step_approvals: tuple[StepApproval, ...] = ()
     actor_id: str = Field(min_length=1)
     environment_id: str = Field(min_length=1)
     session_id: str = Field(min_length=1)
@@ -100,6 +126,7 @@ class ExecutionAuthorization(BaseModel):
     approval_id: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
     action_plan_hash: str = Field(min_length=64, max_length=64)
+    step_approvals: tuple[StepApproval, ...] = ()
     actor_id: str = Field(min_length=1)
     environment_id: str = Field(min_length=1)
     session_id: str = Field(min_length=1)
@@ -176,6 +203,16 @@ class ActionPlanService:
     ) -> ActionPlan:
         now = self._clock().astimezone(timezone.utc)
         permission_snapshot = self.permission_snapshot(permission)
+        step_approvals = tuple(
+            StepApproval(
+                step_id=clause.step_id or source_call_id,
+                batch_id=clause.batch_id or "local",
+                approval=StepApprovalStatus.PENDING,
+                reason=decision.reason_code,
+            )
+            for clause in permission.clauses
+            if clause.effect_class is EffectClass.WRITE
+        )
         payload = dict(
             plan_id=self._id_factory(),
             plan_version=self.version,
@@ -199,6 +236,7 @@ class ActionPlanService:
             inventory_snapshot_id=permission.inventory_snapshot_id,
             policy_rule_ids=decision.matched_rule_ids,
             policy_disposition=decision.disposition.value,
+            step_approvals=step_approvals,
         )
         provisional = ActionPlan(**payload, action_plan_hash="0" * 64)
         digest = hashlib.sha256(
@@ -234,6 +272,50 @@ class ApprovalService:
         self._approvals: dict[str, ApprovalRecord] = {}
         self._authorization_by_plan: dict[str, ExecutionAuthorization] = {}
         self._consumed: set[str] = set()
+        self._step_decisions: dict[str, tuple[StepApproval, ...]] = {}
+
+    async def decide_step(
+        self,
+        plan: ActionPlan,
+        *,
+        step_id: str,
+        approved: bool,
+        actor_id: str,
+        action_plan_hash: str,
+        session_revision: int,
+    ) -> tuple[StepApproval, ...]:
+        ActionPlanService.verify(plan)
+        now = self._clock().astimezone(timezone.utc)
+        self._validate_request(plan, actor_id, action_plan_hash, session_revision, now)
+        async with self._lock:
+            if plan.plan_id in self._approvals:
+                raise ApprovalError("approval_already_decided", "Action plan was already decided")
+            decisions = self._step_decisions.get(plan.plan_id, plan.step_approvals)
+            matches = tuple(item for item in decisions if item.step_id == step_id)
+            if len(matches) != 1:
+                raise ApprovalError("approval_step_not_found", "Action plan step was not found")
+            current = matches[0]
+            if current.approval is not StepApprovalStatus.PENDING:
+                raise ApprovalError("approval_step_already_decided", "Action plan step was already decided")
+            status = (
+                StepApprovalStatus.USER_APPROVED
+                if approved
+                else StepApprovalStatus.USER_REJECTED
+            )
+            updated = tuple(
+                item.model_copy(
+                    update={
+                        "approval": status,
+                        "reason": "operator decision",
+                        "actor_id": actor_id,
+                    }
+                )
+                if item.step_id == step_id
+                else item
+                for item in decisions
+            )
+            self._step_decisions[plan.plan_id] = updated
+            return updated
 
     async def approve(
         self,
@@ -249,10 +331,31 @@ class ApprovalService:
         async with self._lock:
             if plan.plan_id in self._approvals:
                 raise ApprovalError("approval_already_decided", "Action plan was already decided")
+            step_approvals = self._step_decisions.get(
+                plan.plan_id, plan.step_approvals
+            )
+            if any(
+                item.approval is StepApprovalStatus.PENDING
+                for item in step_approvals
+            ):
+                raise ApprovalError(
+                    "approval_steps_pending",
+                    "Every pending action-plan step must be decided before execution",
+                )
+            if step_approvals and not any(
+                item.approval
+                in {StepApprovalStatus.AUTO_APPROVED, StepApprovalStatus.USER_APPROVED}
+                for item in step_approvals
+            ):
+                raise ApprovalError(
+                    "approval_no_steps_selected",
+                    "No action-plan steps were approved for execution",
+                )
             approval = ApprovalRecord(
                 approval_id=self._id_factory("approval"),
                 plan_id=plan.plan_id,
                 action_plan_hash=plan.action_plan_hash,
+                step_approvals=step_approvals,
                 actor_id=actor_id,
                 environment_id=plan.environment_id,
                 session_id=plan.session_id,
@@ -265,6 +368,7 @@ class ApprovalService:
                 approval_id=approval.approval_id,
                 plan_id=plan.plan_id,
                 action_plan_hash=plan.action_plan_hash,
+                step_approvals=step_approvals,
                 actor_id=actor_id,
                 environment_id=plan.environment_id,
                 session_id=plan.session_id,
@@ -274,6 +378,7 @@ class ApprovalService:
             )
             self._approvals[plan.plan_id] = approval
             self._authorization_by_plan[plan.plan_id] = authorization
+            self._step_decisions.pop(plan.plan_id, None)
             return approval, authorization
 
     async def deny(
@@ -302,6 +407,7 @@ class ApprovalService:
                 decided_at=now,
             )
             self._approvals[plan.plan_id] = approval
+            self._step_decisions.pop(plan.plan_id, None)
             return approval
 
     async def consume(

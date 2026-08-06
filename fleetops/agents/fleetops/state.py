@@ -40,3 +40,4 @@ class FleetOpsAgentState(BaseModel):
     final_answer: str | None = None
     error_code: str | None = None
     response: FleetOpsResponse | None = None
+    workspace_root: str | None = None
