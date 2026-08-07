@@ -21,6 +21,12 @@ class LocalRetentionScope(StrEnum):
     SESSION = "session"
 
 
+class LocalRunCleanupReason(StrEnum):
+    COMPLETED = "run_completed"
+    FAILED = "run_failed"
+    CANCELLED = "run_cancelled"
+
+
 class LocalEffect(StrEnum):
     WORKSPACE_READ = "workspace_read"
     WORKSPACE_WRITE = "workspace_write"
@@ -55,11 +61,22 @@ class ParsedCommandElement(BaseModel):
     ast_type: str
 
 
+class ParsedRedirection(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    ast_type: str
+    text: str
+    target_text: str | None = None
+    target_ast_type: str | None = None
+    append: bool = False
+
+
 class ParsedCommandSegment(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     elements: tuple[ParsedCommandElement, ...]
     invocation_operator: str
+    redirections: tuple[ParsedRedirection, ...] = ()
 
 
 class ParsedLocalCommand(BaseModel):
@@ -252,7 +269,12 @@ class LocalExecutionPort(Protocol):
 
     async def active_processes(self, session_id: str) -> tuple[LocalProcessHandle, ...]: ...
 
-    async def cleanup_run(self, session_id: str, run_id: str) -> None: ...
+    async def cleanup_run(
+        self,
+        session_id: str,
+        run_id: str,
+        reason: LocalRunCleanupReason = LocalRunCleanupReason.CANCELLED,
+    ) -> None: ...
 
     async def cleanup_session(
         self, session_id: str, reason: str = "session_closed"

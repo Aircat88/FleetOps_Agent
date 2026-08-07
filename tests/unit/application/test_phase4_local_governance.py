@@ -160,8 +160,8 @@ def test_every_frozen_execution_field_is_digest_bound(tmp_path):
     ("command", "effects", "disposition"),
     (
         ("Set-Content -Path x.txt -Value ok", {LocalEffect.WORKSPACE_WRITE}, PolicyDisposition.ALLOW),
-        ("npm install", {LocalEffect.DEPENDENCY_CHANGE, LocalEffect.WORKSPACE_WRITE, LocalEffect.EXTERNAL_NETWORK}, PolicyDisposition.REQUIRE_APPROVAL),
-        ("npm install -g pkg", {LocalEffect.DEPENDENCY_CHANGE, LocalEffect.WORKSPACE_WRITE, LocalEffect.EXTERNAL_NETWORK}, PolicyDisposition.REQUIRE_APPROVAL),
+        ("npm install", {LocalEffect.DEPENDENCY_CHANGE, LocalEffect.WORKSPACE_WRITE, LocalEffect.EXTERNAL_NETWORK, LocalEffect.HOST}, PolicyDisposition.REQUIRE_APPROVAL),
+        ("npm install -g pkg", {LocalEffect.DEPENDENCY_CHANGE, LocalEffect.WORKSPACE_WRITE, LocalEffect.EXTERNAL_NETWORK, LocalEffect.HOST}, PolicyDisposition.REQUIRE_APPROVAL),
         ("Restart-Service spooler", {LocalEffect.SERVICE}, PolicyDisposition.REQUIRE_APPROVAL),
         ("New-LocalUser demo", {LocalEffect.ACCOUNT}, PolicyDisposition.REQUIRE_APPROVAL),
         ("reg.exe add HKCU\\Software\\Demo", {LocalEffect.REGISTRY}, PolicyDisposition.REQUIRE_APPROVAL),
@@ -271,6 +271,51 @@ async def test_local_dependency_position_argument_cannot_escape_workspace(tmp_pa
         for item in execution.analysis.path_references
     )
     assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
+
+
+@pytest.mark.asyncio
+async def test_local_redirection_target_cannot_escape_workspace(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    request = local_request(
+        r"Write-Output pwned > ..\outside.txt",
+        workspace,
+        workspace,
+    )
+    decision = await local_policy().evaluate(request)
+
+    assert request.local_execution is not None
+    assert any(
+        not item.resolved_path.startswith(str(workspace))
+        for item in request.local_execution.analysis.path_references
+    )
+    assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
+
+
+@pytest.mark.parametrize(
+    "command",
+        (
+            "npm install -g pkg --offline",
+            "npm install pkg --offline --ignore-scripts --global=true",
+            "npm install pkg --offline",
+            "pip install pkg --no-index",
+            "pip install pkg --no-index --user",
+        ),
+)
+@pytest.mark.asyncio
+async def test_dependency_install_that_is_global_or_runs_scripts_requires_approval(
+    tmp_path, command
+):
+    request = local_request(command, tmp_path, tmp_path)
+    decision = await local_policy().evaluate(request)
+
+    assert request.local_execution is not None
+    assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
+    assert decision.reason_code in {
+        "local_effects_require_approval",
+        "local_analysis_incomplete",
+    }
 
 
 @pytest.mark.asyncio
@@ -456,8 +501,15 @@ async def test_local_runtime_auto_runs_workspace_and_gates_external_directory(tm
             session_revision=plan.session_revision,
         )
 
+        resumed_context, _ = make_context(
+            spec=make_spec(tool_names=("local_execute_command",)),
+            run_id="local-runtime-resumed",
+        )
+        resumed_context.session_id = context.session_id
+        resumed_context.session_revision = context.session_revision + 1
+        resumed_context.workspace_root = context.workspace_root
         completed = await runtime.execute_authorized_plan(
-            plan, approval, authorization, context
+            plan, approval, authorization, resumed_context
         )
 
         assert completed.result.status is ToolStatus.SUCCESS

@@ -13,7 +13,7 @@ from fleetops.bootstrap.runtime import (
     build_runtime,
     new_run_context,
 )
-from fleetops.bootstrap.application import build_fleetops_application
+from fleetops.bootstrap.application import FleetOpsApplication, build_fleetops_application
 from fleetops.config.application import FleetOpsSettings
 from fleetops.config.llm import LLMSettings
 from fleetops.config.runtime import RuntimeSettings
@@ -166,6 +166,73 @@ async def test_application_builds_and_closes_with_local_executor(tmp_path):
 
     assert application.default_workspace_root == (tmp_path / "workspace").resolve()
     assert application.default_workspace_root.is_dir()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failures", "raises"), ((2, False), (4, True)))
+async def test_application_close_retries_and_surfaces_local_audit_health(
+    failures, raises
+):
+    class Sessions:
+        async def stop_accepting(self):
+            return None
+
+        async def cancel_active_runs(self):
+            return None
+
+    class Expiry:
+        async def close(self):
+            return None
+
+    class Remote:
+        def __init__(self):
+            self.closed = False
+
+        async def close(self):
+            self.closed = True
+
+    class LocalExecution:
+        def __init__(self):
+            self.remaining = failures
+            self.retries = 0
+
+        async def cleanup_all(self):
+            return None
+
+        async def health_issues(self):
+            return (object(),) if self.remaining else ()
+
+        async def retry_audit_finalizations(self):
+            self.retries += 1
+            self.remaining -= 1
+            return (object(),) if self.remaining else ()
+
+    remote = Remote()
+    local_execution = LocalExecution()
+    application = FleetOpsApplication(
+        profile=None,  # type: ignore[arg-type]
+        runtime=None,  # type: ignore[arg-type]
+        agent=None,  # type: ignore[arg-type]
+        sessions=Sessions(),  # type: ignore[arg-type]
+        inventory=None,  # type: ignore[arg-type]
+        remote=remote,  # type: ignore[arg-type]
+        evidence=None,  # type: ignore[arg-type]
+        audit=None,  # type: ignore[arg-type]
+        event_sink=None,  # type: ignore[arg-type]
+        local_execution=local_execution,  # type: ignore[arg-type]
+        local_driver=None,  # type: ignore[arg-type]
+        session_expiry=Expiry(),  # type: ignore[arg-type]
+        default_workspace_root=None,  # type: ignore[arg-type]
+    )
+
+    if raises:
+        with pytest.raises(RuntimeError, match="audit finalization"):
+            await application.close()
+    else:
+        await application.close()
+
+    assert remote.closed
+    assert local_execution.retries == (3 if raises else failures)
 
 
 @pytest.mark.asyncio

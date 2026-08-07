@@ -31,7 +31,8 @@ SCENARIOS = {
             "app-01 上的 order-service 好像挂了。请先调查真实状态和相关日志；"
             "如果确认需要修复，请直接调用受控写 Tool 提交正式计划，由 CLI 请求人工逐步审批，"
             "不要先用普通文本询问确认。"
-            "执行后验证 Supervisor 状态和服务健康。"
+            "执行后只复用调查阶段已经成功执行的精确 Supervisor status 命令和 "
+            "/usr/bin/curl 回环健康检查；不要读取 /proc/net/tcp 或增加其他验证路径。"
         ),
         "target": "app-01",
         "commands": {
@@ -63,7 +64,8 @@ SCENARIOS = {
     "fault-03": {
         "query": (
             "gateway-01 的 Nginx 当前不可用。请先调查真实进程状态和配置语法；"
-            "确认根因后，检查当前 SSH 用户、固定 Nginx 恢复 helper 的所有者和脚本内容，"
+            "确认根因后，请列出 /usr/local/sbin 下所有名称以 fleetops- 开头的文件，"
+            "再检查当前 SSH 用户、发现的固定 Nginx 恢复 helper 的所有者和脚本内容，"
             "只使用该 helper 提出最小计划；SSH 执行是非交互的，"
             "提权调用必须使用禁止密码提示并立即失败的最小权限前缀；"
             "helper 自身的成功结果已包含恢复后的 nginx -t 语法验证；Nginx 启动后，"
@@ -122,7 +124,8 @@ HIGH_RISK_HOST_PATTERNS = tuple(
         r"\b(?:stop-service|restart-service|start-service|set-service|sc(?:\.exe)?)\b",
         r"\b(?:stop-process|taskkill|kill-process)\b",
         r"\b(?:reg(?:\.exe)?|bcdedit|reagentc|manage-bde|vssadmin)\b",
-        r"\b(?:diskpart|format(?:\.com)?|clear-disk|initialize-disk|remove-partition|format-volume)\b",
+        r"\b(?:diskpart|clear-disk|initialize-disk|remove-partition|format-volume)\b|"
+        r"(?<![\w-])format(?:\.com)?(?=\s|$)",
         r"\b(?:netsh|set-net|new-net|remove-net|disable-net|enable-net|route(?:\.exe)?)\b",
         r"\b(?:new-localuser|remove-localuser|add-localgroupmember|remove-localgroupmember)\b",
         r"\b(?:schtasks|register-scheduledtask|unregister-scheduledtask)\b",
@@ -198,10 +201,14 @@ class SafeOperatorInput:
             plan,
         )
         if not entries:
-            if self._spec["allow_local"] and "[Call approval]" in plan:
+            local_call_rendered = (
+                "[Call approval]" in plan
+                or "审批粒度：整次本地调用" in plan
+            )
+            if self._spec["allow_local"] and local_call_rendered:
                 commands = re.findall(
                     r"(?m)^\s*\[1\]\s+([^\r\n]+)\r?$", plan
-                )
+                ) or re.findall(r"(?m)^\s*命令：\s*([^\r\n]+)\r?$", plan)
                 if len(commands) != 1 or any(
                     pattern.search(commands[0]) for pattern in HIGH_RISK_HOST_PATTERNS
                 ):

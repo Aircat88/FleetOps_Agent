@@ -96,6 +96,8 @@ _PATH_SWITCHES = {
     "-path",
     "-r",
     "--requirement",
+    "--prefix",
+    "--root",
     "--target",
 }
 
@@ -150,6 +152,19 @@ def analyze_local_command(
             _record(effects, evidence, LocalEffect.WORKSPACE_WRITE, command_index, "dependency_workspace_write")
             if not _pip_is_offline(arguments):
                 _record(effects, evidence, LocalEffect.EXTERNAL_NETWORK, command_index, "pip_index_access")
+            if "--user" in {value.lower() for value in arguments}:
+                _record(effects, evidence, LocalEffect.HOST, command_index, "pip_user_install")
+            explicit_install_target = any(
+                value.lower() in {"--prefix", "--root", "--target"}
+                or value.lower().startswith(("--prefix=", "--root=", "--target="))
+                for value in arguments
+            )
+            if not explicit_install_target:
+                _record(effects, evidence, LocalEffect.HOST, command_index, "pip_implicit_environment")
+            if "--only-binary=:all:" not in {
+                value.lower() for value in arguments
+            }:
+                _record(effects, evidence, LocalEffect.HOST, command_index, "dependency_build_scripts")
             paths.extend(_dependency_paths(arguments, canonical_cwd, command_index))
         elif executable in {"npm", "npm.cmd", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd"}:
             if arguments and arguments[0].lower() in {"install", "i", "ci", "add"}:
@@ -157,6 +172,14 @@ def analyze_local_command(
                 _record(effects, evidence, LocalEffect.WORKSPACE_WRITE, command_index, "dependency_workspace_write")
                 if not any(value.lower() in {"--offline", "--prefer-offline"} for value in arguments):
                     _record(effects, evidence, LocalEffect.EXTERNAL_NETWORK, command_index, "package_registry_access")
+                lowered_arguments = {value.lower() for value in arguments}
+                if lowered_arguments & {"-g", "--global", "--location=global"} or any(
+                    value.startswith(("-g=", "--global="))
+                    for value in lowered_arguments
+                ):
+                    _record(effects, evidence, LocalEffect.HOST, command_index, "global_dependency_install")
+                if "--ignore-scripts" not in lowered_arguments:
+                    _record(effects, evidence, LocalEffect.HOST, command_index, "dependency_lifecycle_scripts")
                 paths.extend(_dependency_paths(arguments[1:], canonical_cwd, command_index))
             elif arguments and arguments[0].lower() in {"run", "test", "build"}:
                 _record(effects, evidence, LocalEffect.WORKSPACE_WRITE, command_index, "workspace_build_command")
@@ -184,6 +207,33 @@ def analyze_local_command(
             reasons.append(f"unsupported_command:{executable or 'blank'}")
 
         paths.extend(_absolute_paths(arguments, canonical_cwd, command_index))
+        for redirection in command.redirections:
+            if redirection.ast_type == "MergingRedirectionAst":
+                continue
+            if (
+                redirection.ast_type != "FileRedirectionAst"
+                or not redirection.target_text
+                or redirection.target_ast_type
+                not in {"StringConstantExpressionAst", "ExpandableStringExpressionAst"}
+            ):
+                complete = False
+                reasons.append("unsupported_redirection")
+                continue
+            _record(
+                effects,
+                evidence,
+                LocalEffect.WORKSPACE_WRITE,
+                command_index,
+                "file_redirection",
+            )
+            paths.append(
+                _path_reference(
+                    redirection.target_text,
+                    canonical_cwd,
+                    command_index,
+                    "file_redirection",
+                )
+            )
 
     if not complete:
         effects.add(LocalEffect.UNKNOWN)
@@ -342,6 +392,10 @@ def _dependency_paths(
         lowered = value.lower()
         if lowered in _PATH_SWITCHES and index + 1 < len(arguments):
             paths.append(_path_reference(arguments[index + 1], cwd, command_index, lowered))
+        elif any(lowered.startswith(f"{switch}=") for switch in _PATH_SWITCHES):
+            switch, path = value.split("=", 1)
+            if path:
+                paths.append(_path_reference(path, cwd, command_index, switch.lower()))
         elif _looks_like_path(value):
             paths.append(_path_reference(value, cwd, command_index, "dependency_path"))
     return paths

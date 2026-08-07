@@ -36,8 +36,10 @@ TOOL_NAME = "local_execute_command"
 TOOL_DESCRIPTION = (
     "Start, observe, or kill a Session-owned local Windows command. The first call "
     "starts a process and may return a stable process_id while it is running. Later turns in "
-    "the same Session may observe or kill that process. Workspace-confined low-risk effects "
-    "can run directly; environment-level and unknown effects require approval."
+    "the same Session may observe or kill that process only when the start call explicitly sets "
+    "retention_scope=session. The safe default retention_scope=run is settled when the current "
+    "turn ends. Workspace-confined low-risk effects can run directly; environment-level and "
+    "unknown effects require approval."
 )
 
 

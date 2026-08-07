@@ -34,6 +34,7 @@ from fleetops.application.services.action_plan_service import (
     ApprovalRequest,
     ApprovalService,
     ExecutionAuthorization,
+    LocalCallApprovalSubject,
     RemoteActionPlanSubject,
     StepApprovalStatus,
 )
@@ -260,18 +261,22 @@ class ToolRuntime:
                 validated.registration.definition, validated.input, context
             )
             permission = self._permission(validated, target_ids, context)
-            self._validate_frozen_plan(plan, validated, target_ids, permission)
-            if permission.local_execution is not None:
-                frozen = plan.permission_snapshot.get("local_execution")
-                if not isinstance(frozen, dict):
+            if isinstance(plan.subject, LocalCallApprovalSubject):
+                current_execution = permission.local_execution
+                if current_execution is None:
                     raise ApprovalError(
-                        "local_execution_snapshot_missing",
-                        "Approved local execution snapshot is missing",
+                        "local_execution_not_normalized",
+                        "Current local execution environment is unavailable",
                     )
+                self._validate_local_resume_environment(
+                    plan.subject.execution,
+                    current_execution,
+                )
                 permission = replace(
                     permission,
-                    local_execution=FrozenLocalExecution.model_validate(frozen),
+                    local_execution=plan.subject.execution,
                 )
+            self._validate_frozen_plan(plan, validated, target_ids, permission)
             decision = await self._policy.evaluate(permission)
             if decision.disposition is not PolicyDisposition.REQUIRE_APPROVAL:
                 return self._failure(
@@ -885,6 +890,23 @@ class ToolRuntime:
             raise ApprovalError("action_plan_targets_changed", "Action plan targets changed")
         if self._action_plans.permission_snapshot(permission) != plan.permission_snapshot:
             raise ApprovalError("permission_scope_changed", "Permission scope changed after approval")
+
+    @staticmethod
+    def _validate_local_resume_environment(
+        frozen: FrozenLocalExecution,
+        current: FrozenLocalExecution,
+    ) -> None:
+        if (
+            frozen.parser_id != current.parser_id
+            or frozen.parser_version != current.parser_version
+            or frozen.policy_version != current.policy_version
+            or frozen.executor_version != current.executor_version
+            or frozen.settings != current.settings
+        ):
+            raise ApprovalError(
+                "local_execution_environment_changed",
+                "Local execution environment changed after approval",
+            )
 
     async def _finish_result(
         self,

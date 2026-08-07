@@ -33,7 +33,10 @@ from fleetops.application.ports.audit import (
     SessionLifecycleAuditRecord,
     SessionRunAuditRecord,
 )
-from fleetops.application.ports.local_execution import LocalExecutionPort
+from fleetops.application.ports.local_execution import (
+    LocalExecutionPort,
+    LocalRunCleanupReason,
+)
 from fleetops.application.ports.session_repository import (
     SessionRecord,
     SessionRepository,
@@ -636,13 +639,30 @@ class FleetOpsSessionService:
             if not self._accepting_turns:
                 context.cancellation.cancel()
             self._active_runs[task] = context
+        cleanup_reason = LocalRunCleanupReason.COMPLETED
         try:
             return await self._execute_claimed_active(
                 claimed, context, operation
             )
+        except asyncio.CancelledError:
+            cleanup_reason = LocalRunCleanupReason.CANCELLED
+            raise
+        except Exception:
+            cleanup_reason = LocalRunCleanupReason.FAILED
+            raise
         finally:
-            async with self._lifecycle_lock:
-                self._active_runs.pop(task, None)
+            try:
+                if self._local_resources is not None:
+                    await asyncio.shield(
+                        self._local_resources.cleanup_run(
+                            claimed.session_id,
+                            context.run_id,
+                            cleanup_reason,
+                        )
+                    )
+            finally:
+                async with self._lifecycle_lock:
+                    self._active_runs.pop(task, None)
 
     async def _execute_claimed_active(
         self,
@@ -654,12 +674,6 @@ class FleetOpsSessionService:
             outcome = await operation
         except asyncio.CancelledError:
             try:
-                if self._local_resources is not None:
-                    await asyncio.shield(
-                        self._local_resources.cleanup_run(
-                            claimed.session_id, context.run_id
-                        )
-                    )
                 await asyncio.shield(
                     self._record_failed_run(
                         claimed, context, "session_run_cancelled"

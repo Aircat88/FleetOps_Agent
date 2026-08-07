@@ -74,8 +74,22 @@ class FleetOpsApplication:
         await self.sessions.stop_accepting()
         await self.session_expiry.close()
         await self.sessions.cancel_active_runs()
-        await self.local_execution.cleanup_all()
-        await self.remote.close()
+        remaining_audit_issues = ()
+        try:
+            await self.local_execution.cleanup_all()
+            remaining_audit_issues = await self.local_execution.health_issues()
+            for _ in range(3):
+                if not remaining_audit_issues:
+                    break
+                remaining_audit_issues = (
+                    await self.local_execution.retry_audit_finalizations()
+                )
+        finally:
+            await self.remote.close()
+        if remaining_audit_issues:
+            raise RuntimeError(
+                "Local process audit finalization remains unhealthy after shutdown retry"
+            )
 
 
 def build_fleetops_application(

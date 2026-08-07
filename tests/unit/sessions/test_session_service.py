@@ -23,6 +23,7 @@ from fleetops.agents.fleetops.session_service import FleetOpsSessionService
 from fleetops.agents.fleetops.session_expiry import SessionExpiryCoordinator
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.application.ports.session_repository import SessionStatus
+from fleetops.application.ports.local_execution import LocalRunCleanupReason
 from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
 from fleetops.llm.types import LLMMessage, LLMRole
 from fleetops.testing.fake_event_sink import MemoryEventSink
@@ -100,11 +101,16 @@ class ScriptedAgent:
 
 class RecordingLocalResources:
     def __init__(self) -> None:
-        self.runs: list[tuple[str, str]] = []
+        self.runs: list[tuple[str, str, LocalRunCleanupReason]] = []
         self.sessions: list[tuple[str, str]] = []
 
-    async def cleanup_run(self, session_id: str, run_id: str) -> None:
-        self.runs.append((session_id, run_id))
+    async def cleanup_run(
+        self,
+        session_id: str,
+        run_id: str,
+        reason: LocalRunCleanupReason = LocalRunCleanupReason.COMPLETED,
+    ) -> None:
+        self.runs.append((session_id, run_id, reason))
 
     async def active_processes(self, session_id: str):
         del session_id
@@ -237,6 +243,9 @@ async def test_session_lifecycle_settles_local_resources():
         expected_revision=started.revision,
     )
     assert resources.sessions == [(started.session_id, "session_closed")]
+    assert resources.runs == [
+        (started.session_id, started.run_id, LocalRunCleanupReason.COMPLETED)
+    ]
 
     expired_resources = RecordingLocalResources()
     expired_service, _, _ = make_service(
@@ -253,6 +262,26 @@ async def test_session_lifecycle_settles_local_resources():
     )
     assert metadata.status is SessionStatus.EXPIRED
     assert expired_resources.sessions == [(expired.session_id, "session_expired")]
+
+
+@pytest.mark.asyncio
+async def test_failed_run_settles_run_scoped_local_resources():
+    clock = MutableClock(datetime(2026, 7, 24, tzinfo=timezone.utc))
+    resources = RecordingLocalResources()
+    service, _, _ = make_service(
+        ScriptedAgent([(RunStatus.FAILED, None)]),
+        clock,
+        local_resources=resources,
+    )
+
+    with pytest.raises(SessionServiceError):
+        await service.start_session(
+            query="inspect", environment_id="demo", actor_id="actor-1"
+        )
+
+    assert len(resources.runs) == 1
+    assert resources.runs[0][0] == "s-test"
+    assert resources.runs[0][2] is LocalRunCleanupReason.FAILED
 
 
 @pytest.mark.asyncio
@@ -274,6 +303,34 @@ async def test_expiry_coordinator_settles_without_later_session_access():
     assert claimed == (started.session_id,)
     assert resources.sessions == [(started.session_id, "session_expired")]
     assert "session_expired" in [record.event for record in audit.records]
+
+
+@pytest.mark.asyncio
+async def test_expiry_coordinator_survives_one_failed_scan():
+    class FlakySessions:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.recovered = asyncio.Event()
+
+        async def expire_due_sessions(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient scan failure")
+            self.recovered.set()
+            return ()
+
+    sessions = FlakySessions()
+    coordinator = SessionExpiryCoordinator(
+        sessions,  # type: ignore[arg-type]
+        scan_interval_seconds=0.01,
+    )
+    await coordinator.start()
+    try:
+        await asyncio.wait_for(sessions.recovered.wait(), timeout=1)
+    finally:
+        await coordinator.close()
+
+    assert sessions.calls >= 2
 
 
 @pytest.mark.asyncio
@@ -304,8 +361,9 @@ async def test_cancelled_run_settles_only_that_runs_local_resources():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert len(resources.runs) == 1
-    assert resources.runs[0][0] == started.session_id
+    assert len(resources.runs) == 2
+    assert resources.runs[-1][0] == started.session_id
+    assert resources.runs[-1][2] is LocalRunCleanupReason.CANCELLED
 
 
 @pytest.mark.asyncio
@@ -343,8 +401,8 @@ async def test_application_shutdown_rejects_new_turns_and_cancels_active_runs():
     await service.cancel_active_runs()
 
     assert active.cancelled()
-    assert len(resources.runs) == 1
-    assert resources.runs[0][0] == started.session_id
+    assert len(resources.runs) == 2
+    assert resources.runs[-1][0] == started.session_id
 
 
 @pytest.mark.asyncio

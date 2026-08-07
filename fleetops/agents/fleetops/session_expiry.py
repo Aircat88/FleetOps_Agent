@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from fleetops.agents.fleetops.session_service import FleetOpsSessionService
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class SessionExpiryCoordinator:
@@ -42,6 +46,9 @@ class SessionExpiryCoordinator:
         try:
             while True:
                 await asyncio.sleep(self._scan_interval_seconds)
-                await self.run_once()
+                try:
+                    await self.run_once()
+                except Exception:
+                    _LOGGER.exception("Session expiry scan failed")
         except asyncio.CancelledError:
             return

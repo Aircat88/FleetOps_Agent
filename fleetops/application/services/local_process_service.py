@@ -20,6 +20,7 @@ from fleetops.application.ports.local_execution import (
     LocalProcessObservation,
     LocalProcessStatus,
     LocalRetentionScope,
+    LocalRunCleanupReason,
     verify_local_execution_digest,
 )
 
@@ -216,12 +217,17 @@ class LocalExecutionService(LocalExecutionPort):
                 and item.status is LocalProcessStatus.RUNNING
             )
 
-    async def cleanup_run(self, session_id: str, run_id: str) -> None:
+    async def cleanup_run(
+        self,
+        session_id: str,
+        run_id: str,
+        reason: LocalRunCleanupReason = LocalRunCleanupReason.CANCELLED,
+    ) -> None:
         await self._settle(
             lambda item: item.handle.session_id == session_id
             and item.handle.source_run_id == run_id
             and item.handle.retention_scope is LocalRetentionScope.RUN,
-            "run_cancelled",
+            reason.value,
         )
 
     async def cleanup_session(

@@ -10,6 +10,7 @@ from fleetops.application.ports.local_execution import (
     ParsedCommandElement,
     ParsedCommandSegment,
     ParsedLocalCommand,
+    ParsedRedirection,
 )
 
 
@@ -37,6 +38,21 @@ $commands = @(
                 }
             )
             invocation_operator = [string]$_.InvocationOperator
+            redirections = @(
+                $_.Redirections | ForEach-Object {
+                    $location = $null
+                    if ($_ -is [System.Management.Automation.Language.FileRedirectionAst]) {
+                        $location = $_.Location
+                    }
+                    [ordered]@{
+                        ast_type = $_.GetType().Name
+                        text = $_.Extent.Text
+                        target_text = if ($null -ne $location) { $location.Extent.Text } else { $null }
+                        target_ast_type = if ($null -ne $location) { $location.GetType().Name } else { $null }
+                        append = if ($_ -is [System.Management.Automation.Language.FileRedirectionAst]) { $_.Append } else { $false }
+                    }
+                }
+            )
         }
     }
 )
@@ -137,6 +153,24 @@ class PowerShellAstParser:
                     ),
                     invocation_operator=str(
                         command.get("invocation_operator", "Unknown")
+                    ),
+                    redirections=tuple(
+                        ParsedRedirection(
+                            ast_type=str(item.get("ast_type", "")),
+                            text=str(item.get("text", "")),
+                            target_text=(
+                                str(item["target_text"])
+                                if item.get("target_text") is not None
+                                else None
+                            ),
+                            target_ast_type=(
+                                str(item["target_ast_type"])
+                                if item.get("target_ast_type") is not None
+                                else None
+                            ),
+                            append=bool(item.get("append", False)),
+                        )
+                        for item in command.get("redirections", ())
                     ),
                 )
                 for command in payload.get("commands", ())
