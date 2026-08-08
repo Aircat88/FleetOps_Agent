@@ -25,7 +25,7 @@ from fleetops.application.ports.local_execution import LocalExecutionSettingsSna
 from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 from fleetops.application.services.approval_service import PersistentApprovalService
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
-from fleetops.application.services.permission_service import FleetOpsPolicy
+from fleetops.application.services.policy_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
 from fleetops.application.services.local_process_service import LocalExecutionService
 from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context

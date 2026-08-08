@@ -17,6 +17,7 @@ from fleetops.tools.core.types import (
     UserInputRequest,
 )
 from fleetops.application.services.action_plan_service import ApprovalRequest
+from fleetops.application.services.change_ledger import ChangeLedger
 from fleetops.agents.fleetops.plan import TaskPlan
 
 
@@ -105,6 +106,7 @@ class FleetOpsResponse(BaseModel):
     task_plan: TaskPlan | None = None
     evidence_refs: tuple[str, ...] = ()
     capability_observations: tuple[CapabilityObservation, ...] = ()
+    change_ledger: ChangeLedger = Field(default_factory=ChangeLedger)
     error_code: str | None = None
     termination: RunTerminationPayload | None = None
 

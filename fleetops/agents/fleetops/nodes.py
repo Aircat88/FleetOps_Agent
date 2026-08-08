@@ -36,6 +36,7 @@ from fleetops.agents.fleetops.session_store import (
 )
 from fleetops.agents.fleetops.tool_calls import ToolCallRecord, ToolCallStatus
 from fleetops.agents.fleetops.run_termination import project_run_termination
+from fleetops.application.services.change_ledger import append_tool_result
 from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
@@ -66,43 +67,72 @@ class ReasonNode:
     ) -> NodeResult[FleetOpsAgentState]:
         if state.error_code is not None:
             return NodeResult(state=state, route="invalid_response")
-        history, compacted = self.assembler.select_history(
-            state.messages,
-            state.capability_observations,
-            state.evidence_refs,
+        instructions = self.assembler.project_instructions(state.workspace_root)
+        fixed_messages = (
+            LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT),
+            LLMMessage(
+                role=LLMRole.SYSTEM,
+                content=(
+                    "当前受治理运行上下文（可信元数据）："
+                    + json.dumps(
+                        {
+                            "environment_id": state.environment_id,
+                            "local_resources": context.run.resource_snapshot,
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                ),
+            ),
+            *(
+                (LLMMessage(role=LLMRole.SYSTEM, content=instructions),)
+                if instructions
+                else ()
+            ),
         )
-        if compacted:
+        tool_specs = self.tool_registry.get_llm_specs(self.tool_names)
+        history = state.messages
+        context_window = context.model_capabilities.context_window_tokens
+        if self.assembler.needs_compaction(
+            history,
+            context_window_tokens=context_window,
+            max_output_tokens=None,
+            fixed_messages=fixed_messages,
+            tools=tool_specs,
+        ):
+            compacted = await self._compact(state, context, context_window)
+            if compacted is None:
+                await context.run.events.emit(
+                    RuntimeEventType.CONTEXT_PACKET_DROPPED,
+                    {"reason_code": "context_compaction_failed"},
+                )
+                return _invalid(state, "context_compaction_failed")
+            history = self.assembler.project_compacted_history(
+                history,
+                summary=compacted.summary,
+                context_window_tokens=context_window,
+                max_output_tokens=None,
+                fixed_messages=fixed_messages,
+                tools=tool_specs,
+            )
             await context.run.events.emit(
                 RuntimeEventType.CONTEXT_PACKET_DROPPED,
-                {"reason_code": "deterministic_history_compaction"},
+                {"reason_code": "llm_history_compaction"},
             )
-            await self._persist_compaction(history, context)
+            if compacted.created:
+                await self._persist_compaction(compacted, context)
+        request_messages = (*fixed_messages, *history)
+        if not self.assembler.fits_request(
+            request_messages,
+            tool_specs,
+            context_window_tokens=context_window,
+            max_output_tokens=None,
+        ):
+            return _invalid(state, "context_window_too_small")
         response = await context.call_llm(
             LLMRequest(
-                messages=(
-                    LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT),
-                    LLMMessage(
-                        role=LLMRole.SYSTEM,
-                        content=(
-                            "当前受治理运行上下文（可信元数据）："
-                            + json.dumps(
-                                {
-                                    "environment_id": state.environment_id,
-                                    "local_resources": context.run.resource_snapshot,
-                                },
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                            )
-                        ),
-                    ),
-                    *(
-                        (LLMMessage(role=LLMRole.SYSTEM, content=instructions),)
-                        if (instructions := self.assembler.project_instructions(state.workspace_root))
-                        else ()
-                    ),
-                    *history,
-                ),
-                tools=self.tool_registry.get_llm_specs(self.tool_names),
+                messages=request_messages,
+                tools=tool_specs,
                 tool_choice="auto",
                 temperature=0.1,
             )
@@ -155,39 +185,159 @@ class ReasonNode:
             )
         return _invalid(state, "empty_model_response")
 
+    async def _compact(
+        self,
+        state: FleetOpsAgentState,
+        context: NodeContext,
+        context_window_tokens: int | None,
+    ):
+        if self.session_store is None or context.run.session_id is None:
+            return None
+        records = await self.session_store.list_messages(context.run.session_id)
+        facts = await self._protected_facts(state, context, records)
+
+        async def summarize(prompt: str, max_tokens: int) -> str:
+            response = await context.call_llm(
+                LLMRequest(
+                    messages=(LLMMessage(role=LLMRole.USER, content=prompt),),
+                    tools=(),
+                    tool_choice="none",
+                    temperature=0.0,
+                    max_output_tokens=max_tokens,
+                )
+            )
+            if response.tool_calls or response.text is None:
+                return ""
+            return response.text
+
+        try:
+            return await self.assembler.compact(
+                records,
+                context_window_tokens=context_window_tokens,
+                max_output_tokens=None,
+                protected_facts=facts,
+                summarize=summarize,
+            )
+        except Exception:
+            return None
+
+    async def _protected_facts(
+        self,
+        state: FleetOpsAgentState,
+        context: NodeContext,
+        records: tuple[MessageRecord, ...],
+    ) -> tuple[str, ...]:
+        del records
+        facts = []
+        session_id = context.run.session_id
+        if self.session_store is not None and session_id is not None:
+            session = await self.session_store.get_session(session_id)
+            if session is not None:
+                facts.append(
+                    "session_scope="
+                    + json.dumps(
+                        {
+                            "mode": session.mode.value,
+                            "workspace_root": session.workspace_root,
+                            "machine_scope": list(session.machine_scope),
+                            "scope_revision": session.scope_revision,
+                            "config_revision": session.config_revision,
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                )
+            tool_calls = await self.session_store.list_tool_calls(session_id)
+            unresolved = [
+                {
+                    "call_id": item.source_call_id,
+                    "tool_name": item.tool_name,
+                    "status": item.status.value,
+                    "artifact_ids": list(item.artifact_ids),
+                }
+                for item in tool_calls
+                if item.status in {
+                    ToolCallStatus.PENDING,
+                    ToolCallStatus.RUNNING,
+                    ToolCallStatus.UNKNOWN,
+                }
+            ]
+            if unresolved:
+                facts.append(
+                    "unresolved_tool_calls="
+                    + json.dumps(
+                        unresolved,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                )
+            task_plan = await self.session_store.get_task_plan(session_id)
+            if task_plan is not None:
+                facts.append(
+                    "current_task_plan="
+                    + task_plan.model_dump_json(
+                        exclude={"steps": {"__all__": {"title", "verification"}}}
+                    )
+                )
+        if state.awaiting_plan is not None and not any(
+            fact.startswith("current_task_plan=") for fact in facts
+        ):
+            facts.append(
+                "current_task_plan="
+                + state.awaiting_plan.model_dump_json(
+                    exclude={"steps": {"__all__": {"title", "verification"}}}
+                )
+            )
+        if state.awaiting_approval is not None:
+            facts.append(
+                "pending_approval="
+                + json.dumps(
+                    {
+                        "plan_id": state.awaiting_approval.plan.plan_id,
+                        "plan_hash": state.awaiting_approval.plan.plan_hash,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            )
+        failures = [
+            {
+                "call_id": item.call_id,
+                "tool_name": item.tool_name,
+                "error_code": item.error.code if item.error else None,
+                "failure_fingerprint": item.failure_fingerprint,
+            }
+            for item in state.capability_observations
+            if item.error is not None or item.failure_fingerprint is not None
+        ]
+        if failures:
+            facts.append(
+                "latest_failures="
+                + json.dumps(
+                    failures,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            )
+        if state.evidence_refs:
+            facts.append(
+                "artifact_refs="
+                + json.dumps(list(state.evidence_refs), separators=(",", ":"))
+            )
+        return tuple(facts)
+
     async def _persist_compaction(
-        self, history: tuple[LLMMessage, ...], context: NodeContext
+        self, result, context: NodeContext
     ) -> None:
         if (
             self.session_store is None
             or context.run.session_id is None
-            or not history
-            or history[0].role is not LLMRole.SYSTEM
-            or not history[0].content
         ):
             return
         records = await self.session_store.list_messages(context.run.session_id)
-        originals = tuple(
-            item for item in records if item.kind is not MessageKind.COMPACTION
-        )
-        tail_count = min(6, max(1, len(originals) // 3))
-        if len(originals) <= tail_count:
-            return
-        covered = originals[:-tail_count]
-        tail = originals[-tail_count:]
-        latest = next(
-            (
-                item
-                for item in reversed(records)
-                if item.kind is MessageKind.COMPACTION
-            ),
-            None,
-        )
-        if (
-            latest is not None
-            and latest.coverage_end_message_id == covered[-1].message_id
-        ):
-            return
         await self.session_store.append_message(
             MessageRecord(
                 message_id=f"m-{uuid4().hex}",
@@ -196,11 +346,11 @@ class ReasonNode:
                 sequence=len(records) + 1,
                 role=MessageRole.SYSTEM,
                 kind=MessageKind.COMPACTION,
-                content=history[0].content,
-                protocol={"strategy": "deterministic_history_compaction"},
-                coverage_start_message_id=covered[0].message_id,
-                coverage_end_message_id=covered[-1].message_id,
-                tail_start_message_id=tail[0].message_id,
+                content=result.summary,
+                protocol={"strategy": "llm_structured_summary_v1"},
+                coverage_start_message_id=result.coverage_start_message_id,
+                coverage_end_message_id=result.coverage_end_message_id,
+                tail_start_message_id=result.tail_start_message_id,
                 created_at=datetime.now(timezone.utc),
             )
         )
@@ -287,6 +437,7 @@ class InvokeToolNode:
         messages = list(state.messages)
         observations = list(state.capability_observations)
         evidence_refs = list(state.evidence_refs)
+        change_ledger = state.change_ledger
         awaiting = None
         awaiting_approval = None
         awaiting_plan = None
@@ -343,6 +494,14 @@ class InvokeToolNode:
             )
             observations.append(observation)
             evidence_refs.extend(result.artifact_refs)
+            change_ledger = append_tool_result(
+                change_ledger,
+                call_id=call.id,
+                tool_name=call.name,
+                status=result.status.value,
+                summary=result.summary,
+                data=dict(result.data),
+            )
             if outcome.directive is ToolDirective.AWAIT_USER_INPUT:
                 awaiting = outcome.directive_payload
             elif outcome.directive is ToolDirective.AWAIT_APPROVAL:
@@ -365,6 +524,7 @@ class InvokeToolNode:
                 "pending_tool_calls": (),
                 "capability_observations": tuple(observations[-MAX_TOOL_ATTEMPTS:]),
                 "evidence_refs": tuple(dict.fromkeys(evidence_refs)),
+                "change_ledger": change_ledger,
                 "awaiting_user_input": awaiting,
                 "awaiting_approval": awaiting_approval,
                 "awaiting_plan": awaiting_plan,
@@ -412,6 +572,7 @@ class AwaitUserInputNode:
             user_input_request=state.awaiting_user_input,
             evidence_refs=state.evidence_refs,
             capability_observations=state.capability_observations,
+            change_ledger=state.change_ledger,
         )
         return NodeResult(
             state=state.model_copy(update={"response": response}),
@@ -430,6 +591,7 @@ class AwaitApprovalNode:
             approval_request=state.awaiting_approval,
             evidence_refs=state.evidence_refs,
             capability_observations=state.capability_observations,
+            change_ledger=state.change_ledger,
         )
         return NodeResult(
             state=state.model_copy(update={"response": response}),
@@ -449,6 +611,7 @@ class AwaitPlanApprovalNode:
             task_plan=state.awaiting_plan,
             evidence_refs=state.evidence_refs,
             capability_observations=state.capability_observations,
+            change_ledger=state.change_ledger,
         )
         return NodeResult(state=state.model_copy(update={"response": response}), route="done")
 
@@ -463,6 +626,7 @@ class RespondNode:
                 answer=state.final_answer,
                 evidence_refs=state.evidence_refs,
                 capability_observations=state.capability_observations,
+                change_ledger=state.change_ledger,
             )
         else:
             error_code = state.error_code or "invalid_agent_state"

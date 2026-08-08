@@ -1,10 +1,10 @@
 # FleetOps Agent 产品与开发纲领
 
-> 文档状态：Phase 5 产品方向纠偏后的当前基线
+> 文档状态：Phase 5 已完成后的当前产品基线
 >
-> 产品阶段：通用对话与任务 Agent 基线建设
+> 产品阶段：Phase 5.5.1 CLI 实时使用体验闭环
 >
-> 当前里程碑：Phase 4.5 已完成；Phase 5 产品合同与逐文件实施计划已收敛，可进入 Batch 0
+> 当前里程碑：Phase 5 已完成；Phase 5.5.1 行动指南已收敛，可进入 Batch 0
 >
 > 最近更新：2026-08-08
 >
@@ -178,7 +178,7 @@ flowchart TD
 
 用户等待采用 turn 边界暂停：Agent 请求用户补充、计划批准或扩围时，当前 Run 返回明确等待状态并结束；Session 保存 State。用户回复后，Session 创建新的 RunContext，更新可信状态后再回到 LLM。用户等待期间不占用 Runtime wall-clock 预算。
 
-Phase 2.5 的内存 Session 是迁移基线。Phase 5 目标合同是：
+Phase 2.5 的内存 Session 是历史迁移基线。Phase 5 已实现合同是：
 
 - 分配稳定 `session_id`，每次 Runtime 执行继续使用独立 `run_id`；
 - 同一时刻只允许一个活动 Run，通过 revision 和原子更新拒绝过期或重复提交；
@@ -416,7 +416,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图与文档索引
 
-Phase 0～4.5 均已完成；当前进入 Phase 5“产品走向纠偏与通用 Agent 内核收敛”。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
+Phase 0～5 均已完成；当前进入 Phase 5.5“真实使用体验闭环”，首个切片是 Phase 5.5.1 CLI 实时使用体验。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
 
 ### 9.1 新任务阅读规则
 
@@ -435,8 +435,9 @@ Phase 0～4.5 均已完成；当前进入 Phase 5“产品走向纠偏与通用 
 | Phase 3 受控执行（已完成） | [Phase 3 实施指南](../具体设计文档/Phase%203%20受控执行/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、[成熟方案第 7 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[Session 第 25 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#25-phase-3-如何复用-session-v1)、[nanobot 第 7 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#7-phase-3受控写操作闭环)、[OpenCode 源码研究与修复设计](../具体设计文档/Phase%203%20受控执行/OPENCODE_SOURCE_RESEARCH_AND_FLEETOPS_REMEDIATION_DESIGN_20260727.md) | 通用受控 Shell、动态精确命令、计划冻结审批、canary、恢复验证、失败/unknown 收口和全过程审计 |
 | Phase 4 通用智能助手与安全治理验证（已完成） | [Phase 4 实施指南](../具体设计文档/Phase%204%20CLI%20Demo%20与故障验证/PHASE4_IMPLEMENTATION_GUIDE.md)、[架构评审](../具体设计文档/Phase%204%20CLI%20Demo%20与故障验证/PHASE4_PROJECT_ARCHITECTURE_REVIEW_20260806.md) | 本地异步执行与轮询续传、工作区路径治理、危险命令拦截、审批交互、3 个 Docker 故障远程闭环和 2 个通用任务真实 CLI 验收；功能验收不代表生产安全认证 |
 | Phase 4.5 架构与本地安全治理收敛（已完成） | [Phase 4.5 实施指南](../具体设计文档/Phase%204.5%20架构与本地安全治理收敛/PHASE4_5_ARCHITECTURE_OPTIMIZATION_GUIDE.md) | 本地副作用分类、Tool 结果语义、Session 进程所有权、冻结执行对象、转录脱敏、审批粒度和局部分层收口；不新增业务能力或插件市场 |
-| Phase 5 产品走向纠偏与核心架构收敛（当前） | [Phase 5 产品决策与架构收敛](../具体设计文档/Phase%205%20产品方向与核心架构收敛/PHASE5_PRODUCT_DECISIONS_AND_ARCHITECTURE_CONVERGENCE_20260807.md)、[逐文件实施与迁移计划](../具体设计文档/Phase%205%20产品方向与核心架构收敛/Phase%205%20逐文件实施与迁移计划.md) | 通用对话/Coding/混合任务定位、结构化文件/SFTP/Web、两种 Session 授权、持久恢复、Artifact、项目指令、单一 ToolCall 事实和架构减重；从 Batch 0 逐批实施 |
-| Phase 5 后平台增强 | 待真实需求建立阶段文档 | RAG、长期事件记忆、LSP、Session fork/revert、Commands/Skills、GUI、本地 API 和新协议能力；不得反向阻塞 Phase 5 |
+| Phase 5 产品走向纠偏与核心架构收敛（已完成） | [Phase 5 产品决策与架构收敛](../具体设计文档/Phase%205%20产品方向与核心架构收敛/PHASE5_PRODUCT_DECISIONS_AND_ARCHITECTURE_CONVERGENCE_20260807.md)、[逐文件实施与迁移计划](../具体设计文档/Phase%205%20产品方向与核心架构收敛/Phase%205%20逐文件实施与迁移计划.md) | 通用对话/Coding/混合任务定位、结构化文件/SFTP/Web、两种 Session 授权、持久恢复、Artifact、项目指令、单一 ToolCall、LLM compaction、Change Ledger 和架构减重均已闭环 |
+| Phase 5.5.1 CLI 实时使用体验闭环（当前） | [Phase 5.5.1 行动指南](../具体设计文档/Phase%205.5%20真实使用体验闭环/PHASE5_5_1_CLI_LIVE_EXPERIENCE_ACTION_GUIDE.md) | 端到端流式输出、运行中取消、下一轮 FIFO 输入队列、启动 preflight/doctor 与真实 Provider Demo；重心是完整流程体验，不评价 Agent 答案质量 |
+| Phase 5.5 后续个人产品增强 | 待真实需求建立阶段文档 | SSH 身份/凭据与发布硬化、Git/LSP/终端体验；RAG、Skills、MCP、GUI 等按使用证据决定 |
 
 跨阶段文档只存放在首要责任阶段，其他阶段通过章节链接复用，不复制文件。阶段评审记录与其评审对象归档在同一目录。
 
@@ -451,8 +452,9 @@ Phase 0～4.5 均已完成；当前进入 Phase 5“产品走向纠偏与通用 
 | Phase 3 | 已完成 | 当时在测试环境完成通用受控写闭环；“非 test 只读”属于旧阶段约束，将由 Phase 5 Session 授权语义替代 |
 | Phase 4 | 已完成 | 已通过 2 个通用任务与 Fault 01～03 真实 CLI 验收；证明 Demo 功能闭环，不宣称已达到生产安全要求 |
 | Phase 4.5 | 已完成 | A-01～A-10 按既定范围收敛；本地副作用、结果合同、Session 进程生命周期、冻结执行、审批、审计与最终真实 CLI 门禁闭环 |
-| Phase 5 | 产品合同与实施计划已收敛 / 可进入 Batch 0 | 通用 Agent 基线、结构化文件/SFTP/Web、持久 Session、两种授权、Artifact/指令/进度/成本和本地远程统一内核 |
-| Phase 5 后 | 待规划 | RAG、事件记忆、LSP、fork/revert、Commands/Skills、GUI 与其他新协议；不得反向阻塞 Phase 5 |
+| Phase 5 | 已完成 | 通用 Agent 基线、结构化文件/SFTP/Web、持久 Session、两种授权、Artifact/指令/进度/成本、LLM compaction、Change Ledger 和本地远程统一内核 |
+| Phase 5.5.1 | 行动指南已收敛 / 可进入 Batch 0 | 端到端流式输出、运行中取消、下一轮 FIFO 队列、启动自检和真实 Provider Demo |
+| Phase 5.5 后续 | 待规划 | SSH 身份与凭据安全、发布硬化、Git/LSP/终端体验；RAG、事件记忆、Commands/Skills、MCP、GUI 等按真实需求排序 |
 
 ### 9.3 Phase 3 收口记录（2026-07-27）
 
@@ -472,7 +474,9 @@ Phase 4 的 Tetris、UDP 与 Fault 01～03 已完成真实 CLI 验收，历史�
 
 本次纠偏明确替代旧路线：环境名称不再硬编码决定写权限；持久 Session、结构化文件和 WebFetch 进入 Phase 5；SSH 采用密码信任并明确不验证服务器身份；默认模式与高度自动化模式以 Session 范围和具体授权治理。历史阶段记录只说明当时验收，不再覆盖当前产品不变量。
 
-## 10. Phase 5 完成定义
+Phase 5 最终完成于 2026-08-08：Batch 0～8 和 C1～C6 全部关闭；`capability_analysis.py`、`policy_service.py` 和 `change_ledger.py` 形成独立职责；上下文使用 LLM 结构化摘要、overflow buffer、动态 recent token 预算、最近回合/受保护 Tool 与 SQLite coverage/tail 持久边界。最终自动化证据为 `263 passed, 5 skipped`，Import Linter 为 `2 kept, 0 broken`。
+
+## 10. Phase 5 完成验收与后续边界
 
 详细完成定义以 [Phase 5 文档第 9 章](../具体设计文档/Phase%205%20产品方向与核心架构收敛/PHASE5_PRODUCT_DECISIONS_AND_ARCHITECTURE_CONVERGENCE_20260807.md#9-phase-5-完成定义) 为准。顶层必须同时满足：
 
@@ -489,6 +493,21 @@ Phase 4 的 Tetris、UDP 与 Fault 01～03 已完成真实 CLI 验收，历史�
 - CLI 完整验收、非集成测试、Import Linter、类型/编译检查和适用真实集成测试通过。
 
 RAG、长期事故记忆、LSP、浏览器自动化、Session fork/revert、Commands/Skills、插件市场、多 Agent、GUI、PostgreSQL 和 Kubernetes Tool 不是 Phase 5 完成条件。
+
+上述条件已经满足，**Phase 5 标记为已完成**。真实 Provider、Docker SSH/SFTP 和发行安装需在发布目标环境执行烟测；这属于发布门禁，不回滚阶段架构完成状态。
+
+### 10.1 成为完整个人应用的重点差距
+
+不考虑多用户和多 Agent，参照 OpenCode 的成熟单用户链路，优先级如下：
+
+1. **P0：LLM 流式输出。** Provider、Runtime Event、Session 持久化和 Console 需要统一支持 text/reasoning/tool-input delta；当前 `LLMClient` 只有整包 `generate()`。
+2. **P0：运行中交互。** Phase 5.5.1 实现中断/取消和下一轮 FIFO 队列；不把新消息插入已经冻结的当前 Run，改变方向时采用“取消后执行下一条”。
+3. **发布前安全：远程身份与凭据。** SSH host key/指纹验证和加密凭据存储进入 Phase 5.5.2；它影响远程身份可信度，但不阻塞 5.5.1 的本地 CLI 流程 Demo。
+4. **P0：首次启动与真实验证。** Phase 5.5.1 增加 preflight/doctor、Provider 流式与 Tool Calling 探测、工作区检查及真实 Provider smoke；通用 setup、机器引导和打包安装在有实际发布需求后补齐。
+5. **P1：Coding 工作流完整性。** 增加结构化 Git status/diff/change review、安全 snapshot/revert，以及 LSP 诊断和代码导航；对大型仓库，LSP/索引优先于通用向量 RAG。
+6. **P1：终端与输入体验。** 完善长进程观察/终止、按需 PTY、文件/图片/PDF 附件和 Web Search，并补 Session 标题、搜索、归档及更易用的 TUI。
+
+Skills/Commands、MCP、RAG/长期记忆和 GUI 属于有使用证据后再做的增强，不是当前完整单用户 CLI 的先决条件。
 
 ## 11. 文档维护与对外叙事
 

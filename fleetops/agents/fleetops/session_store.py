@@ -15,6 +15,7 @@ from fleetops.application.services.action_plan_service import (
     ExecutionAuthorization,
 )
 from fleetops.application.services.approval_service import PersistedApprovalState
+from fleetops.agents.fleetops.plan import TaskPlan
 
 
 class SessionStatus(StrEnum):
@@ -227,6 +228,9 @@ class SessionStore(Protocol):
     ) -> None: ...
     async def list_messages(self, session_id: str) -> tuple[MessageRecord, ...]: ...
     async def list_tool_calls(self, session_id: str) -> tuple[ToolCallRecord, ...]: ...
+    async def get_task_plan(
+        self, session_id: str, revision: int | None = None
+    ) -> TaskPlan | None: ...
     async def transition_tool_call(
         self,
         part_id: str,

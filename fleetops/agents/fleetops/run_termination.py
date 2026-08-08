@@ -30,6 +30,7 @@ def project_run_termination(
         answer=_answer(error_code, run_id, remote_write_state),
         evidence_refs=state.evidence_refs,
         capability_observations=state.capability_observations,
+        change_ledger=state.change_ledger,
         error_code=error_code,
         termination=RunTerminationPayload(
             run_id=run_id,

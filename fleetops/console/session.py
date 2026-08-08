@@ -307,6 +307,23 @@ class OperatorSession:
             message = response.answer
         self._history.append(ConversationEntry("FleetOps", message))
         self._io.line(f"FleetOps> {message}")
+        if response.change_ledger.changes:
+            self._io.line(
+                "FleetOps> Change Ledger："
+                + json.dumps(
+                    {
+                        "files": list(response.change_ledger.files),
+                        "lines_added": response.change_ledger.lines_added,
+                        "lines_deleted": response.change_ledger.lines_deleted,
+                        "verifications": [
+                            item.model_dump(mode="json")
+                            for item in response.change_ledger.verifications
+                        ],
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
         if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE:
             assert response.termination is not None
             self._io.line(

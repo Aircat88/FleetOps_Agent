@@ -18,22 +18,81 @@ class ContextProjector:
         summary: str,
         recent_plain_messages: int = 6,
         recent_tool_exchanges: int = 4,
+        preserve_recent_tokens: int | None = None,
+        protected_tools: tuple[str, ...] = (),
+        tail_turns: int = 2,
     ) -> tuple[tuple[LLMMessage, ...], bool]:
         if self._tokens(messages) <= max_tokens:
             return messages, False
         blocks = self._blocks(messages)
-        tool_blocks = tuple(block for block in blocks if messages[block[0]].tool_calls)
-        selected = set(tool_blocks[-recent_tool_exchanges:])
-        plain = tuple(block for block in blocks if len(block) == 1 and not messages[block[0]].tool_calls)
-        selected.update(plain[-recent_plain_messages:])
-        if tool_blocks:
-            selected.add(tool_blocks[-1])
+        protected = {
+            block
+            for block in blocks
+            if any(
+                call.name in protected_tools
+                for call in messages[block[0]].tool_calls
+            )
+        }
+        if preserve_recent_tokens is None:
+            tool_blocks = tuple(
+                block for block in blocks if messages[block[0]].tool_calls
+            )
+            selected = set(tool_blocks[-recent_tool_exchanges:])
+            plain = tuple(
+                block
+                for block in blocks
+                if len(block) == 1 and not messages[block[0]].tool_calls
+            )
+            selected.update(plain[-recent_plain_messages:])
+            if tool_blocks:
+                selected.add(tool_blocks[-1])
+        else:
+            selected = set(protected)
+            total = sum(self._block_tokens(messages, block) for block in protected)
+            turns = self._turns(messages, blocks)[-tail_turns:]
+            for turn in reversed(turns):
+                pending = tuple(block for block in turn if block not in selected)
+                tokens = sum(self._block_tokens(messages, block) for block in pending)
+                if total + tokens <= preserve_recent_tokens:
+                    selected.update(pending)
+                    total += tokens
+                    continue
+                for block in reversed(pending):
+                    tokens = self._block_tokens(messages, block)
+                    if selected and total + tokens > preserve_recent_tokens:
+                        break
+                    selected.add(block)
+                    total += tokens
+                break
         projected = self._render(messages, blocks, selected, summary)
-        removable = [block for block in blocks if block in selected]
+        removable = [
+            block for block in blocks if block in selected and block not in protected
+        ]
         while self._tokens(projected) > max_tokens and len(removable) > 1:
             selected.remove(removable.pop(0))
             projected = self._render(messages, blocks, selected, summary)
         return projected, True
+
+    def _block_tokens(
+        self, messages: tuple[LLMMessage, ...], block: tuple[int, ...]
+    ) -> int:
+        return self._tokens(tuple(messages[index] for index in block))
+
+    @staticmethod
+    def _turns(
+        messages: tuple[LLMMessage, ...],
+        blocks: tuple[tuple[int, ...], ...],
+    ) -> tuple[tuple[tuple[int, ...], ...], ...]:
+        turns = []
+        current = []
+        for block in blocks:
+            if messages[block[0]].role is LLMRole.USER and current:
+                turns.append(tuple(current))
+                current = []
+            current.append(block)
+        if current:
+            turns.append(tuple(current))
+        return tuple(turns)
 
     def _tokens(self, messages: tuple[LLMMessage, ...]) -> int:
         return sum(
@@ -70,4 +129,3 @@ class ContextProjector:
     ) -> tuple[LLMMessage, ...]:
         tail = tuple(messages[index] for block in blocks if block in selected for index in block)
         return (LLMMessage(role=LLMRole.SYSTEM, content=summary), *tail)
-

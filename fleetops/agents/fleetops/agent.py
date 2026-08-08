@@ -35,6 +35,7 @@ from fleetops.application.services.action_plan_service import (
 )
 from fleetops.agents.fleetops.workflow import build_fleetops_workflow
 from fleetops.application.services.run_audit import RunAuditContext, RunAuditService
+from fleetops.application.services.change_ledger import append_tool_result
 from fleetops.llm.types import LLMMessage, LLMRole, LLMToolCall
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
@@ -248,6 +249,14 @@ class FleetOpsAgent:
                 "capability_observations": observations,
                 "evidence_refs": tuple(
                     dict.fromkeys(state.evidence_refs + outcome.result.artifact_refs)
+                ),
+                "change_ledger": append_tool_result(
+                    state.change_ledger,
+                    call_id=call_id,
+                    tool_name=request.plan.tool_name,
+                    status=outcome.result.status.value,
+                    summary=outcome.result.summary,
+                    data=dict(outcome.result.data),
                 ),
                 "awaiting_approval": None,
                 "final_answer": None,

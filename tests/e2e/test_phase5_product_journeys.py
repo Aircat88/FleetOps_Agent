@@ -131,3 +131,5 @@ async def test_full_auto_coding_executes_only_the_frozen_workspace_plan(tmp_path
     assert turn.response.status is FleetOpsResponseStatus.ANSWERED
     assert (workspace / "result.txt").read_text(encoding="utf-8") == "phase5\n"
     assert [item.status.value for item in calls] == ["completed", "completed"]
+    assert turn.response.change_ledger.files == ("result.txt",)
+    assert turn.response.change_ledger.lines_added == 1

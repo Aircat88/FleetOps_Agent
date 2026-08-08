@@ -148,5 +148,8 @@ class AgentABC(ABC):
 5. Tool 层统一返回 `artifact_refs`。产品层可以把相关 Artifact 展示为 Evidence，但不得建立第二份输出事实。Session 支持占用统计、结构化导出和 tombstone 驱动的关联清理。
 6. Workspace 只接受受限相对路径和 hash 乐观锁；文件 patch 先校验全部输入再原子提交。Credential payload 只在 Credential Store 与远程 Adapter 边界解析。
 7. SSH 当前不验证服务端 host key，必须把主动劫持风险明确展示为产品限制；不得把生成的 `known_hosts` fixture 描述为生产身份保证。
+8. Capability analysis 只负责把协议输入归一化为 effect/path/network/process 事实；Policy service 只负责规则判断；Permission service 只保留兼容导出，批准状态继续归 Session 所有。
+9. Change Ledger 由独立应用服务从结构化 Tool/Workspace 结果派生，供 Agent State、最终回答和 Console 共用；任何自然语言摘要都不能成为改动事实源。
+10. Context compaction 使用专门提示词驱动 LLM 生成结构化摘要。Overflow 基于完整请求、模型 context limit 和 buffer；最近 token 预算动态计算，保留最近两轮与受保护 Tool。摘要以 coverage/tail Message 追加到 SQLite，原始 Message 不修改，治理事实从 Store 确定性注入。
 
-该基线由 unit、contract、e2e 与 Import Linter 门禁共同约束。新增能力必须扩展这些权威对象或窄端口，不得重新引入内存 Session、Tool attempt、Evidence 双写或具体 Tool 名称路由。
+该基线由 unit、contract、e2e 与 Import Linter 门禁共同约束；最终证据为 `263 passed, 5 skipped` 和 `2 kept, 0 broken`。新增能力必须扩展这些权威对象或窄端口，不得重新引入内存 Session、Tool attempt、Evidence 双写或具体 Tool 名称路由。

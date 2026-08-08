@@ -6,6 +6,16 @@
 .\.venv\Scripts\fleetops-console.exe --environment demo
 ```
 
+For source-tree debugging, use the package entry point:
+
+```powershell
+.\.venv\Scripts\python.exe -m fleetops.console.cli --environment demo
+```
+
+Running `fleetops\console\cli.py` directly currently works after an editable
+install, but it is not a supported entry point because package resolution then
+depends on the active environment.
+
 The Console uses the SQLite-backed production Session path. A detailed JSONL
 Transcript is written under `conversation_history/` by default, but recovery
 always comes from SQLite. Debug mode prints provider-visible requests,

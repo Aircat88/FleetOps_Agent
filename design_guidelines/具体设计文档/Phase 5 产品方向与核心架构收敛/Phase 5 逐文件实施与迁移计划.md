@@ -1,6 +1,6 @@
 # Phase 5 逐文件实施与迁移计划
 
-> 文档状态：实施基线 / 四项开工合同已修正 / 可进入 Batch 0
+> 文档状态：已实施 / Batch 0～8 与 C1～C6 已完成
 >
 > 编制日期：2026-08-08 / Asia/Shanghai
 >
@@ -10,11 +10,11 @@
 >
 > OpenCode 参考基线：固定提交 [`bc2d3df05f882dcc3291208e69881e625fd55c31`](https://github.com/anomalyco/opencode/tree/bc2d3df05f882dcc3291208e69881e625fd55c31)
 >
-> 本文用途：把已经关闭的产品决策转换为可执行、可验证、可删除旧实现的逐文件工程计划。本文不授权跳过批次门禁，也不授权清理当前工作区的用户文件、临时产物或未提交修改。
+> 本文用途：记录已经完成的逐文件迁移、验证门禁和删除条件。历史批次顺序继续用于审计实现依据，不授权清理当前工作区的用户文件、临时产物或未提交修改。
 
 ## 1. 实施结论
 
-Phase 5 可以进入开发，但不能把它实现为一次大爆炸重写。正确路线是先建立新的权威事实，再逐批迁移消费者，最后删除旧事实和兼容路径：
+Phase 5 已按下列顺序完成，没有采用一次性重写。实施先建立新的权威事实，再逐批迁移消费者，最后删除旧事实和兼容路径：
 
 ```text
 冻结行为合同
@@ -629,14 +629,14 @@ python -m importlinter
 5. 任何出现状态双写不一致、secret 泄漏、写操作自动重放或范围外执行的批次立即 No-Go。
 6. 用户工作区已有修改始终作为受保护输入；测试只在临时工作区执行破坏性场景。
 
-推荐的可交付停靠点：
+已完成的可交付停靠点：
 
-- C1：Batch 1，Runtime 完成单一依赖方向解耦，行为不变。
-- C2：Batch 2，Session/Run/Message/ToolCall 形成一个持久事实主干并可跨进程恢复。
-- C3：Batch 3，Plan/Execute 与三类授权可用。
-- C4：Batch 4，本地 Coding 闭环可用。
-- C5：Batch 5-6，SSH/SFTP/Web 能力可用。
-- C6：Batch 7-8，重复架构删除并完成产品验收。
+- C1（已完成）：Batch 1，Runtime 完成单一依赖方向解耦，行为不变。
+- C2（已完成）：Batch 2，Session/Run/Message/ToolCall 形成一个持久事实主干并可跨进程恢复。
+- C3（已完成）：Batch 3，Plan/Execute 与三类授权可用；capability analysis 与 policy 已从 permission service 独立拆分。
+- C4（已完成）：Batch 4，本地 Coding、Artifact、LLM compaction 与独立 Change Ledger 闭环可用。
+- C5（已完成）：Batch 5-6，SSH/SFTP/Web 能力可用。
+- C6（已完成）：Batch 7-8，重复架构删除并完成产品验收。
 
 不允许在 C2 之后长期保留内存 Session 回退开关，也不允许在 C4 之后继续以 PowerShell 字符串写文件作为官方 Coding 路径。
 
@@ -664,7 +664,7 @@ OpenCode 是 MIT 许可的成熟结构参考，不是无条件复制对象。语
 
 ## 12. Go/No-Go 与完成定义
 
-### 12.1 开始开发的 Go 条件
+### 12.1 已完成的开发门禁
 
 以下条件已经满足：
 
@@ -675,7 +675,7 @@ OpenCode 是 MIT 许可的成熟结构参考，不是无条件复制对象。语
 - Run、稳定 Message/ToolCall 身份、Session-owned ToolCall 所有权和 Batch 0 严格 xfail 门禁已经补齐；
 - 延期项和不建设的空框架已经明确。
 
-因此可以从 Batch 0 开始开发，不需要继续等待产品问答。
+这些条件曾用于批准 Batch 0 开工，目前 Batch 0～8 已全部完成。
 
 ### 12.2 任一批次的 No-Go 条件
 
@@ -706,3 +706,11 @@ Phase 5 只有同时满足以下结果才算完成：
 11. README、顶层设计和实际可运行产品保持一致，不再把产品限定为多服务器运维助手。
 
 满足以上条件后，下一阶段才能基于真实使用反馈决定 GUI、LSP、Skills/Commands、插件、MCP、快照回滚或多 Agent 的优先级。
+
+上述 11 项已经满足，Phase 5 判定为已完成。最终回归证据为 `263 passed, 5 skipped`，Import Linter 为 `2 kept, 0 broken`；外部环境相关的真实 Provider、Docker SSH/SFTP 和发行安装烟测作为发布门禁单独执行。
+
+### 12.4 最终结构收口
+
+- Batch 3：`capability_analysis.py` 和 `policy_service.py` 已独立，`permission_service.py` 仅保留兼容导出。
+- Batch 4/7：`change_ledger.py` 已建立并进入 Agent State、最终回答、Console 与文件/SFTP 结果投影。
+- Context：LLM 结构化摘要、overflow buffer、动态 recent token 预算、最近两轮/受保护 Tool、SQLite coverage/tail 持久边界均已落地；原始 Message 保持不可变。

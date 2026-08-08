@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
+from collections.abc import Awaitable, Callable
 
 from fleetops.tools.core.types import ToolErrorInfo, ToolOutcome
 from fleetops.agents.fleetops.schemas import (
@@ -14,12 +14,9 @@ from fleetops.agents.fleetops.schemas import (
 from fleetops.config.context import ContextSettings
 from fleetops.context.token_counter import HeuristicTokenEstimator
 from fleetops.context.projector import ContextProjector
+from fleetops.context.compaction import CompactionResult, ContextCompactor
 from fleetops.context.instructions import ProjectInstructionResolver
-from fleetops.llm.types import LLMMessage, LLMRole
-from fleetops.agents.fleetops.schemas import CapabilityObservation
-
-_RECENT_TOOL_EXCHANGES = 4
-
+from fleetops.llm.types import LLMMessage, LLMToolSpec
 
 class FleetOpsContextAssembler:
     def __init__(self, settings: ContextSettings) -> None:
@@ -27,6 +24,17 @@ class FleetOpsContextAssembler:
         self._estimator = HeuristicTokenEstimator()
         self._projector = ContextProjector(self._estimator)
         self._instructions = ProjectInstructionResolver()
+        self._compactor = ContextCompactor(
+            self._estimator,
+            max_input_tokens=settings.max_tokens,
+            buffer_tokens=settings.compaction_buffer_tokens,
+            summary_output_tokens=settings.compaction_output_tokens,
+            preserve_recent_min_tokens=settings.preserve_recent_min_tokens,
+            preserve_recent_max_tokens=settings.preserve_recent_max_tokens,
+            tool_output_max_chars=settings.compaction_tool_output_chars,
+            tail_turns=settings.compaction_tail_turns,
+            protected_tools=settings.compaction_protected_tools,
+        )
 
     def project_instructions(self, workspace_root: str | None) -> str | None:
         if workspace_root is None:
@@ -58,16 +66,88 @@ class FleetOpsContextAssembler:
             return serialized, False
         return self._valid_json_preview(payload, serialized), True
 
-    def select_history(
+    def needs_compaction(
         self,
         messages: tuple[LLMMessage, ...],
-        observations: tuple[CapabilityObservation, ...],
-        evidence_refs: tuple[str, ...],
-    ) -> tuple[tuple[LLMMessage, ...], bool]:
-        summary = self._compaction_summary(observations, evidence_refs)
-        return self._projector.project_messages(
-            messages, max_tokens=self._settings.max_tokens, summary=summary,
-            recent_tool_exchanges=_RECENT_TOOL_EXCHANGES,
+        *,
+        context_window_tokens: int | None,
+        max_output_tokens: int | None,
+        fixed_messages: tuple[LLMMessage, ...] = (),
+        tools: tuple[LLMToolSpec, ...] = (),
+    ) -> bool:
+        token_count = self._message_tokens(messages)
+        if context_window_tokens is not None:
+            token_count += self._message_tokens(fixed_messages)
+            token_count += self._tool_tokens(tools)
+        return self._settings.compaction_auto and self._compactor.is_overflow(
+            token_count,
+            context_window_tokens=context_window_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+
+    async def compact(
+        self,
+        records: tuple[object, ...],
+        *,
+        context_window_tokens: int | None,
+        max_output_tokens: int | None,
+        protected_facts: tuple[str, ...],
+        summarize: Callable[[str, int], Awaitable[str]],
+    ) -> CompactionResult | None:
+        return await self._compactor.compact(
+            records,
+            context_window_tokens=context_window_tokens,
+            max_output_tokens=max_output_tokens,
+            protected_facts=protected_facts,
+            summarize=summarize,
+        )
+
+    def project_compacted_history(
+        self,
+        messages: tuple[LLMMessage, ...],
+        *,
+        summary: str,
+        context_window_tokens: int | None,
+        max_output_tokens: int | None,
+        fixed_messages: tuple[LLMMessage, ...] = (),
+        tools: tuple[LLMToolSpec, ...] = (),
+    ) -> tuple[LLMMessage, ...]:
+        budget = self._compactor.budget(
+            context_window_tokens=context_window_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+        available = budget.usable_input_tokens
+        if context_window_tokens is not None:
+            available -= self._message_tokens(fixed_messages) + self._tool_tokens(tools)
+        projected, _ = self._projector.project_messages(
+            messages,
+            max_tokens=max(1, available),
+            summary=summary,
+            preserve_recent_tokens=min(
+                budget.preserve_recent_tokens, max(1, available // 2)
+            ),
+            protected_tools=self._settings.compaction_protected_tools,
+            tail_turns=self._settings.compaction_tail_turns,
+        )
+        return projected
+
+    def fits_request(
+        self,
+        messages: tuple[LLMMessage, ...],
+        tools: tuple[LLMToolSpec, ...],
+        *,
+        context_window_tokens: int | None,
+        max_output_tokens: int | None,
+    ) -> bool:
+        if context_window_tokens is None:
+            return True
+        budget = self._compactor.budget(
+            context_window_tokens=context_window_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+        return (
+            self._message_tokens(messages) + self._tool_tokens(tools)
+            < budget.usable_input_tokens
         )
 
     def _message_tokens(self, messages: tuple[LLMMessage, ...]) -> int:
@@ -80,103 +160,8 @@ class FleetOpsContextAssembler:
             for message in messages
         )
 
-    @staticmethod
-    def _protocol_blocks(
-        messages: tuple[LLMMessage, ...],
-    ) -> tuple[tuple[int, ...], ...]:
-        blocks = []
-        index = 0
-        while index < len(messages):
-            message = messages[index]
-            if message.role is not LLMRole.ASSISTANT or not message.tool_calls:
-                blocks.append((index,))
-                index += 1
-                continue
-            call_ids = {call.id for call in message.tool_calls}
-            block = [index]
-            index += 1
-            while (
-                index < len(messages)
-                and messages[index].role is LLMRole.TOOL
-                and messages[index].tool_call_id in call_ids
-            ):
-                block.append(index)
-                index += 1
-            blocks.append(tuple(block))
-        return tuple(blocks)
-
-    @staticmethod
-    def _latest_inventory_block(
-        messages: tuple[LLMMessage, ...],
-        tool_blocks: tuple[tuple[int, ...], ...],
-        observations: tuple[CapabilityObservation, ...],
-    ) -> tuple[int, ...] | None:
-        context_call_ids = {
-            observation.call_id
-            for observation in observations
-            if observation.progress_kind == "environment_context"
-        }
-        for block in reversed(tool_blocks):
-            if any(
-                call.id in context_call_ids
-                for call in messages[block[0]].tool_calls
-            ):
-                return block
-        return None
-
-    @staticmethod
-    def _project_blocks(
-        messages: tuple[LLMMessage, ...],
-        blocks: tuple[tuple[int, ...], ...],
-        selected_blocks: set[tuple[int, ...]],
-        summary: str,
-    ) -> tuple[LLMMessage, ...]:
-        selected = tuple(
-            messages[index]
-            for block in blocks
-            if block in selected_blocks
-            for index in block
-        )
-        return (LLMMessage(role=LLMRole.SYSTEM, content=summary), *selected)
-
-    @staticmethod
-    def _compaction_summary(
-        observations: tuple[CapabilityObservation, ...],
-        evidence_refs: tuple[str, ...],
-    ) -> str:
-        failures = Counter(
-            (
-                observation.tool_name,
-                observation.failure_fingerprint,
-                observation.error.code if observation.error else None,
-                (
-                    tuple(issue.code for issue in observation.error.issues)
-                    if observation.error
-                    else ()
-                ),
-            )
-            for observation in observations
-            if observation.failure_fingerprint is not None
-        )
-        payload = {
-            "compacted_history": True,
-            "tool_failures": [
-                {
-                    "tool": tool,
-                    "failure_fingerprint": fingerprint,
-                    "error_code": code,
-                    "last_issues": list(issue_codes),
-                    "count": count,
-                }
-                for (tool, fingerprint, code, issue_codes), count in sorted(
-                    failures.items()
-                )
-            ],
-            "evidence_refs": list(evidence_refs),
-        }
-        return "确定性历史压缩（完整事实保留在 transcript/evidence）：" + json.dumps(
-            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+    def _tool_tokens(self, tools: tuple[LLMToolSpec, ...]) -> int:
+        return sum(self._estimator.count_text(item.model_dump_json()) for item in tools)
 
     def _valid_json_preview(
         self, payload: dict, serialized: str

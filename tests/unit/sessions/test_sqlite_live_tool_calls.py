@@ -308,9 +308,13 @@ async def test_session_artifact_usage_export_and_correlated_cleanup(tmp_path):
 @pytest.mark.asyncio
 async def test_successful_history_compaction_is_appended_with_coverage(tmp_path):
     llm = FakeLLM(
-        (response(text="x" * 1600), response(text="done")),
+        (
+            response(text="x" * 85_000),
+            response(text="## Objective\n- continue the session"),
+            response(text="done"),
+        ),
         model_id="fake-model",
-        capabilities=ModelCapabilities(True, False, False, None),
+        capabilities=ModelCapabilities(True, False, False, 24_000),
     )
     settings = FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
@@ -325,7 +329,11 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
     application = build_fleetops_application(
         llm,
         application_settings=settings,
-        context_settings=ContextSettings(max_tokens=257, _env_file=None),
+        context_settings=ContextSettings(
+            max_tokens=6000,
+            compaction_output_tokens=1024,
+            _env_file=None,
+        ),
     )
     await application.start()
     try:
@@ -349,3 +357,7 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
     assert compacted[0].coverage_start_message_id is not None
     assert compacted[0].coverage_end_message_id is not None
     assert compacted[0].tail_start_message_id is not None
+    assert compacted[0].protocol["strategy"] == "llm_structured_summary_v1"
+    assert llm.requests[1].tool_choice == "none"
+    assert "## Objective" in (llm.requests[1].messages[0].content or "")
+    assert "session_scope=" in (llm.requests[1].messages[0].content or "")

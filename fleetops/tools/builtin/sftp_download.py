@@ -31,6 +31,9 @@ class SFTPDownloadOutput(BaseModel):
     local_path: str
     byte_count: int
     sha256: str
+    operation: str
+    before_hash: str | None
+    after_hash: str | None
     local_diff: str
 
 
@@ -63,7 +66,17 @@ class SFTPDownloadTool(FleetOpsTool):
         if request.expected_remote_hash is not None and result.sha256 != request.expected_remote_hash:
             raise ValueError("remote file hash does not match the frozen request")
         change = await self._workspace.create_bytes(request.local_path, result.content, overwrite=request.overwrite)
-        output = SFTPDownloadOutput(machine_id=result.machine_id, remote_path=result.remote_path, local_path=change.path, byte_count=result.byte_count, sha256=result.sha256, local_diff=change.diff)
+        output = SFTPDownloadOutput(
+            machine_id=result.machine_id,
+            remote_path=result.remote_path,
+            local_path=change.path,
+            byte_count=result.byte_count,
+            sha256=result.sha256,
+            operation=change.operation,
+            before_hash=change.before_hash,
+            after_hash=change.after_hash,
+            local_diff=change.diff,
+        )
         return ToolHandlerOutcome(ToolHandlerOutput(data=output.model_dump(mode="json"), model_text=f"SFTP download completed: {result.machine_id}:{result.remote_path} -> {change.path} sha256={result.sha256}", raw_output=change.diff, status=ToolStatus.SUCCESS), ToolDirective.CONTINUE_REASONING)
 
 

@@ -18,7 +18,7 @@ from fleetops.context.protocol_sanitizer import sanitize_tool_protocol
 from fleetops.llm.client import LLMClient
 from fleetops.llm.errors import LLMCallError
 from fleetops.llm.retry import LLMRetryPolicy
-from fleetops.llm.types import LLMRequest, LLMResponse
+from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
 
 StateT = TypeVar("StateT")
 
@@ -45,6 +45,10 @@ class NodeContext:
             self.provider_timeout_seconds,
         ) <= 0:
             raise ValueError("LLM timing settings must be positive")
+
+    @property
+    def model_capabilities(self) -> ModelCapabilities:
+        return self._llm.capabilities
 
     async def call_llm(self, request: LLMRequest) -> LLMResponse:
         run = self.run

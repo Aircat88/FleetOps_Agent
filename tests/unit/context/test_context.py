@@ -4,18 +4,6 @@ import json
 
 from fleetops.tools.core.types import ToolDirective, ToolOutcome, ToolResult
 from fleetops.context.instructions import ProjectInstructionResolver
-from fleetops.tools.core.types import (
-    ToolConvergenceGroup,
-    ToolEffectKind,
-    ToolErrorCategory,
-    ToolProgressKind,
-    ToolStatus,
-)
-from fleetops.agents.fleetops.schemas import (
-    CapabilityObservation,
-    ToolErrorPayload,
-    ToolValidationIssuePayload,
-)
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.config.context import ContextSettings
 from fleetops.llm.types import LLMMessage, LLMRole, LLMToolCall
@@ -45,7 +33,7 @@ def test_truncated_tool_result_remains_valid_json():
     assert payload["evidence_refs"] == ["ev-large"]
 
 
-def test_history_compaction_protects_inventory_recent_turns_and_failure_facts():
+def test_projector_combines_llm_summary_with_recent_tail():
     assembler = FleetOpsContextAssembler(ContextSettings(max_tokens=257))
     inventory_call = LLMToolCall(
         id="inventory-1",
@@ -66,38 +54,14 @@ def test_history_compaction_protects_inventory_recent_turns_and_failure_facts():
         LLMMessage(role=LLMRole.ASSISTANT, content="noted"),
         LLMMessage(role=LLMRole.USER, content="recent three"),
     )
-    observations = (
-        CapabilityObservation(
-            call_id="failed-1",
-            tool_name="linux_execute_controlled_commands",
-            summary="invalid",
-            model_context="invalid",
-            argument_digest="a" * 64,
-            status=ToolStatus.FAILED,
-            error=ToolErrorPayload(
-                code="invalid_arguments",
-                category=ToolErrorCategory.VALIDATION,
-                retryable=False,
-                issues=(
-                    ToolValidationIssuePayload(
-                        code="plan_step_id_not_unique",
-                        path=(),
-                        message="duplicate step",
-                    ),
-                ),
-            ),
-            failure_fingerprint="b" * 64,
-        ),
+    selected = assembler.project_compacted_history(
+        messages,
+        summary="invalid_arguments plan_step_id_not_unique ev-plan",
+        context_window_tokens=None,
+        max_output_tokens=None,
     )
 
-    selected, compacted = assembler.select_history(
-        messages, observations, ("ev-plan",)
-    )
-
-    assert compacted is True
     assert all("old " not in (message.content or "") for message in selected)
-    assert any(message.tool_call_id == "inventory-1" for message in selected)
-    assert sum(message.role is LLMRole.USER for message in selected) == 3
     assert "plan_step_id_not_unique" in selected[0].content
     assert "invalid_arguments" in selected[0].content
     assert "ev-plan" in selected[0].content
@@ -124,22 +88,13 @@ def test_single_turn_compaction_keeps_recent_tool_exchange_without_dangling_call
         )
     assembler = FleetOpsContextAssembler(ContextSettings(max_tokens=257))
 
-    inventory_observation = CapabilityObservation(
-        call_id="call-0",
-        tool_name="arbitrary_context_provider",
-        summary="loaded",
-        model_context="loaded",
-        effect_kind=ToolEffectKind.NONE,
-        progress_kind=ToolProgressKind.ENVIRONMENT_CONTEXT,
-        convergence_group=ToolConvergenceGroup.CONTEXT,
-        argument_digest="0" * 64,
-        status=ToolStatus.SUCCESS,
-    )
-    selected, compacted = assembler.select_history(
-        tuple(messages), (inventory_observation,), ()
+    selected = assembler.project_compacted_history(
+        tuple(messages),
+        summary="anchored summary",
+        context_window_tokens=None,
+        max_output_tokens=None,
     )
 
-    assert compacted is True
     assert len(selected) < len(messages) + 1
     selected_call_ids = {
         call.id for message in selected for call in message.tool_calls
@@ -162,11 +117,15 @@ def test_history_compaction_summarizes_oversized_plain_message_and_keeps_tail():
     )
     assembler = FleetOpsContextAssembler(ContextSettings(max_tokens=257))
 
-    selected, compacted = assembler.select_history(messages, (), ())
+    selected = assembler.project_compacted_history(
+        messages,
+        summary="anchored summary",
+        context_window_tokens=None,
+        max_output_tokens=None,
+    )
 
-    assert compacted is True
     assert selected[0].role is LLMRole.SYSTEM
-    assert "compacted_history" in (selected[0].content or "")
+    assert "anchored summary" in (selected[0].content or "")
     assert selected[-1] is messages[-1]
     assert messages[0] not in selected
 

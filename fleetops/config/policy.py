@@ -12,7 +12,7 @@ from fleetops.application.ports.policy import (
     EffectClass,
     PolicyDisposition,
 )
-from fleetops.application.services.permission_service import CommandPolicyRule
+from fleetops.application.services.policy_service import CommandPolicyRule
 
 
 class PolicyRuleConfig(BaseModel):

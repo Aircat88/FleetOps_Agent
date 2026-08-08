@@ -40,7 +40,7 @@ from fleetops.application.services.action_plan_service import (
     RemoteActionPlanSubject,
     StepApprovalStatus,
 )
-from fleetops.application.services.permission_service import (
+from fleetops.application.services.capability_analysis import (
     CapabilityAnalysisError,
     FleetOpsPermissionRequestFactory,
 )

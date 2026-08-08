@@ -144,3 +144,18 @@ def test_application_permission_service_imports_in_fresh_process():
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "FleetOpsPolicy"
+
+
+def test_permission_implementation_owners_are_split_and_facade_is_compatibility_only():
+    facade = Path(
+        "fleetops/application/services/permission_service.py"
+    ).read_text(encoding="utf-8")
+    production = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in Path("fleetops").rglob("*.py")
+        if path.name != "permission_service.py"
+    )
+
+    assert "class FleetOpsPermissionRequestFactory" not in facade
+    assert "class FleetOpsPolicy" not in facade
+    assert "services.permission_service import" not in production

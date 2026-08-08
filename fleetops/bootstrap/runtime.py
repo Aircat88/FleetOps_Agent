@@ -18,7 +18,9 @@ from fleetops.application.ports.local_execution import (
 from fleetops.application.ports.policy import PolicyEvaluator
 from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
 from fleetops.application.services.approval_service import PersistentApprovalService
-from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
+from fleetops.application.services.capability_analysis import (
+    FleetOpsPermissionRequestFactory,
+)
 from fleetops.application.services.inventory_service import InventoryService
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.application.ports.redaction import Redactor
