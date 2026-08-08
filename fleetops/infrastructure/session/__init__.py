@@ -1,8 +1,5 @@
-"""In-process Session repository adapters."""
+"""Authoritative SQLite Session persistence."""
 
-from fleetops.infrastructure.session.in_memory import (
-    DuplicateSessionError,
-    InMemorySessionRepository,
-)
+from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
 
-__all__ = ["DuplicateSessionError", "InMemorySessionRepository"]
+__all__ = ["SQLiteSessionStore"]

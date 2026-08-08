@@ -61,6 +61,25 @@ class CancellationToken:
 
 
 @dataclass(slots=True)
+class RunUsageAccumulator:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    llm_latency_ms: int = 0
+    tool_latency_ms: int = 0
+
+    def record_llm(
+        self, *, input_tokens: int, output_tokens: int, latency_ms: int
+    ) -> None:
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
+        self.llm_latency_ms += latency_ms
+
+    def record_tool(self, *, latency_ms: int) -> None:
+        self.tool_latency_ms += latency_ms
+
+
+@dataclass(slots=True)
 class RunContext:
     run_id: str
     actor_id: str
@@ -68,6 +87,7 @@ class RunContext:
     budget: BudgetTracker
     cancellation: CancellationToken
     events: EventEmitter
+    usage: RunUsageAccumulator
     session_id: str | None = None
     session_revision: int | None = None
     workspace_root: str | None = None
@@ -108,6 +128,7 @@ class RunContext:
             budget=budget,
             cancellation=cancellation or CancellationToken(),
             events=events,
+            usage=RunUsageAccumulator(),
             session_id=session_id,
             session_revision=session_revision,
             workspace_root=workspace_root,

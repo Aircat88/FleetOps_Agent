@@ -1,12 +1,15 @@
 """Provider-neutral model context governance."""
 
-from fleetops.context.selector import ContextSelector
 from fleetops.context.token_counter import HeuristicTokenEstimator, TokenEstimator
-from fleetops.context.types import ContextPacket
+from fleetops.context.compaction import ContextCompactor, CompactionResult
+from fleetops.context.instructions import ProjectInstructionResolver
+from fleetops.context.projector import ContextProjector
 
 __all__ = (
-    "ContextPacket",
-    "ContextSelector",
+    "CompactionResult",
+    "ContextCompactor",
+    "ContextProjector",
+    "ProjectInstructionResolver",
     "HeuristicTokenEstimator",
     "TokenEstimator",
 )

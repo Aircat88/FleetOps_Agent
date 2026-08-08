@@ -30,7 +30,7 @@ from fleetops.application.ports.remote_access import (
 from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.testing.fake_event_sink import MemoryEventSink
-from fleetops.testing.fake_ports import FakeRedactor, MemoryAuditPort, MemoryEvidencePort
+from fleetops.testing.fake_ports import FakeRedactor, MemoryArtifactStore, MemoryAuditPort
 from fleetops.testing.fake_ports import StaticPolicy
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.config.context import ContextSettings
@@ -110,7 +110,7 @@ async def validation_outcome(arguments_json: str):
         policy,
         InventoryTargetResolver(source),
         MemoryAuditPort(),
-        MemoryEvidencePort(),
+        MemoryArtifactStore(),
         FakeRedactor(),
         environment_id="demo",
         max_concurrent_tools=1,
@@ -287,7 +287,6 @@ async def test_controlled_plan_enters_normalized_permission_and_demo_policy():
     config = load_policy_config(Path("config/policies/demo.yaml"))
     policy = FleetOpsPolicy(
         source.environment_id,
-        environment_kind=source.environment_kind,
         version=config.version,
         rules=config.command_rules(),
     )
@@ -328,13 +327,14 @@ async def test_controlled_plan_enters_normalized_permission_and_demo_policy():
     assert max(clause.timeout_seconds for clause in request.clauses) == 10
     assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
 
-    production = FleetOpsPolicy(
+    explicit_scope_policy = FleetOpsPolicy(
         source.environment_id,
-        environment_kind="production",
         version=config.version,
         rules=config.command_rules(),
     )
-    assert (await production.evaluate(request)).reason_code == "production_write_denied"
+    assert (
+        await explicit_scope_policy.evaluate(request)
+    ).disposition is PolicyDisposition.REQUIRE_APPROVAL
 
 
 @pytest.mark.asyncio
@@ -362,7 +362,6 @@ async def test_fault_recovery_helpers_render_to_existing_exact_policy_rules(
     config = load_policy_config(Path("config/policies/demo.yaml"))
     policy = FleetOpsPolicy(
         source.environment_id,
-        environment_kind=source.environment_kind,
         version=config.version,
         rules=config.command_rules(),
     )
@@ -440,7 +439,6 @@ async def test_unlisted_sudo_command_is_denied_by_declarative_policy():
     config = load_policy_config(Path("config/policies/demo.yaml"))
     policy = FleetOpsPolicy(
         source.environment_id,
-        environment_kind=source.environment_kind,
         version=config.version,
         rules=config.command_rules(),
     )
@@ -597,13 +595,12 @@ async def test_runtime_freezes_then_executes_same_plan_with_full_correlation_and
     config = load_policy_config(Path("config/policies/demo.yaml"))
     policy = FleetOpsPolicy(
         source.environment_id,
-        environment_kind=source.environment_kind,
         version=config.version,
         rules=config.command_rules(),
     )
     remote = RuntimeRemote()
     audit = MemoryAuditPort()
-    evidence = MemoryEvidencePort()
+    evidence = MemoryArtifactStore()
     tool = ExecuteControlledCommandsTool(
         ControlledExecutionService(remote, audit, "/home/fleetops")
     )

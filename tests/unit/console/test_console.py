@@ -14,7 +14,7 @@ from fleetops.agents.fleetops.session_schemas import (
     SessionApprovalUpdate,
     SessionTurnResult,
 )
-from fleetops.application.ports.session_repository import SessionStatus
+from fleetops.agents.fleetops.session_store import SessionMode, SessionStatus
 from fleetops.application.services.action_plan_service import (
     ActionPlan,
     ApprovalRequest,
@@ -117,11 +117,7 @@ def _turn(response: FleetOpsResponse, revision: int) -> SessionTurnResult:
         session_id="session-1",
         revision=revision,
         run_id=f"run-{revision}",
-        session_status=(
-            SessionStatus.AWAITING_APPROVAL
-            if response.status is FleetOpsResponseStatus.NEEDS_APPROVAL
-            else SessionStatus.OPEN
-        ),
+        session_status=SessionStatus.OPEN,
         response=response,
     )
 
@@ -135,10 +131,28 @@ class FakeSessions:
         self.step_decisions = []
         self.denied = []
         self.closed = []
+        self.started = []
 
     async def start_session(
-        self, *, query, environment_id, actor_id, workspace_root=None
+        self,
+        *,
+        query,
+        environment_id,
+        actor_id,
+        workspace_root=None,
+        mode,
+        machine_scope,
     ):
+        self.started.append(
+            {
+                "query": query,
+                "environment_id": environment_id,
+                "actor_id": actor_id,
+                "workspace_root": workspace_root,
+                "mode": mode,
+                "machine_scope": machine_scope,
+            }
+        )
         assert (query, environment_id, actor_id) == (
             "restart order-service",
             "demo",
@@ -263,6 +277,8 @@ async def test_operator_session_approves_exact_plan_and_prints_history():
     ).run()
 
     assert result is ConsoleExit.MENU
+    assert sessions.started[0]["mode"] is SessionMode.APPROVAL_REQUIRED
+    assert sessions.started[0]["machine_scope"] == ()
     assert len(sessions.approved) == 1
     approved = sessions.approved[0]
     assert approved["plan_id"] == "plan-1"

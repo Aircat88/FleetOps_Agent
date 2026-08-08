@@ -27,7 +27,12 @@ from fleetops.application.services.permission_service import FleetOpsPermissionR
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.testing.fake_event_sink import MemoryEventSink
-from fleetops.testing.fake_ports import FakeRedactor, MemoryAuditPort, MemoryEvidencePort, StaticPolicy
+from fleetops.testing.fake_ports import (
+    FakeRedactor,
+    MemoryArtifactStore,
+    MemoryAuditPort,
+    StaticPolicy,
+)
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
@@ -122,7 +127,7 @@ def setup_runtime(*, audit=None, decision: PolicyDecision | None = None):
         policy,
         InventoryTargetResolver(inventory),
         audit or MemoryAuditPort(),
-        MemoryEvidencePort(),
+        MemoryArtifactStore(),
         FakeRedactor(),
         environment_id="demo",
         max_concurrent_tools=2,

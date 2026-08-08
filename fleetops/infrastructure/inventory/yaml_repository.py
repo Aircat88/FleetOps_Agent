@@ -20,19 +20,4 @@ class YamlInventoryRepository:
             raw: Any = yaml.safe_load(stream)
         if not isinstance(raw, dict):
             raise ValueError("inventory root must be a mapping")
-        inventory = Inventory.model_validate(raw)
-        ssh = inventory.ssh.model_copy(
-            update={
-                "identity_file": self._resolve_reference(
-                    self._reference_root, inventory.ssh.identity_file
-                ),
-                "known_hosts_file": self._resolve_reference(
-                    self._reference_root, inventory.ssh.known_hosts_file
-                ),
-            }
-        )
-        return inventory.model_copy(update={"ssh": ssh})
-
-    @staticmethod
-    def _resolve_reference(base: Path, value: Path) -> Path:
-        return value.resolve() if value.is_absolute() else (base / value).resolve()
+        return Inventory.model_validate(raw)

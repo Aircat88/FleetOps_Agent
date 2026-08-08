@@ -121,7 +121,7 @@ class GetEnvironmentContextTool(FleetOpsTool):
                     role=host.role,
                     labels=host.labels,
                 )
-                for host in inventory.hosts
+                for host in inventory.machines
             ),
             services=tuple(
                 ServiceView(

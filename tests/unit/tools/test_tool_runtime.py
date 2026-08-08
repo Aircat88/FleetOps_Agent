@@ -12,7 +12,7 @@ from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepos
 from fleetops.testing.fake_ports import (
     FakeRedactor,
     MemoryAuditPort,
-    MemoryEvidencePort,
+    MemoryArtifactStore,
     StaticPolicy,
 )
 from fleetops.tools.builtin.calculator_calculate_expression import CalculatorTool
@@ -50,14 +50,14 @@ def build_tools(*tools):
     return registry.freeze()
 
 
-def runtime(registry, source, *, evidence=None):
+def runtime(registry, source, *, artifacts=None):
     policy = StaticPolicy()
     return ToolRuntime(
         registry,
         policy,
         InventoryTargetResolver(source),
         MemoryAuditPort(),
-        evidence or MemoryEvidencePort(),
+        artifacts or MemoryArtifactStore(),
         FakeRedactor(),
         environment_id=source.environment_id,
         max_concurrent_tools=4,
@@ -77,12 +77,12 @@ def context(names):
 
 
 @pytest.mark.asyncio
-async def test_environment_tool_uses_same_runtime_without_remote_or_evidence():
+async def test_environment_tool_uses_same_runtime_without_remote_or_artifacts():
     source = inventory()
-    evidence = MemoryEvidencePort()
+    artifacts = MemoryArtifactStore()
     registry = build_tools(GetEnvironmentContextTool(source))
     outcome = (
-        await runtime(registry, source, evidence=evidence).invoke_many(
+        await runtime(registry, source, artifacts=artifacts).invoke_many(
             (ToolCallIntent("env", "fleetops_get_environment_context", "{}"),),
             context(registry.snapshot().names),
         )
@@ -91,7 +91,7 @@ async def test_environment_tool_uses_same_runtime_without_remote_or_evidence():
     assert outcome.result.status is ToolStatus.SUCCESS
     assert outcome.directive is ToolDirective.CONTINUE_REASONING
     assert outcome.result.data["environment"]["id"] == "demo"
-    assert evidence.entries == []
+    assert artifacts.entries == []
 
 
 @pytest.mark.asyncio
@@ -161,13 +161,13 @@ def command_arguments(argv=("uname", "-a")):
 
 
 @pytest.mark.asyncio
-async def test_host_tool_resolves_inventory_executes_and_persists_evidence():
+async def test_host_tool_resolves_inventory_executes_and_persists_artifact():
     source = inventory()
     remote = RecordingRemote()
-    evidence = MemoryEvidencePort()
+    artifacts = MemoryArtifactStore()
     registry = build_tools(ExecuteReadOnlyCommandsTool(remote))
     outcome = (
-        await runtime(registry, source, evidence=evidence).invoke_many(
+        await runtime(registry, source, artifacts=artifacts).invoke_many(
             (ToolCallIntent("cmd", "linux_execute_readonly_commands", command_arguments()),),
             context(registry.snapshot().names),
         )
@@ -175,8 +175,8 @@ async def test_host_tool_resolves_inventory_executes_and_persists_evidence():
 
     assert outcome.result.status is ToolStatus.SUCCESS
     assert remote.calls[0][0] == "gateway-01"
-    assert len(evidence.entries) == 1
-    assert outcome.result.evidence_refs == ("ev-1",)
+    assert len(artifacts.entries) == 1
+    assert outcome.result.artifact_refs == (artifacts.entries[0]["ref"],)
 
 
 @pytest.mark.asyncio

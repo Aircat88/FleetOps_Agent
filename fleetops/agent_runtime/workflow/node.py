@@ -13,7 +13,6 @@ from fleetops.agent_runtime.budgets import (
 )
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.agent_runtime.workflow.types import NodeResult
 from fleetops.context.protocol_sanitizer import sanitize_tool_protocol
 from fleetops.llm.client import LLMClient
@@ -33,7 +32,6 @@ class WorkflowNode(Protocol, Generic[StateT]):
 @dataclass(slots=True)
 class NodeContext:
     run: RunContext
-    tools: ToolRuntime
     _llm: LLMClient
     _llm_retry: LLMRetryPolicy = LLMRetryPolicy()
     min_llm_start_seconds: float = 15.0
@@ -138,6 +136,11 @@ class NodeContext:
 
             run.cancellation.raise_if_cancelled()
             run.budget.check_wall_time()
+            run.usage.record_llm(
+                input_tokens=response.usage.input_tokens,
+                output_tokens=response.usage.output_tokens,
+                latency_ms=response.latency_ms,
+            )
             token_count = response.usage.total_tokens or 0
             try:
                 run.budget.add_tokens(token_count)

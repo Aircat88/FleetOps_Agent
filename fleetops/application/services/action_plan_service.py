@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from fleetops.application.ports.local_execution import FrozenLocalExecution
 
 from fleetops.application.ports.policy import (
+    CapabilityProtocol,
     EffectClass,
     PermissionRequest,
     PolicyDecision,
@@ -63,6 +64,17 @@ class LocalCallApprovalSubject(BaseModel):
     matched_rule_ids: tuple[str, ...]
 
 
+class ToolCallApprovalSubject(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["tool_call"] = "tool_call"
+    tool_name: str = Field(min_length=1)
+    arguments_digest: str = Field(min_length=64, max_length=64)
+    tool_schema_hash: str = Field(min_length=64, max_length=64)
+    policy_reason_code: str = Field(min_length=1)
+    matched_rule_ids: tuple[str, ...]
+
+
 class RemoteActionPlanSubject(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -71,7 +83,7 @@ class RemoteActionPlanSubject(BaseModel):
 
 
 ApprovalSubject = Annotated[
-    LocalCallApprovalSubject | RemoteActionPlanSubject,
+    LocalCallApprovalSubject | ToolCallApprovalSubject | RemoteActionPlanSubject,
     Field(discriminator="kind"),
 ]
 
@@ -180,9 +192,13 @@ class ApprovalRequest(BaseModel):
     def require_matching_subject(self) -> ApprovalRequest:
         if self.subject.kind != self.plan.subject.kind:
             raise ValueError("approval request subject kind does not match action plan")
-        if isinstance(self.subject, LocalCallApprovalSubject):
+        if isinstance(
+            self.subject, (LocalCallApprovalSubject, ToolCallApprovalSubject)
+        ):
             if self.subject != self.plan.subject:
-                raise ValueError("local approval request must preserve the frozen call subject")
+                raise ValueError(
+                    "approval request must preserve the frozen call subject"
+                )
             return self
         assert isinstance(self.plan.subject, RemoteActionPlanSubject)
         planned_steps = tuple(
@@ -259,7 +275,13 @@ class ActionPlanService:
                 policy_reason_code=decision.reason_code,
                 matched_rule_ids=decision.matched_rule_ids,
             )
-        else:
+        elif permission.protocol in {
+            CapabilityProtocol.SHELL_ARGV,
+            CapabilityProtocol.CONTROLLED_SHELL,
+        } and any(
+            clause.effect_class is EffectClass.WRITE
+            for clause in permission.clauses
+        ):
             subject = RemoteActionPlanSubject(
                 step_approvals=tuple(
                     StepApproval(
@@ -271,6 +293,16 @@ class ActionPlanService:
                     for clause in permission.clauses
                     if clause.effect_class is EffectClass.WRITE
                 )
+            )
+        else:
+            subject = ToolCallApprovalSubject(
+                tool_name=tool_name,
+                arguments_digest=hashlib.sha256(
+                    _stable_json(validated_arguments).encode("utf-8")
+                ).hexdigest(),
+                tool_schema_hash=permission.tool_schema_hash,
+                policy_reason_code=decision.reason_code,
+                matched_rule_ids=decision.matched_rule_ids,
             )
         payload = dict(
             plan_id=self._id_factory(),
@@ -522,7 +554,15 @@ class ApprovalService:
                         "authorization_subject_mismatch",
                         "Authorization subject does not match the local call",
                     )
-            elif not _remote_subject_matches_plan(plan.subject, authorization.subject):
+            elif isinstance(plan.subject, ToolCallApprovalSubject):
+                if authorization.subject != plan.subject:
+                    raise ApprovalError(
+                        "authorization_subject_mismatch",
+                        "Authorization subject does not match the Tool call",
+                    )
+            elif not _remote_subject_matches_plan(
+                plan.subject, authorization.subject
+            ):
                 raise ApprovalError(
                     "authorization_subject_mismatch",
                     "Authorization subject does not match the remote action plan",

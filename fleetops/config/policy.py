@@ -55,7 +55,6 @@ class PolicyConfig(BaseModel):
 
     version: str = Field(min_length=1)
     environment_id: str = Field(min_length=1)
-    environment_kind: str = Field(min_length=1)
     allowed_actor_ids: frozenset[str] = Field(min_length=1)
     rules: tuple[PolicyRuleConfig, ...]
 

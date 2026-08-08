@@ -16,12 +16,16 @@ from fleetops.application.ports.local_execution import LocalExecutionSettingsSna
 from fleetops.application.services.inventory_service import InventoryService, InventoryTargetResolver
 from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 from fleetops.application.services.local_process_service import LocalExecutionService
-from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.context import ContextSettings
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 from fleetops.llm.types import FinishReason, LLMResponse, LLMToolCall, ModelCapabilities, TokenUsage
 from fleetops.testing.fake_llm import FakeLLM
-from fleetops.testing.fake_ports import FakeRedactor, MemoryAuditPort, MemoryEvidencePort, StaticPolicy
+from fleetops.testing.fake_ports import (
+    FakeRedactor,
+    MemoryArtifactStore,
+    MemoryAuditPort,
+    StaticPolicy,
+)
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
 from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
@@ -67,14 +71,19 @@ def build_agent(responses):
     )
     remote = RecordingRemote()
     audit = MemoryAuditPort()
-    config = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
+    tool_names = (
+        "fleetops_request_user_input",
+        "fleetops_get_environment_context",
+        "linux_execute_readonly_commands",
+        "calculator_calculate_expression",
+    )
     registry = ToolLoader().load(
-        config.tools,
+        tool_names,
         ToolDependencies(
             source,
             remote,
             ControlledExecutionService(
-                remote, audit, source.inventory.ssh.working_directory
+                remote, audit, source.inventory.machines[0].working_directory
             ),
             LocalExecutionService(
                 WindowsLocalProcessDriver(settings=local_settings),
@@ -93,7 +102,7 @@ def build_agent(responses):
         policy,
         InventoryTargetResolver(source),
         audit,
-        MemoryEvidencePort(),
+        MemoryArtifactStore(),
         FakeRedactor(),
         environment_id="demo",
         max_concurrent_tools=4,
@@ -107,8 +116,9 @@ def build_agent(responses):
         approvals=ApprovalService(),
     )
     agent = FleetOpsAgent.create(
-        runtime=AgentRuntime(WorkflowRunner(), llm, tools),
-        tool_names=config.tools,
+        runtime=AgentRuntime(WorkflowRunner(), llm),
+        tools=tools,
+        tool_names=tool_names,
         tool_registry=registry,
         assembler=FleetOpsContextAssembler(ContextSettings()),
     )

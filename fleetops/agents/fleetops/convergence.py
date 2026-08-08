@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from fleetops.agents.fleetops.state import ToolAttemptRecord
+from fleetops.agents.fleetops.schemas import CapabilityObservation
 from fleetops.llm.types import LLMToolCall
 from fleetops.tools.core.types import (
     ToolConvergenceGroup,
@@ -36,29 +36,29 @@ def argument_digest(call: LLMToolCall) -> str:
 
 
 def is_duplicate_failed_call(
-    attempts: tuple[ToolAttemptRecord, ...], digest: str
+    observations: tuple[CapabilityObservation, ...], digest: str
 ) -> bool:
     return bool(
-        attempts
-        and attempts[-1].argument_digest == digest
-        and attempts[-1].failure_fingerprint is not None
+        observations
+        and observations[-1].argument_digest == digest
+        and observations[-1].failure_fingerprint is not None
     )
 
 
 def read_only_investigation_count(
-    attempts: tuple[ToolAttemptRecord, ...],
+    observations: tuple[CapabilityObservation, ...],
 ) -> int:
     count = 0
-    for attempt in reversed(attempts):
-        if attempt.progress_kind is ToolProgressKind.CONTROLLED_EXECUTION:
+    for observation in reversed(observations):
+        if observation.progress_kind is ToolProgressKind.CONTROLLED_EXECUTION:
             break
-        if attempt.progress_kind is ToolProgressKind.INVESTIGATION:
+        if observation.progress_kind is ToolProgressKind.INVESTIGATION:
             count += 1
     return count
 
 
-def record_attempt(
-    attempts: tuple[ToolAttemptRecord, ...],
+def enrich_observation(
+    observation: CapabilityObservation,
     call: LLMToolCall,
     outcome: ToolOutcome,
     digest: str,
@@ -66,33 +66,29 @@ def record_attempt(
     effect_kind: ToolEffectKind = ToolEffectKind.NONE,
     progress_kind: ToolProgressKind = ToolProgressKind.NONE,
     convergence_group: ToolConvergenceGroup = ToolConvergenceGroup.DEFAULT,
-) -> tuple[ToolAttemptRecord, ...]:
+) -> CapabilityObservation:
     error = outcome.result.error
-    issue_codes = tuple(issue.code for issue in error.issues) if error else ()
     fingerprint = _failure_fingerprint(call.name, outcome) if error else None
-    record = ToolAttemptRecord(
-        call_id=call.id,
-        tool_name=call.name,
-        effect_kind=effect_kind,
-        progress_kind=progress_kind,
-        convergence_group=convergence_group,
-        argument_digest=digest,
-        status=outcome.result.status,
-        error_category=error.category if error else None,
-        error_code=error.code if error else None,
-        issue_codes=issue_codes,
-        failure_fingerprint=fingerprint,
+    return observation.model_copy(
+        update={
+            "effect_kind": effect_kind,
+            "progress_kind": progress_kind,
+            "convergence_group": convergence_group,
+            "argument_digest": digest,
+            "failure_fingerprint": fingerprint,
+        }
     )
-    return (attempts + (record,))[-MAX_TOOL_ATTEMPTS:]
 
 
-def stalled_error_code(attempts: tuple[ToolAttemptRecord, ...]) -> str | None:
-    if not attempts or attempts[-1].failure_fingerprint is None:
+def stalled_error_code(
+    observations: tuple[CapabilityObservation, ...],
+) -> str | None:
+    if not observations or observations[-1].failure_fingerprint is None:
         return None
-    fingerprint = attempts[-1].failure_fingerprint
+    fingerprint = observations[-1].failure_fingerprint
     consecutive = 0
-    for attempt in reversed(attempts):
-        if attempt.failure_fingerprint != fingerprint:
+    for observation in reversed(observations):
+        if observation.failure_fingerprint != fingerprint:
             break
         consecutive += 1
     if consecutive >= SEMANTIC_FAILURE_LIMIT:

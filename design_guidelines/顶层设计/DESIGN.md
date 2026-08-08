@@ -136,3 +136,17 @@ class AgentABC(ABC):
 17. Policy 审查、用户批准和 executor 接收的是否为同一个冻结对象？
 18. 工作区内命令是否仍可能产生主机、账户、服务、网络或持久进程副作用？
 19. 所有持久化与调试输出是否在统一边界脱敏，并对失败采取 fail-closed？
+
+## 6. Phase 5 已实现基线
+
+截至 2026-08-08，生产实现采用以下权威边界：
+
+1. 通用 `agent_runtime` 只拥有运行、节点、预算、取消和事件协议，不依赖 FleetOps Tool、应用服务或基础设施。
+2. SQLite 是 Session、Run、Message、TaskPlan、ActionPlan、Authorization、ToolCall、usage 和 Artifact 元数据的恢复事实；Transcript、Audit 和 Runtime Event 只做投影。
+3. ToolCall 在 assistant Message 接受时以 `pending` 原子写入，dispatch 前进入 `running`，并以 CAS 写入唯一终态。等待精确审批的冻结调用跨重启保留，已 dispatch 且效果不明的写调用恢复为 `unknown`，不自动重放。
+4. 默认模式区分 TaskPlan 批准与具体 ActionPlan 授权；一次性 Authorization 在 SQLite 中原子消费。Full-auto 只在冻结 workspace、machine scope、config revision 和 TaskPlan 内生效。
+5. Tool 层统一返回 `artifact_refs`。产品层可以把相关 Artifact 展示为 Evidence，但不得建立第二份输出事实。Session 支持占用统计、结构化导出和 tombstone 驱动的关联清理。
+6. Workspace 只接受受限相对路径和 hash 乐观锁；文件 patch 先校验全部输入再原子提交。Credential payload 只在 Credential Store 与远程 Adapter 边界解析。
+7. SSH 当前不验证服务端 host key，必须把主动劫持风险明确展示为产品限制；不得把生成的 `known_hosts` fixture 描述为生产身份保证。
+
+该基线由 unit、contract、e2e 与 Import Linter 门禁共同约束。新增能力必须扩展这些权威对象或窄端口，不得重新引入内存 Session、Tool attempt、Evidence 双写或具体 Tool 名称路由。

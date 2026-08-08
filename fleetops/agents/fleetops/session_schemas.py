@@ -7,7 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponse
-from fleetops.application.ports.session_repository import SessionStatus, SessionUsage
+from fleetops.agents.fleetops.plan import TaskPlan
+from fleetops.agents.fleetops.session_store import SessionStatus, SessionUsage
 from fleetops.application.services.action_plan_service import ApprovalRequest
 
 
@@ -89,5 +90,18 @@ class SessionMetadata(BaseModel):
     updated_at: datetime
     expires_at: datetime
     usage: SessionUsage
-    persistence: Literal["in_memory"] = "in_memory"
-    recoverable_after_restart: Literal[False] = False
+    persistence: Literal["sqlite"] = "sqlite"
+    recoverable_after_restart: bool = True
+    phase: str = "discussion"
+    mode: str = "approval_required"
+    workspace_root: str | None = None
+    machine_scope: tuple[str, ...] = ()
+    scope_revision: int = Field(default=1, ge=1)
+
+
+class SessionResumeResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    metadata: SessionMetadata
+    task_plan: TaskPlan | None = None
+    approval_request: ApprovalRequest | None = None

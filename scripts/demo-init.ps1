@@ -8,6 +8,7 @@ $KeyDir = Join-Path $RuntimeDir "keys"
 $PrivateKey = Join-Path $KeyDir "id_ed25519"
 $PublicKey = "$PrivateKey.pub"
 $KnownHosts = Join-Path $RuntimeDir "known_hosts"
+$CredentialStore = Join-Path $RuntimeDir "credentials.json"
 $Services = @(
     [pscustomobject]@{ Name = "gateway-01"; Port = 2221 },
     [pscustomobject]@{ Name = "app-01"; Port = 2222 },
@@ -33,6 +34,22 @@ if (-not (Test-Path -LiteralPath $PrivateKey)) {
         throw "ssh-keygen failed with exit code $LASTEXITCODE"
     }
 }
+
+$CredentialPayload = @{
+    schema_version = 1
+    credentials = @{
+        "demo-ssh-key" = @{
+            version = 1
+            kind = "private_key"
+            secret = $PrivateKey
+        }
+    }
+} | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText(
+    $CredentialStore,
+    $CredentialPayload,
+    [System.Text.UTF8Encoding]::new($false)
+)
 
 Write-Host "Building and starting the four-node demo..."
 & docker compose -f $ComposeFile up -d --build --force-recreate
@@ -96,4 +113,5 @@ if ($Gateway.StatusCode -ne 200) {
 
 Write-Host "FleetOps demo is ready. Gateway response: $($Gateway.Content)"
 Write-Host "Inventory: infra\demo\inventory\demo.yaml"
+Write-Host "Credential Store: .fleetops\demo\credentials.json"
 Write-Host "Stop with: .\scripts\demo-down.ps1"

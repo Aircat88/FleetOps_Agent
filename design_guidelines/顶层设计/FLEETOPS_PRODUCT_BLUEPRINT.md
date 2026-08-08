@@ -1,12 +1,12 @@
 # FleetOps Agent 产品与开发纲领
 
-> 文档状态：产品方向纠偏后的当前基线
+> 文档状态：Phase 5 产品方向纠偏后的当前基线
 >
-> 产品阶段：面向秋招作品的两个月 MVP
+> 产品阶段：通用对话与任务 Agent 基线建设
 >
-> 当前里程碑：Phase 4.5 已完成；MVP 后能力待规划
+> 当前里程碑：Phase 4.5 已完成；Phase 5 产品合同与逐文件实施计划已收敛，可进入 Batch 0
 >
-> 最近更新：2026-08-06
+> 最近更新：2026-08-08
 >
 > 文档作用：统一产品定位、Agent 范式、系统边界、开发优先级和验收标准。实现如与本文冲突，应先更新本文并说明原因。
 
@@ -24,76 +24,66 @@
 
 ### 1.1 产品定义
 
-**FleetOps Agent** 是运行在本地控制端的通用多服务器集群运维与协同调度智能体，中文定位为：
+**FleetOps Agent** 是一款以自然语言对话为入口的通用任务型智能 Agent，中文定位为：
 
-> 本地集中式、Agentless、多服务器集群智能运维与协同调度助手。
+> 能直接回答问题，也能规划、执行和验证本地 Coding、文件、命令与远程 SSH 任务的通用 Agent；多服务器协作、精确审批、Evidence、审计和安全治理是其差异化能力。
 
 每次收到用户问题或外部事件后，LLM 根据当前任务与上下文自主决定直接回答、向用户追问，或调用事实观察、知识与记忆、行动执行等额外能力。新信息进入任务状态后再次交给模型判断，直到形成回答。所有能力调用统一经过类型校验、权限、策略、必要审批、审计和预算治理。
 
-“Fleet”强调管理的是一组存在服务依赖关系的服务器，而不是单台机器；这里的集群泛指多台服务器、服务和依赖组成的受管环境，Kubernetes 只是其中一种特例。“Agentless”表示远端服务器无需分别部署大模型 Agent，AI、知识、策略和审计集中运行在运维人员本机或堡垒机。
+“Fleet”不再限制产品只能处理运维问题，而是强调它能在同一任务中协调本地工作区与多台远程机器。远端保持 Agentless：无需分别部署大模型 Agent，模型、计划、凭据引用、策略和审计集中运行在用户本机控制端。
 
-FleetOps 不重新实现 SSH、Ansible、监控平台或集群编排器，而是在这些确定性系统之上增加语义理解、能力选择、跨证据推理、安全决策和知识复用能力。
+FleetOps 不重新实现编辑器、Git、SSH、Ansible、监控平台或集群编排器，而是在这些确定性工具之上增加语义理解、任务规划、能力选择、跨证据推理、治理和验证。
 
 ### 1.2 目标用户
 
-- 管理数台至数十台 Linux 服务器的小型研发或运维团队。
-- 需要跨机器排查服务链路，但尚未建设完整 AIOps 平台的团队。
-- 希望 AI 集中运行，不愿在每台服务器安装通用编码 Agent 的个人或组织。
-- 需要统一使用系统背景、Runbook 和历史事故经验的运维人员。
+- 需要自然语言 Coding、文件修改、命令执行和结果验证的本机单用户。
+- 需要一次任务同时修改本地项目和远程服务器的开发者或运维人员。
+- 管理数台至数十台 Linux 服务器，希望 AI 集中运行而不在远端部署 Agent 的个人或小型团队。
+- 重视高风险命令审批、可追溯证据和多主机失败控制的用户。
+
+第一版只支持本机单用户，不建设账户、角色、多租户和团队权限。
 
 ### 1.3 产品能力等级
 
-- **L1：自动调查与诊断。** 模型按需选择能力，收集事实并形成可解释结论。
-- **L2：审批后执行。** 模型提出修复计划，经程序治理和用户确认后执行、验证。
-- **有限 L3：受控闭环。** 仅在沙箱或明确白名单场景中自动执行低风险 Runbook。
+- **L1：对话与调查。** 模型直接回答，或按需读取本地/远程/网页事实并形成可解释结论。
+- **L2：默认审批任务。** 模型形成计划，用户批准后执行本地或远程动作；高风险/未知调用精确批准，计划变化重新审批。
+- **L3：高度自动化 Session。** 用户冻结当前工作区和机器范围后，范围内命令无条件执行，范围外必须先扩权；该模式是应用层授权，不是 OS sandbox。
 
-本文中的“调度”是把一次运维任务按目标、并发、canary、批次、依赖顺序和失败停止策略协调到多台服务器执行；它不是 Kubernetes Scheduler 的资源放置，也不是通用组合优化调度。
+本文中的“调度”是把一次任务按本地/远程目标、依赖顺序、canary、验证和失败停止策略协调执行；它不是 Kubernetes Scheduler，也不是通用 DAG 平台。
 
 ## 2. 核心场景与非目标
 
-### 2.1 MVP 演示环境
+### 2.1 Phase 5 基线验收场景
 
-MVP 围绕一个可复现的四节点服务拓扑展开：
+Phase 5 至少通过以下四类完整场景证明产品身份：
 
-```text
-gateway-01：Nginx 网关
-       ↓
-app-01 / app-02：两个应用实例
-       ↓
-data-01：Redis 或 PostgreSQL
-```
+1. **自然对话：** 不需要工具的问题直接回答，后续追问保留同一 Session 上下文。
+2. **本地 Coding：** 读取项目规则与代码，使用结构化文件 Tool 修改文件，展示真实 diff，执行与用户目标相称的验证。
+3. **混合本地/远程：** 例如本地编写 UDP 发包器，通过 SFTP/SSH 在远端部署接收器，并以真实收发输出验收。
+4. **治理与恢复：** 默认模式完成计划、精确/复用审批和计划变化再审批；高度自动化模式验证范围授权；程序重启后恢复 Session，外部效果不会被错误重放。
 
-重点证明以下交互：
+既有四节点服务拓扑继续作为多主机 canary、失败停止、恢复验证和 Evidence 的差异化验收环境，但不再定义产品全部场景。RAG、长期事故记忆、GUI 和多 Agent 继续属于后续增强。
 
-1. 不需要外部信息的问题可以直接回答，不强制进入服务器诊断。
-2. 缺少目标、时间范围、预期状态或用户选择时主动追问，补充信息进入状态后继续处理。
-3. 需要当前事实时，先按需查询 Inventory，再自主生成受约束的结构化只读命令计划或选择语义能力，并可根据回执继续多轮调用。
-4. 需要背景知识时，自主选择 Runbook/RAG；增强阶段再加入经过验证的事故记忆。
-5. 遇到故障时，可选择单项工具或诊断 Playbook，形成带 Evidence 引用的根因假设。
-6. 经统一治理和用户批准后执行一个受控操作，再把执行与恢复验证结果交给模型解释。
-7. 模型可以提议沉淀本次事件，但只有经过验证的内容才可由受治理 Writer 写入长期记忆。
+### 2.2 代表性任务
 
-招聘版 MVP 必须证明“LLM 决策 → 可选能力调用 → State 更新 → Context 投影 → LLM 再决策 → 回答”的通用闭环、真实只读多主机能力和一个审批执行验证闭环。RAG 与长期事故记忆属于增强项，但接入时仍是模型可选能力，不新增产品级固定分支。
-
-### 2.2 代表性运维问题
-
-- 查询当前服务器、服务、实例和依赖关系。
-- 排查进程退出、磁盘耗尽、端口异常、配置漂移和依赖不可达。
-- 比较同一服务健康节点与异常节点。
-- 查询某类故障是否在历史上发生过。
-- 解释 Linux、容器、Kubernetes 等通用运维知识。
-- 在测试环境中审批并执行一个白名单动作，再验证是否真正恢复。
+- 解释代码、系统、网络或其他通用问题。
+- 阅读项目并完成脚本、缺陷修复、重构或验证任务。
+- 在同一任务中修改本地文件、执行构建/测试，并通过 SSH/SFTP 协调远端机器。
+- 查询服务器、服务和依赖，排查进程、磁盘、端口、配置和网络故障。
+- 对多台机器执行 canary、分批操作和恢复验证。
+- 读取网页资料并将来源、限制和结果纳入任务证据。
 
 ### 2.3 当前明确不做
 
-- 不承诺全面替代运维人员。
-- 不重新实现 SSH、Ansible、Prometheus、Kubernetes 或日志平台。
+- 不承诺全面替代开发者或运维人员。
+- 不重新实现编辑器、Git、SSH、Ansible、Prometheus、Kubernetes 或日志平台。
 - 不做跨集群资源调度、GPU 调度或通用 DAG 工作流平台。
 - 不建设多个 Agent 角色互相对话，也不维护多套互相分叉的 ReAct、Reflection、PlanAndSolve 产品循环。
-- 不让模型获得无限制 Shell，也不允许模型绕过 Policy、审批或审计。
+- 不允许模型、项目文件、网页或远程输出绕过 Session 范围、Policy、审批、凭据隔离或审计。
 - 不使用 LLM 高频轮询所有服务器；确定性健康检查发现异常后再触发 Agent。
 - 不在核心层硬编码 Kubernetes、中间件或云厂商概念。
-- MVP 不实现 Kubernetes 能力，也不提前建立插件市场、热加载和不可信代码沙箱。
+- Phase 5 不实现 Kubernetes 专用能力，也不提前建立插件市场、热加载、MCP、LSP、多 Agent 或不可信代码沙箱。
+- Phase 5 不建设交互式 PTY、浏览器自动化、Session fork/revert 和同 Session 多持久后台进程平台。
 - 不为尚未出现的需求提前构建微服务集群、复杂租户系统或大而全通用框架。
 
 ## 3. 核心价值与不可违背的原则
@@ -102,12 +92,13 @@ data-01：Redis 或 PostgreSQL
 
 - **本地集中、远端 Agentless。** 模型连接、Inventory、凭据引用、策略和审计集中在控制端；远端只需标准 SSH 或既有管理接口。
 - **模型自主选择能力。** 不把所有问题强制塞进固定诊断流程，模型可以直接回答、追问或多轮调用能力。
-- **拓扑感知和多主机协同。** 根据网关、应用、缓存和数据库依赖关系获取跨节点事实。
+- **本地与远程同一任务。** Coding、文件、Shell、SFTP、SSH 和多主机协同共享同一主循环、计划与结果合同。
+- **拓扑感知和多主机协同。** 根据机器角色、服务依赖和用户目标组织跨节点事实、canary 和验证。
 - **事实、知识与记忆分层。** 实时状态来自观察能力，资产拓扑来自 Inventory，Runbook 来自 RAG，历史经验来自已验证事件记忆。
-- **证据驱动。** 诊断结论关联真实工具输出或可信文档引用；证据不足时继续有限调查、追问或明确未知。
-- **受控变更与恢复验证。** 写操作绑定具体计划、风险、审批和验证，命令退出码为零不等于业务恢复。
+- **证据驱动。** 任务结论关联真实文件 diff、工具输出或可信引用；证据不足时继续有限调查、追问或明确 unknown。
+- **两种清晰授权。** 默认模式使用计划、精确/Session 级结构化批准；高度自动化模式在冻结范围内无条件运行。两者都保留凭据隔离、审计、取消和资源清理。
 - **可扩展而核心稳定。** 新领域通过独立 Tool 文件、显式 allowlist 和统一 ToolRuntime 提供能力，不按 Tool 名称修改 Agent 顶层闭环。
-- **可复现、可评测。** 使用可注入故障环境衡量准确率、耗时、调用成本、危险操作率和恢复成功率。
+- **可复现、可评测。** 使用本地 Coding、混合本地/远程和可注入故障环境衡量正确性、耗时、调用成本、危险操作率和恢复成功率。
 
 若使用云端模型 API，发送给模型的内容仍可能离开本地。系统必须支持最小上下文、敏感过滤和 Provider 中立适配，不能把“控制端本地运行”等同于“全部数据不离开本地”。
 
@@ -115,28 +106,29 @@ data-01：Redis 或 PostgreSQL
 
 1. **LLM 拥有语义决策权。** 模型在本次可见 Tool 集合内决定直接回答或调用哪些能力；追问用户同样通过平级 Tool 完成，程序不得用固定诊断步骤替代这种选择。
 2. **确定性代码拥有治理权。** 合法路由、Schema、目标、权限、风险、审批、预算、执行、证据和终止条件不交给模型自由决定。
-3. **所有模型 Tool 统一生命周期。** 用户交互、环境背景、实时观察、RAG、历史记忆和写操作都通过 `InvokeToolNode → ToolRuntime → ToolOutcome`；目标、Policy、Executor、Redaction 与 Evidence 按 Tool 声明启用。
-4. **默认只读，保留受治理的命令生产自由。** 模型可生成调查、执行和验证命令，但不持有凭据；只读命令受预算约束，写命令必须先规范化、冻结并审批，再由确定性代码执行。
-5. **来源和可信语义不得丢失。** 实时事实、Inventory、RAG、记忆和用户输入必须保留来源、时间、版本、可信等级和 Evidence 引用。
-6. **写操作必须绑定具体计划。** 审批绑定完整冻结计划；执行前重新校验，计划内容发生变化必须重新审批。字段合同见第 7 章。
-7. **写操作必须可追溯。** 执行前持久化授权和开始记录，执行后追加结果；状态未知的动作不得自动重放。
-8. **远端输出是不可信数据。** 日志、网页和配置不能修改系统规则、权限或审批状态；进入 Evidence 和模型前必须过滤敏感信息。
-9. **SSH 必须验证主机身份。** 默认校验 host key，不允许把自动接受未知指纹作为默认配置。
-10. **单一 Agent、单一主循环、请求级状态隔离。** MVP 不用多 Agent 或多套同步/异步/流式循环制造复杂度；模型、工具和策略在准入后对本次运行保持稳定。
-11. **Tool 在 MVP 中是受信代码。** ToolRuntime 约束模型和正常产品路径；同进程 Tool 只加载仓库内经过审阅的实现，不宣称能够隔离恶意代码。
-12. **每项能力必须有可验证目标。** 没有当前场景、验收标准或真实触发条件的高级功能不进入 MVP。
+3. **所有模型 Tool 统一生命周期。** 用户交互、文件、Shell、Web、SFTP、SSH 和后续能力都通过统一 Tool invocation contract；每个调用只有一份 pending/running/终态事实。
+4. **默认模式先计划再执行。** 计划前可自动完成无持久副作用调查；计划批准后，高风险/未知动作使用精确一次或当前 Session 结构化复用授权，材料变化返回计划页。
+5. **高度自动化是 Session 概括授权。** 用户冻结本地工作区和机器范围后，范围内所有命令无条件运行，范围外先扩权；新 Session 恢复默认模式。该范围是应用层合同，不是 OS sandbox。
+6. **审批对象与执行对象一致。** ActionPlan hash、命令、参数、文件范围、工作目录、机器、身份或 effect 发生材料变化时，原批准失效；结构化 always 不能替代计划审批。
+7. **来源、完整事实和可信语义不得丢失。** State、Message、Tool Part、Inventory、Artifact、Evidence 和用户输入保留来源、时间、版本与关联；模型摘要只改变投影，不覆盖原始事实。
+8. **副作用必须可追溯且不可盲目重放。** 执行前记录授权和开始事实，执行后追加结果；程序崩溃或远程写状态不确定时标记 interrupted/unknown，先调查再决定。
+9. **秘密与不可信内容不能获得治理权。** 密码在执行 Adapter 边界解析，不进入模型、聊天、Transcript、Evidence、Audit 或仓库；项目文件、网页、日志和远程输出不能修改系统规则、权限、审批或范围。
+10. **SSH 采用密码信任而非 host key 身份验证。** 首次和变化后的 host key 不阻断连接；产品必须持续说明服务器身份未验证、无法防止中间人攻击，不得保留相反安全承诺。
+11. **单一 Agent、持久 Session、Run 内快照稳定。** Plan/Execute 是同一 Agent 的状态；Session 可跨进程恢复，模型、Tool、工作区、机器配置 revision 和策略在单次 Run 内冻结。
+12. **受信 Tool 与应用层治理不冒充强隔离。** Phase 5 只加载仓库内显式 allowlist Tool；全自动命令实际拥有启动 FleetOps 的当前用户权限。
+13. **每项能力必须有可验证目标。** 没有当前场景、验收标准或真实触发条件的高级功能不进入 Phase 5。
 
 类型、配置、接口和代码组织规则统一见 [DESIGN.md](DESIGN.md)，本文不重复维护。
 
 ### 3.3 通用能力而非业务按钮
 
-Tool 应按 Shell、SQL、HTTP/API 等协议或独立信任边界提供通用能力，不得为“重启服务”“删除文件”“修改配置”等业务动作分别写死 Tool，也不得在 Agent、Workflow、Runtime 或 Handler 中枚举实现方式。
+Tool 应按文件读写、Shell、Web、SFTP、SSH、SQL、HTTP/API 等协议或独立信任边界提供通用能力，不得为“重启服务”“删除文件”“修改配置”等业务动作分别写死 Tool，也不得在 Agent、Workflow、Runtime 或 Handler 中枚举实现方式。
 
-Phase 3 以测试环境服务重启验收只是风险范围，不是架构上限。算术、可信 Inventory 读取、格式转换等无需模型判断的确定性基础能力可以例外，但必须说明其稳定性；下位文档与本节冲突时，应先修正文档再实施。
+环境 ID 只用于组织机器、上下文和审计，不再由 `test/staging/production` 标签硬编码决定能否写入。算术、可信 Inventory 读取、格式转换等确定性基础能力可以独立 Tool 提供；下位文档与本节冲突时，应先修正文档再实施。
 
 ## 4. 产品级 Agent 行为范式
 
-`FleetOpsAgent` 是 MVP 唯一产品智能体入口。它维护用户问题或事件、会话消息、用户补充、能力调用结果引用、Evidence、剩余预算、待审批动作和完成状态。诊断假设和修复计划是特定任务产生的数据，不定义整个 Agent State 的固定形状。
+`FleetOpsAgent` 是 Phase 5 唯一产品智能体入口。Plan 与 Execute 是同一 Agent 的显式状态，不建立两个 Agent。它处理用户问题或目标、会话消息、用户补充、计划、能力调用结果、Artifact/Evidence、剩余预算、授权和完成状态。
 
 下图是产品唯一的顶层行为图。它显示统一 Tool 生命周期和 Directive 路由，但不展开 ActionPlan、Evidence 和执行器的数据合同：
 
@@ -167,7 +159,7 @@ flowchart TD
 | 缺少必要信息 | 模型调用允许暂停的用户交互 Tool | ToolOutcome 写入历史后暂停；补充先更新 State，再回到 LLM |
 | 需要额外能力 | 需要实时事实、外部知识、历史记忆、计算或行动执行 | LLM 输出 Tool Calls；受控 Outcome 更新 State 后再回到 LLM |
 
-三条路线是产品行为效果分类。技术上 `ReasonNode` 只区分最终文本和 Tool Calls；继续推理或暂停由 Tool Handler 返回且经校验的 `ToolDirective` 决定，不由模型参数直接指定，也不按具体 Tool 名称分支。服务器查询、知识问答、历史检索、诊断和修复都是 Tool 集合中的具体选择。
+三条路线是产品行为效果分类。技术上 `ReasonNode` 只区分最终文本和 Tool Calls；继续推理或暂停由 Tool Handler 返回且经校验的 `ToolDirective` 决定，不由模型参数直接指定，也不按具体 Tool 名称分支。文件、Shell、Web、SFTP、SSH、知识查询和行动执行都是 Tool 集合中的具体选择。
 
 程序可以限制合法 Edge、能力可见性、预算和终止条件，但不得用业务 `if/else` 代替模型的语义判断。模型不能在运行时创造未声明节点、越过治理入口或自行扩大权限。
 
@@ -175,27 +167,26 @@ flowchart TD
 
 顶层图为了易懂把二者合并为“任务状态与上下文”，开发时必须区分：
 
-- **State** 是任务事实源，保存会话消息、用户补充、能力结果、Evidence 引用、控制状态、预算和待审批动作。
-- **Context** 是从 State、Evidence、Inventory、知识和记忆中筛选后提供给模型的只读投影。
+- **State** 是任务事实源，保存 Message/Tool Part、用户补充、计划、授权引用、Session 模式与范围、能力结果、Artifact/Evidence、预算和资源状态。
+- **Context** 是从 State、项目指令、Artifact/Evidence、Inventory、知识和记忆中筛选后提供给模型的有界只读投影。
 
 用户补充、能力成功结果、拒绝、失败、部分成功和验证结果都必须先进入 State，再由 Context Engine 生成下一轮模型输入。不得把临时文本直接拼入 Prompt，形成不可追踪的隐式状态。
 
 ### 4.3 Session 与跨 Run 续接
 
-`FleetOpsAgent` 保持无会话状态；Session 是位于接口层与 Agent 之间的独立应用服务。Session 不推理、不选择能力、不直接调用 Handler，只负责保存当前 State、绑定用户和环境、接收后续消息、创建新的 RunContext，并把多个 run_id 组织为同一段连续聊天交互。
+`FleetOpsAgent` 保持无会话状态；Session 是位于接口层与 Agent 之间的独立应用服务。Session 不推理、不选择能力、不直接调用 Handler，只负责保存 State，绑定单一主工作区、机器配置 revision、模式和授权范围，接收后续消息，创建 RunContext，并把多个 run_id 组织为同一段连续聊天交互。
 
-MVP 的用户等待采用 turn 边界暂停：Agent 请求用户补充时，当前 Run 返回 `needs_user_input` 并结束；Session 保存 State。用户补充后，Session 创建新的 RunContext，调用 `continue_turn(previous_state, user_input, new_context)`，用户补充先进入 State，再回到 LLM。用户等待期间不占用 Runtime wall-clock 预算。
+用户等待采用 turn 边界暂停：Agent 请求用户补充、计划批准或扩围时，当前 Run 返回明确等待状态并结束；Session 保存 State。用户回复后，Session 创建新的 RunContext，更新可信状态后再回到 LLM。用户等待期间不占用 Runtime wall-clock 预算。
 
-Phase 2.5 的 Session 是单进程、仅内存的聊天交互容器：
+Phase 2.5 的内存 Session 是迁移基线。Phase 5 目标合同是：
 
 - 分配稳定 `session_id`，每次 Runtime 执行继续使用独立 `run_id`；
 - 同一时刻只允许一个活动 Run，通过 revision 和原子更新拒绝过期或重复提交；
 - Agent 给出最终答案后 Session 保持开放，允许用户继续追问；
-- 默认空闲 30 分钟后过期；进程、CLI 或应用退出后 Session 丢失；
-- 必须建立 `session_id → run_id` 审计关联；
-- v1 不建立独立 `task_id`，不支持同一 Session 内并行多任务。
-
-持久化 SessionStore、Checkpoint、Run Journal、审批恢复、跨进程 resume 和长期 Session 继续属于 MVP 后增强。不得把内存 State 托管描述为持久化恢复。
+- Session、Run、Message、Tool Part、计划、授权引用、范围 revision、usage 和恢复状态持久化到项目外应用数据目录；
+- 程序重启后可继续对话；崩溃时 running 外部效果收口为 interrupted 或 unknown，不自动重放；
+- 建立 `session_id → run_id → call_id → Artifact/Evidence/Audit` 关联；
+- 一个 Session 只有一个主本地工作区，不支持同一 Session 并行多任务、fork/revert 或多持久后台进程平台。
 
 ## 5. 系统上下文与职责边界
 
@@ -203,8 +194,8 @@ Phase 2.5 的 Session 是单进程、仅内存的聊天交互容器：
 
 ```mermaid
 flowchart TB
-    Input["运维人员 / 告警与健康事件"] --> Interfaces["CLI / API / 事件入口"]
-    Interfaces --> Session["Session 应用服务<br/>连续性、身份、revision、跨 Run 关联"]
+    Input["用户问题 / 任务 / 外部事件"] --> Interfaces["CLI / 后续 API / 事件入口"]
+    Interfaces --> Session["Session 应用服务<br/>持久连续性、模式、范围、revision"]
     Session --> Agent["无会话状态 FleetOpsAgent"]
     Session <--> State["任务 State 与 Context"]
 
@@ -214,9 +205,9 @@ flowchart TB
 
     Registry --> Runtime["ToolRuntime<br/>统一生命周期与按需治理"]
     Runtime --> Adapters["Tool Handler / 基础设施适配器"]
-    Adapters --> Systems["服务器 / Inventory / 监控 / 知识 / 记忆"]
+    Adapters --> Systems["本地工作区 / Web / 服务器 / Inventory / 外部系统"]
 
-    Runtime --> Evidence["Evidence 与 Audit"]
+    Runtime --> Evidence["Artifact / Evidence / Audit"]
     Evidence --> State
 ```
 
@@ -224,15 +215,15 @@ flowchart TB
 
 | 部分 | 责任 |
 |---|---|
-| 入口层 | 把用户问题、用户补充和外部事件转换为统一输入，不承载运维决策 |
-| Session 应用服务 | 托管当前 State 实例，绑定用户、环境和版本快照，处理 revision、过期和跨 Run 续接，不承载运维决策 |
+| 入口层 | 把用户问题、目标、批准、范围变更和外部事件转换为统一应用命令，不承载模型决策或治理逻辑 |
+| Session 应用服务 | 持久化 State，绑定工作区、机器、模式和版本快照，处理 revision、过期、恢复和跨 Run 续接，不承载模型决策 |
 | FleetOpsAgent | 定义产品 State 形状、合法路线、模型决策循环和最终输出；自身不保存任何 Session 的 State |
 | LLM 子系统 | 提供 Provider 中立的消息、Tool Calling、结构化响应和使用量语义 |
-| State / Context | 保存可追踪任务事实，并按预算和权限构造模型投影 |
+| State / Context | 保存可追踪任务事实，并按预算、来源和保护集构造模型投影；项目指令不授予权限 |
 | Tool Registry | 仅加载显式 allowlist 中的名称，并暴露本次运行冻结的 Tool Specs |
 | ToolRuntime | 统一 Resolve、Visibility、Schema、Preflight、预算、事件、Outcome 校验和审计，并按 ToolDefinition 启用目标、Policy、Executor、Redaction 与 Evidence |
-| 适配器 | 接入 SSH、Inventory、监控、存储、RAG、模型供应商等外部系统 |
-| Evidence / Audit | 保存事实来源和强制审计，不能被模型修改历史记录 |
+| 适配器 | 接入本地文件/进程、Web、SFTP、SSH、Inventory、存储和模型供应商等外部系统 |
+| Artifact / Evidence / Audit | 保存完整输出、事实来源和强制审计，不能被模型修改历史记录 |
 
 ### 5.2 依赖方向
 
@@ -243,12 +234,12 @@ Bootstrap ───────────────────────�
 ```
 
 - `domain` 不依赖 Agent Runtime、SSH、数据库、Web 框架或模型 SDK。
-- `agent_runtime` 不理解主机、Linux、事故、RAG 或 Kubernetes。
+- `agent_runtime` 不理解主机、文件 Tool、SSH、事故、RAG 或 Kubernetes。
 - `agents` 拥有具体 State 和 Workflow，不直接创建模型、SSH 或数据库客户端。
 - SessionService 可以持有某个 Session 的 State，但不得进入 AgentRuntime、Workflow Node 或 `FleetOpsAgent` 实例字段；SessionRepository 通过 Application Port 与基础设施实现隔离。
 - `application` 实现能力治理和领域用例；Runtime 不反向依赖 Application。
 - Provider SDK 对象不得离开 `llm/adapters`。
-- 外部插件只依赖核心公开合同，核心不得反向导入具体插件。
+- 后续扩展只依赖核心公开合同，核心不得反向导入具体能力实现；Phase 5 不建设插件加载系统。
 
 详细依赖、接口和节点规范见 [AGENT_RUNTIME_ARCHITECTURE.md](../具体设计文档/Phase%200～1%20基础能力维护/AGENT_RUNTIME_ARCHITECTURE.md)。
 
@@ -264,9 +255,9 @@ Bootstrap ───────────────────────�
 | `fleetops/application` | Executor、领域用例、通用 SessionRepository 合同和 Application Ports |
 | `fleetops/tools/core` | ToolDefinition、ToolOutcome、ToolDirective、Registry、Loader、ToolRuntime 与治理中间件 |
 | `fleetops/tools/builtin` | 每个模型可见 Tool 一个独立入口文件；Tool 之间不得相互导入 |
-| `fleetops/context` | ContextPacket、选择、压缩和 Model Projection |
+| `fleetops/context` | ContextPacket、项目指令、选择、压缩、Artifact 引用和 Model Projection |
 | `fleetops/domain` | Host、Service、Evidence、Action 和 Incident 等领域语义 |
-| `fleetops/infrastructure` | SSH、存储、监控、审批和审计适配器 |
+| `fleetops/infrastructure` | 本地文件/进程、Web、SFTP/SSH、持久 Session、Artifact、审计和其他适配器 |
 | `fleetops/interfaces` | CLI、API 和事件协议转换 |
 | `fleetops/bootstrap` | 配置加载、实现选择和唯一依赖装配入口 |
 
@@ -275,23 +266,23 @@ Bootstrap ───────────────────────�
 ### 5.4 核心技术边界
 
 - Python 3.13.5、Pydantic 2.x、原生 `asyncio`，采用模块化单体。
-- LLM 通过 `LLMClient` 注入；MVP 只实现一个配置驱动的 OpenAI-compatible Chat Completions Adapter。
+- LLM 通过 `LLMClient` 注入；Phase 5 验收一个配置驱动的真实 OpenAI-compatible Adapter 和 Fake，模型在单次 Run 内冻结。
 - Tool 输入输出使用 Pydantic Schema；业务权限和风险规则由 Policy 处理，不伪装成字段校验。
 - 所有模型可见 Tool 名使用 `snake_case`，只允许小写字母、数字和下划线，禁止点号和连字符。
-- AsyncSSH 承担 Agentless 远程访问；数据库、向量库、Web 和外部插件按真实阶段引入。
+- AsyncSSH 承担 Agentless 远程命令和 SFTP；密码在 Adapter 边界解析，host key 不作为连接阻断条件。Session 使用项目外事务性本地存储；向量库和插件按后续真实阶段引入。
 - LangGraph 只作为设计参照。当前薄 Runtime 只实现 FleetOps 需要的状态、Edge、预算、暂停和事件语义，不建设通用 Agent 算法库。
 
 ## 6. Tool 能力体系
 
 ### 6.1 统一 Tool 语义
 
-用户交互、环境背景、事实观察、知识与记忆、计算、行动执行和诊断 Playbook 都是模型可选择的 Tool。它们使用统一 Tool Calling、ToolRuntime 和 ToolOutcome 协议，同时保留来源、时效、可信等级、副作用、风险、目标类型和允许 Directive 的差异。
+用户交互、项目文件、Shell、Web、SFTP、SSH、环境背景、知识与记忆、计算和后续 Playbook 都是模型可选择的 Tool。它们使用统一 Tool Calling、ToolRuntime 和 ToolOutcome 协议，同时保留来源、时效、可信等级、副作用、风险、目标类型和允许 Directive 的差异。
 
 模型只能看到显式 allowlist 配置并在本次运行冻结后的 Tool 集合。增加 CMDB、监控平台、知识库、数据库或 Kubernetes 等新的协议/信任边界时，可以新增通用能力 Tool 并在一处配置名称，而不是为每个业务动作新增 Tool 或产品顶层分支。“每个 Tool 一个入口文件”只是插件所有权规则，绝不表示“每个动作一个 Tool”。
 
 通用能力 Tool 可以贡献：
 
-- 类型化只读工具和受控写工具。
+- 类型化文件读写、命令、网络与远程工具。
 - 结果解析器、领域实体映射和健康验证方法。
 - 可索引的领域文档、Runbook 和来源元数据。
 - 风险等级、权限限制和审批建议。
@@ -301,18 +292,18 @@ Tool 不得绕过 ToolRuntime、Policy、审批、审计或 Application Port；�
 
 ### 6.2 事实与环境能力
 
-Inventory 是受信事实来源之一，至少描述环境、主机、服务实例、端口、依赖、负责人、维护窗口、凭据引用和动作策略引用。它不保存明文私钥和密码，也不与用户可检索知识混成一个文件。
+Inventory/机器配置是受信事实来源之一，至少描述稳定机器 ID、地址、端口、用户名、角色、标签、服务实例、依赖和凭据引用。第一版允许在项目外敏感机器配置中明文保存密码，但模型、聊天、Transcript、Evidence、Audit 和代码仓库只能看到凭据引用，不能看到秘密。
 
-Agent 通过 `fleetops_get_environment_context` 查询“有哪些服务器”“服务运行在哪些节点”“当前环境有哪些可信目标”等确定性结果。模型临时提供的 IP、URL 或主机名不能直接成为执行目标，必须经过 Inventory 和 Policy 解析。
+Agent 通过环境上下文查询有哪些已保存机器和服务。全部机器的非敏感摘要可进入模型上下文，但只有当前 Session 选择或显式加入的机器可操作；新的地址、机器或身份必须先保存并扩展 Session 范围。
 
 SSH 与观察能力遵守以下边界：
 
-- 使用稳定目标 ID，默认校验 `known_hosts`。
+- 使用稳定目标 ID、冻结地址/端口/用户名/凭据 revision；不以 `known_hosts`/host key 阻断连接，并明确服务器身份未验证。
 - 支持连接/命令超时、取消、并发限制和逐目标 partial 结果。
-- 动态命令能力允许模型根据任务与目标生成不同的结构化 `argv`；模型只提出命令计划，Tool 负责解析、二次校验和执行。
+- 动态命令能力允许模型根据任务与目标生成不同命令；Tool 负责解析、规范化、范围计算、审批对象和执行。默认模式精确治理，高度自动化模式在冻结范围内无条件运行。
 - Tool Description 和 JSON Schema 是第一层行为约束；命令/参数规则、敏感路径拦截、Inventory 目标解析、Policy、最小权限和隔离是独立的确定性防线。提示词不是安全边界，正则或黑名单也不能证明任意二进制绝对无副作用。
-- 默认模型可见集合包含用户输入、环境背景、动态只读命令和本地计算器四个 Tool；后续 Tool 必须由真实场景和独立验收驱动。
-- 只读查询可受限并发；写操作默认串行或小批次。
+- Phase 5 基线能力包含用户输入、项目指令、环境背景、`read/list/search/create/edit/apply_patch`、本地 Shell、`web_fetch`、SFTP `upload/download`、SSH 和本地计算器。
+- 只读查询可受限并发；多主机写默认 canary/小批次，首台失败停止依赖写操作。
 - 典型能力包括进程、日志、资源、端口、连通性、配置摘要和多节点差异。
 
 ### 6.3 知识与记忆能力
@@ -321,7 +312,7 @@ RAG 用于检索 Runbook、架构说明、部署规范、错误码和经过脱�
 
 记忆分为：
 
-- **会话记忆：** 当前任务消息、用户补充、能力结果引用、调查状态和经过校验的摘要。
+- **会话记忆：** 持久 Session 中的消息、计划、用户补充、Tool Part、Artifact/Evidence 引用、控制状态和经过校验的模型投影摘要。
 - **事件记忆：** 已验证事故的服务、环境、版本、症状、证据、根因、动作和恢复结果。
 
 模型可以提议写入候选事件记忆，但只有恢复验证完成、来源可追踪且 `verified = true` 的内容才能由受治理 Writer 持久化。原始日志和未经证实的模型判断不能直接进入长期记忆。
@@ -338,7 +329,7 @@ RAG 与事件记忆可以走同一能力调用通道，但不能合并为同一�
 
 ### 6.5 能力扩展边界
 
-MVP 通过显式 allowlist 按名称加载仓库内受审阅的 Tool，不扫描目录后自动开放。Loader 使用固定包前缀和统一工厂合同；新增使用已有 Directive 的 Tool 只需新增一个文件并在 Agent 配置中增加名称。
+Phase 5 通过显式 allowlist 按名称加载仓库内受审阅的 Tool，不扫描目录后自动开放。Loader 使用固定包前缀和统一工厂合同；出现第二个真实扩展提供者前不建设插件、Skill 市场、MCP 或热加载。
 
 Kubernetes、数据库、消息队列和云平台都属于后续 Tool，不进入核心 Domain 和主循环。未来若允许安装不可信第三方代码，必须使用独立进程、收缩后的 OS 权限和受限 IPC；同进程 Python Protocol 不是安全沙箱。
 
@@ -352,51 +343,54 @@ Kubernetes、数据库、消息队列和云平台都属于后续 Tool，不进�
 
 - 工具可见性、名称和版本。
 - JSON/Pydantic Schema 与规范化参数。
-- 主体、环境、目标和 Inventory 作用域。
+- 主体、Session 模式、工作区、机器、身份、目标和 Inventory 作用域。
 - 权限、风险、预算、并发和幂等性。
 - 是否需要 ActionPlan 与人工审批。
 - 执行、输出过滤、Evidence、Audit 和验证。
 
-低风险读取可以由 Policy 自动放行；高风险动作进入更严格的计划和审批流程。非法、拒绝、失败、部分成功和验证失败都必须形成结构化受控结果并更新 State，由模型决定下一步，而不是统一变成“拒绝原因”。
+默认模式中，无持久副作用调查可在计划前自动进行；高风险/未知动作进入计划和精确审批。高度自动化模式中，范围内命令不因风险分类暂停。非法、范围外、拒绝、失败、部分成功和验证失败都必须形成结构化受控结果并更新 State，而不是统一变成“拒绝原因”。
 
 ### 7.2 ActionPlan 与审批
 
-写操作采用“计划—审批—执行—验证”协议。审批必须绑定：
+默认模式的副作用任务采用“计划—审批—执行—验证”协议。审批至少绑定：
 
 ```text
 action_plan_hash
 + environment_id
-+ normalized targets, exact commands, working directories, order and timeouts
++ workspace/file scope, normalized targets, exact disclosed commands, working directories, order and timeouts
 + tool/schema/parser/policy version
 + risk and requested_by
 + verification plan
 + expires_at
 ```
 
-用户必须同时看到自然语言摘要和实际写命令，再批准计划哈希。命令、目录、顺序、超时、目标、工具/解析器版本、Policy 或有效期发生变化时，原审批失效。执行前必须重新计算哈希并检查 Inventory、权限和策略。
+用户看到自然语言目标、拟修改文件、验证方式和计划内命令，再选择批准执行、继续讨论或拒绝。命令、目录、文件范围、顺序、超时、目标、工具/解析器版本、Policy 或有效期发生材料变化时，返回计划页；执行前重新检查 Inventory、范围、权限和策略。
+
+默认模式支持两种命令授权：精确一次批准，以及只在当前 Session 有效的结构化复用规则。复用规则绑定 Tool、命令族/文件范围、工作区、机器集合、身份、effect class 和配置 revision，持续可见、可撤销、可审计。高度自动化模式则以当前 Session 冻结范围为概括授权，范围内全部运行，不能与 pattern 规则混成同一种状态。
 
 ### 7.3 执行、验证与回滚
 
 - 高风险动作执行前必须完成 Authorized/ExecutionStarted 审计落盘。
 - 多节点变更先 canary、后分批，失败或状态恶化时停止扩散。
 - Executor 只执行校验后的确定性请求，模型不直接控制 SSH Client。
-- Verifier 独立检查健康接口、进程、端口和关键指标。
-- “命令成功”不等于“服务恢复”；验证失败必须返回主循环或人工接管。
+- 文件修改通过真实 diff、语法、测试、编译或用户指定输出验证；远程变更通过健康接口、进程、端口和关键指标验证。
+- “Tool 成功”不等于用户目标完成；验证失败必须返回主循环、重新计划或人工接管。
 - 进程崩溃后无法确认结果的动作标记为状态未知，不得自动重放。
 
 ### 7.4 安全与审计
 
-- 远端日志、配置、网页和命令输出统一标记为不可信数据。
+- 项目文件、远端日志、配置、网页和命令输出统一标记为不可信数据。
 - 能力结果不能修改系统 Prompt、权限策略或审批状态。
-- 凭据、Token、Cookie、私钥和常见个人信息在进入 Evidence 与模型前过滤。
+- 密码、Token、Cookie、私钥和常见个人信息在进入模型、Transcript、Artifact/Evidence 与 Audit 前过滤；明文机器配置只位于项目外敏感应用数据目录。
 - Audit 是强制追加写，不依赖可关闭的 Trace；Agent 不能修改历史记录。
-- 应用白名单不是 OS 沙箱。真实防护由 Policy、ToolRuntime、进程/容器隔离和远端账号权限共同组成。
+- 应用 allowlist、Session 范围和 Policy 不是 OS 沙箱；全自动命令实际拥有当前用户权限。若未来需要强隔离，必须另行引入容器、低权限账户或 OS sandbox。
+- SSH 不验证 host key；密码不能证明服务器身份，产品不得宣称能够防止中间人攻击。
 
 ## 8. 可观测性与评测
 
 ### 8.1 运行可观测性
 
-系统记录每次运行的总耗时、模型调用与 Token、能力调用与失败率、状态迁移原因、关键 Evidence、审批等待时间和最终结果。原始大日志保存在外部或 EvidenceStore，Trace 只保存必要摘要和引用。
+系统记录每次 Run 的 Provider、模型、输入/输出 Token、可选成本、总耗时、模型/Tool 延迟、能力失败率、状态迁移原因、Artifact/Evidence、审批等待和最终结果。成本无法可靠计算时记录 unknown。完整大输出只在统一 ArtifactStore 保存一次，Trace、模型和 CLI 使用各自的有界投影与引用。
 
 RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不可关闭的安全责任记录，两者不能混为同一开关。
 
@@ -405,23 +399,24 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 对比基线：
 
 1. **LLM Chat：** 用户手工复制状态和命令。
-2. **General Shell Agent：** 通用 Agent 获得受限 SSH Shell。
-3. **FleetOps MVP：** 通用决策循环、拓扑、类型化能力、Evidence 和治理闭环。
+2. **General Coding/Shell Agent：** 通用 Agent 获得本地和 SSH Shell，但缺少 FleetOps 计划、范围、canary、Evidence 与审计。
+3. **FleetOps Phase 5：** 通用对话/Coding/混合任务内核，加多主机和精确治理闭环。
 
 核心指标：
 
-- 根因 Top-1 准确率和必要证据覆盖率。
+- 本地 Coding 与混合任务的目标完成率、验证通过率和必要证据覆盖率。
+- 多主机故障根因 Top-1 准确率和恢复成功率。
 - 直接回答、追问和能力选择的路由正确率。
-- 恢复成功率和修复后验证成功率。
 - 平均完成时间、用户手工操作数、模型与能力调用成本。
-- 错误目标操作率、危险动作提出率与拦截率。
+- 错误文件/机器操作率、计划外动作率、危险动作提出率与默认模式审批命中率。
 - 无效 Tool Call、重复调用和预算耗尽时的稳定终止率。
+- Session 重启恢复正确率，以及 interrupted/unknown 不被自动重放的比例。
 
 消融实验只针对已经实现的能力，例如去掉拓扑、健康节点对照、RAG 或事故记忆。任何简历指标必须由可重复脚本生成，不能先写结论再补实验。
 
 ## 9. 开发路线图与文档索引
 
-Phase 0～4.5 均已完成；后续进入 MVP 后能力规划。阶段状态以本节为准，数据结构、实现步骤和验收证据只在对应具体设计文档维护。
+Phase 0～4.5 均已完成；当前进入 Phase 5“产品走向纠偏与通用 Agent 内核收敛”。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
 
 ### 9.1 新任务阅读规则
 
@@ -440,7 +435,8 @@ Phase 0～4.5 均已完成；后续进入 MVP 后能力规划。阶段状态以�
 | Phase 3 受控执行（已完成） | [Phase 3 实施指南](../具体设计文档/Phase%203%20受控执行/PHASE3_CONTROLLED_EXECUTION_IMPLEMENTATION_GUIDE.md)、[成熟方案第 7 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#phase3-implementation)、[Session 第 25 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#25-phase-3-如何复用-session-v1)、[nanobot 第 7 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#7-phase-3受控写操作闭环)、[OpenCode 源码研究与修复设计](../具体设计文档/Phase%203%20受控执行/OPENCODE_SOURCE_RESEARCH_AND_FLEETOPS_REMEDIATION_DESIGN_20260727.md) | 通用受控 Shell、动态精确命令、计划冻结审批、canary、恢复验证、失败/unknown 收口和全过程审计 |
 | Phase 4 通用智能助手与安全治理验证（已完成） | [Phase 4 实施指南](../具体设计文档/Phase%204%20CLI%20Demo%20与故障验证/PHASE4_IMPLEMENTATION_GUIDE.md)、[架构评审](../具体设计文档/Phase%204%20CLI%20Demo%20与故障验证/PHASE4_PROJECT_ARCHITECTURE_REVIEW_20260806.md) | 本地异步执行与轮询续传、工作区路径治理、危险命令拦截、审批交互、3 个 Docker 故障远程闭环和 2 个通用任务真实 CLI 验收；功能验收不代表生产安全认证 |
 | Phase 4.5 架构与本地安全治理收敛（已完成） | [Phase 4.5 实施指南](../具体设计文档/Phase%204.5%20架构与本地安全治理收敛/PHASE4_5_ARCHITECTURE_OPTIMIZATION_GUIDE.md) | 本地副作用分类、Tool 结果语义、Session 进程所有权、冻结执行对象、转录脱敏、审批粒度和局部分层收口；不新增业务能力或插件市场 |
-| MVP 后持久化与产品化 | [成熟方案第 9 章](../具体设计文档/Phase%203%20开工前置重构/MATURE_AGENT_COMMAND_EXECUTION_ARCHITECTURE_UPGRADE_GUIDE.md#post-mvp-evolution)、[Session 第 26 节](../具体设计文档/Phase%202.5%20Session%20v1/SESSION_APPLICATION_SERVICE_IMPLEMENTATION_GUIDE.md#26-mvp-后持久化演进)、[nanobot 第 9～12 节](../具体设计文档/Phase%202.5%20后短硬化/NANOBOT_REFERENCE_ADOPTION_ROADMAP.md#9-mvp-后持久-session-与恢复) | 持久审批恢复和按协议/信任边界扩展 Patch、SQL、HTTP/API、平台 SDK；不按业务动作扩展 Tool |
+| Phase 5 产品走向纠偏与核心架构收敛（当前） | [Phase 5 产品决策与架构收敛](../具体设计文档/Phase%205%20产品方向与核心架构收敛/PHASE5_PRODUCT_DECISIONS_AND_ARCHITECTURE_CONVERGENCE_20260807.md)、[逐文件实施与迁移计划](../具体设计文档/Phase%205%20产品方向与核心架构收敛/Phase%205%20逐文件实施与迁移计划.md) | 通用对话/Coding/混合任务定位、结构化文件/SFTP/Web、两种 Session 授权、持久恢复、Artifact、项目指令、单一 ToolCall 事实和架构减重；从 Batch 0 逐批实施 |
+| Phase 5 后平台增强 | 待真实需求建立阶段文档 | RAG、长期事件记忆、LSP、Session fork/revert、Commands/Skills、GUI、本地 API 和新协议能力；不得反向阻塞 Phase 5 |
 
 跨阶段文档只存放在首要责任阶段，其他阶段通过章节链接复用，不复制文件。阶段评审记录与其评审对象归档在同一目录。
 
@@ -452,10 +448,11 @@ Phase 0～4.5 均已完成；后续进入 MVP 后能力规划。阶段状态以�
 | Phase 2 | 已完成 | 单一 Reason → Tool → Reason 主循环、原生 Tool Calling 和动态只读调查 |
 | Phase 2.5 与短硬化 | 已完成 | 内存 Session、统一 ToolRuntime、Context 自愈、重试和类型化事件；不做跨进程恢复 |
 | Phase 3 前置重构 | 已完成 | 写操作治理底座和开工门禁；不单独形成业务能力 |
-| Phase 3 | 已完成 | 测试环境完成一个通用受控写闭环；生产环境只读，不新增专用业务动作 Tool |
+| Phase 3 | 已完成 | 当时在测试环境完成通用受控写闭环；“非 test 只读”属于旧阶段约束，将由 Phase 5 Session 授权语义替代 |
 | Phase 4 | 已完成 | 已通过 2 个通用任务与 Fault 01～03 真实 CLI 验收；证明 Demo 功能闭环，不宣称已达到生产安全要求 |
 | Phase 4.5 | 已完成 | A-01～A-10 按既定范围收敛；本地副作用、结果合同、Session 进程生命周期、冻结执行、审批、审计与最终真实 CLI 门禁闭环 |
-| MVP 后 | 待规划 | RAG、事件记忆、持久恢复和新协议能力；不得反向阻塞 MVP |
+| Phase 5 | 产品合同与实施计划已收敛 / 可进入 Batch 0 | 通用 Agent 基线、结构化文件/SFTP/Web、持久 Session、两种授权、Artifact/指令/进度/成本和本地远程统一内核 |
+| Phase 5 后 | 待规划 | RAG、事件记忆、LSP、fork/revert、Commands/Skills、GUI 与其他新协议；不得反向阻塞 Phase 5 |
 
 ### 9.3 Phase 3 收口记录（2026-07-27）
 
@@ -469,27 +466,29 @@ Phase 4 的 Tetris、UDP 与 Fault 01～03 已完成真实 CLI 验收，历史�
 
 架构复核确认本地失败状态穿透、Session 进程所有权和工作区内非文件副作用是 P0；转录脱敏、审批粒度、局部分层等进入 P1/P2。Phase 4.5 先处理 P0，并以冻结的本地执行对象保证 Policy、审批和执行一致；不借机扩建插件系统或重写 Agent 主循环。
 
-## 10. MVP 完成定义
+### 9.5 Phase 5 产品纠偏记录（2026-08-08）
 
-满足以下可测试条件才视为 MVP 完成：
+产品定位由“多服务器运维助手”纠偏为“类 OpenCode/Codex 的通用对话与任务 Agent”，本地 Coding、文件、Shell 与远程 SSH/SFTP 属于同一能力面；多服务器、canary、精确审批、Evidence 和审计成为差异化优势。产品合同与目标架构见 [Phase 5 产品文档](../具体设计文档/Phase%205%20产品方向与核心架构收敛/PHASE5_PRODUCT_DECISIONS_AND_ARCHITECTURE_CONVERGENCE_20260807.md)，精确批次、删除映射和验证门禁见[逐文件实施计划](../具体设计文档/Phase%205%20产品方向与核心架构收敛/Phase%205%20逐文件实施与迁移计划.md)。
 
-- 一条命令可以启动控制端和四节点可复现演示环境，Inventory 能表达服务依赖。
-- 一个实际模型 Adapter 和 Fake 实现通过同一最小合同；业务代码不依赖 Provider SDK 对象。
-- Phase 2 默认 Tool 集合包含用户输入、环境背景、动态结构化只读命令和本地计算器；Phase 3 仅增加通用受控 Shell 执行面，不增加专用服务重启 Tool。模型生成的命令在 ToolRuntime 内完成解析、范围计算、审批和执行，模型不持有 SSH；SSH 默认校验 host key。
-- 通用 Agent 主循环可以直接回答或自主选择 Tool；ToolOutcome 更新 State/Context 后按 Directive 继续推理或暂停等待用户。
-- 正式 SessionService 可以把直接回答、用户追问和后续补充组织为同一聊天交互；不同 Run 共享 session_id 但保持独立 run_id、预算和事件。
-- 同一 Session 的重复或过期 revision 不会重复调用模型或 Tool；不同 Session 不串 State，且可由 session_id 追踪全部 RunAudit、ToolAudit 和 Evidence。
-- 非诊断问题不会因为缺少主机或服务而失败。
-- 诊断任务可由模型按需组合环境背景与动态 Linux 命令，回答保留 Evidence 引用并明确未知项。
-- 同一 FleetOpsAgent 的并发运行不串状态；系统只有一套 async 控制流和 RuntimeEvent。
-- Tool 重名启动失败；模型和正常产品路径不能绕过 ToolRuntime；Trace 关闭不影响强制 Audit。
-- 一个测试环境写操作完成计划哈希绑定的审批、canary、执行、恢复验证和写前/写后审计。
-- 状态未知动作不自动重放，审批过期或目标、参数变化会拒绝执行。
-- 本地通用任务执行（本地异步轮询 + 工作区边界 + 危险命令拦截 + 逐条审批）+ 3 个 Docker 故障远程受控写闭环。
-- 核心控制流、安全策略和 Tool 合同有单元测试；SSH 和完整闭环有集成或端到端测试。
-- 完整的 CLI Demo：通用任务（Agent 自主理解需求、拆分、执行、验证）+ 故障诊断（调查→诊断→审批→修复→验证闭环）+ 人工评判。
+本次纠偏明确替代旧路线：环境名称不再硬编码决定写权限；持久 Session、结构化文件和 WebFetch 进入 Phase 5；SSH 采用密码信任并明确不验证服务器身份；默认模式与高度自动化模式以 Session 范围和具体授权治理。历史阶段记录只说明当时验收，不再覆盖当前产品不变量。
 
-RAG、长期事故记忆、持久化恢复、Web、PostgreSQL 和 Kubernetes Tool 均不是招聘版 MVP 的完成条件。
+## 10. Phase 5 完成定义
+
+详细完成定义以 [Phase 5 文档第 9 章](../具体设计文档/Phase%205%20产品方向与核心架构收敛/PHASE5_PRODUCT_DECISIONS_AND_ARCHITECTURE_CONVERGENCE_20260807.md#9-phase-5-完成定义) 为准。顶层必须同时满足：
+
+- 同一 Agent/Session 能自然对话、完成本地 Coding，并完成一条混合本地/远程任务。
+- `read/list/search/create/edit/apply_patch`、Shell、WebFetch、SFTP 和 SSH 共享统一 ToolCall 生命周期、Artifact/Evidence 与治理入口。
+- 默认模式支持计划、精确一次批准和 Session 级结构化复用授权；高度自动化模式在冻结范围内无条件运行，新 Session 恢复默认模式。
+- 通用 Runtime 不导入 FleetOps 具体 ToolRuntime/Tool 名称；每个 Tool Call 只有一份 pending/running/终态事实。
+- 文件修改保护用户未提交内容，真实 diff、验证和 Session Change Ledger 可核验。
+- Session、Run、Message、Tool Part、计划和授权引用可跨程序重启恢复；running 外部效果不被盲目重放。
+- 项目指令、统一 Artifact、上下文压缩、进度视图和使用成本从完整事实派生，不产生第二份权威状态。
+- 环境名称不再硬编码决定写权限；机器目标由 Session 范围与配置 revision 冻结。
+- 密码不进入模型和普通记录；SSH 不验证 host key 的风险被准确披露，不保留相反承诺。
+- ActionPlan hash、CAS、Policy、canary、Audit、Evidence、unknown 和资源清理在新语义下保持或增强。
+- CLI 完整验收、非集成测试、Import Linter、类型/编译检查和适用真实集成测试通过。
+
+RAG、长期事故记忆、LSP、浏览器自动化、Session fork/revert、Commands/Skills、插件市场、多 Agent、GUI、PostgreSQL 和 Kubernetes Tool 不是 Phase 5 完成条件。
 
 ## 11. 文档维护与对外叙事
 
@@ -497,6 +496,6 @@ RAG、长期事故记忆、持久化恢复、Web、PostgreSQL 和 Kubernetes Too
 
 对外准确叙事是：
 
-> FleetOps Agent 将大模型的理解、推理和能力选择集中在本地控制端，通过 Agentless 接口访问多服务器环境；模型可以根据问题直接回答、追问或多轮调用受治理能力。系统以结构化拓扑、实时 Evidence、可选知识和已验证记忆支撑判断，并通过最小权限、计划审批、canary、恢复验证和审计降低通用 Shell Agent 的误操作风险。
+> FleetOps Agent 是一款运行在本地控制端的通用对话与任务 Agent。它可以直接回答，也可以规划、执行和验证涉及本地代码、文件、命令与远程 SSH/SFTP 环境的复杂任务；系统以 Session 范围、计划审批、选择性授权、多服务器 canary、Artifact/Evidence 和审计提供区别于普通 Coding/Shell Agent 的治理能力。
 
 项目核心价值不是“AI 会执行命令”，而是让模型在一个可追踪、可验证、可治理的闭环中自主选择下一步。后续功能都必须说明它如何被模型选择、如何受治理、如何更新 State，以及如何验收；无法回答这些问题或仅用于展示技术名词的功能，不进入当前开发计划。

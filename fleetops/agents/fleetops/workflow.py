@@ -6,12 +6,15 @@ from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.nodes import (
     AwaitUserInputNode,
     AwaitApprovalNode,
+    AwaitPlanApprovalNode,
     InvokeToolNode,
     ReasonNode,
     RespondNode,
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.tools.core.registry import ToolRegistry
+from fleetops.tools.core.runtime import ToolRuntime
+from fleetops.agents.fleetops.session_store import SessionStore
 
 WORKFLOW_ID = "fleetops.main"
 WORKFLOW_VERSION = "4.0.0"
@@ -21,16 +24,21 @@ def build_fleetops_workflow(
     tool_registry: ToolRegistry,
     tool_names: tuple[str, ...],
     assembler: FleetOpsContextAssembler,
+    tools: ToolRuntime,
+    session_store: SessionStore | None = None,
 ) -> WorkflowDefinition[FleetOpsAgentState]:
     return WorkflowDefinition(
         workflow_id=WORKFLOW_ID,
         version=WORKFLOW_VERSION,
         entry_node="reason",
         nodes={
-            "reason": ReasonNode(tool_registry, tool_names, assembler),
-            "invoke_tool": InvokeToolNode(tool_registry, assembler),
+            "reason": ReasonNode(tool_registry, tool_names, assembler, session_store),
+            "invoke_tool": InvokeToolNode(
+                tool_registry, assembler, tools, session_store
+            ),
             "await_user_input": AwaitUserInputNode(),
             "await_approval": AwaitApprovalNode(),
+            "await_plan_approval": AwaitPlanApprovalNode(),
             "respond": RespondNode(),
         },
         routes={
@@ -40,10 +48,12 @@ def build_fleetops_workflow(
             ("invoke_tool", "observed"): "reason",
             ("invoke_tool", "await_user_input"): "await_user_input",
             ("invoke_tool", "await_approval"): "await_approval",
+            ("invoke_tool", "await_plan_approval"): "await_plan_approval",
             ("invoke_tool", "terminated"): "respond",
             ("invoke_tool", "stalled"): "respond",
             ("await_user_input", "done"): END,
             ("await_approval", "done"): END,
+            ("await_plan_approval", "done"): END,
             ("respond", "done"): END,
         },
     )

@@ -7,6 +7,33 @@ from enum import StrEnum
 import shlex
 from typing import Protocol
 
+from fleetops.domain.machine import CredentialRef
+
+
+@dataclass(frozen=True, slots=True)
+class MachineConnectionSpec:
+    machine_id: str
+    address: str
+    port: int
+    username: str
+    credential_ref: CredentialRef
+    config_revision: int
+    connect_timeout_seconds: float
+    command_timeout_seconds: float
+    working_directory: str
+
+
+@dataclass(frozen=True, slots=True)
+class FileTransferResult:
+    machine_id: str
+    remote_path: str
+    byte_count: int
+    sha256: str
+    dispatch_status: "DispatchStatus"
+    effect_status: "EffectStatus"
+    content: bytes | None = None
+    error_code: str | None = None
+
 
 @dataclass(frozen=True, slots=True)
 class RemoteCommand:
@@ -123,3 +150,9 @@ class RemoteAccess(Protocol):
         *,
         timeout_seconds: float,
     ) -> ControlledShellResult: ...
+
+    async def upload(
+        self, host_id: str, remote_path: str, content: bytes, *, overwrite: bool
+    ) -> FileTransferResult: ...
+
+    async def download(self, host_id: str, remote_path: str) -> FileTransferResult: ...

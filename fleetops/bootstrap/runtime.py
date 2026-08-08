@@ -10,13 +10,14 @@ from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agent_runtime.runtime import AgentRuntime
 from fleetops.agent_runtime.workflow.runner import WorkflowRunner
 from fleetops.application.ports.audit import AuditPort
-from fleetops.application.ports.evidence import EvidencePort
+from fleetops.application.ports.artifact import ArtifactStore
 from fleetops.application.ports.local_execution import (
     LocalCommandParserPort,
     LocalExecutionSettingsSnapshot,
 )
 from fleetops.application.ports.policy import PolicyEvaluator
 from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
+from fleetops.application.services.approval_service import PersistentApprovalService
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
 from fleetops.application.services.inventory_service import InventoryService
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
@@ -29,6 +30,8 @@ from fleetops.llm.client import LLMClient
 from fleetops.llm.types import ModelCapabilities
 from fleetops.tools.core.registry import ToolRegistry, ToolsetSnapshot
 from fleetops.tools.core.runtime import ToolRuntime
+from fleetops.tools.core.types import SessionToolAuthorizer
+from fleetops.agents.fleetops.tool_calls import ToolCallTransitionPort
 
 
 class BootstrapConfigurationError(ValueError):
@@ -38,6 +41,7 @@ class BootstrapConfigurationError(ValueError):
 @dataclass(frozen=True, slots=True)
 class RuntimeBundle:
     runtime: AgentRuntime
+    tools: ToolRuntime
     registry: ToolRegistry
     toolset: ToolsetSnapshot
     limits: BudgetLimits
@@ -74,13 +78,16 @@ def build_runtime(
     policy: PolicyEvaluator,
     targets: TargetResolver,
     audit: AuditPort,
-    evidence: EvidencePort,
+    artifacts: ArtifactStore,
     redactor: Redactor,
     *,
     environment_id: str,
     inventory: InventoryService | None = None,
     local_command_parser: LocalCommandParserPort | None = None,
     local_execution_settings: LocalExecutionSettingsSnapshot | None = None,
+    session_authorizer: SessionToolAuthorizer | None = None,
+    tool_call_transitions: ToolCallTransitionPort | None = None,
+    approvals: ApprovalService | PersistentApprovalService | None = None,
 ) -> RuntimeBundle:
     toolset = registry.snapshot()
     tools = ToolRuntime(
@@ -88,7 +95,7 @@ def build_runtime(
         policy,
         targets,
         audit,
-        evidence,
+        artifacts,
         redactor,
         environment_id=environment_id,
         max_concurrent_tools=runtime_settings.max_concurrent_tools,
@@ -100,12 +107,13 @@ def build_runtime(
             local_execution_settings=local_execution_settings,
         ),
         action_plans=ActionPlanService(),
-        approvals=ApprovalService(),
+        approvals=approvals or ApprovalService(),
+        session_authorizer=session_authorizer,
+        tool_call_transitions=tool_call_transitions,
     )
     runtime = AgentRuntime(
         WorkflowRunner(),
         llm,
-        tools,
         min_llm_start_seconds=runtime_settings.min_llm_start_seconds,
         finalization_reserve_seconds=runtime_settings.finalization_reserve_seconds,
         provider_timeout_seconds=runtime_settings.provider_timeout_seconds,
@@ -113,6 +121,7 @@ def build_runtime(
     limits = runtime_settings.to_budget_limits()
     return RuntimeBundle(
         runtime=runtime,
+        tools=tools,
         registry=registry,
         toolset=toolset,
         limits=limits,

@@ -1,12 +1,16 @@
-"""One formal in-memory Session used by the FleetOps Operator Console."""
+"""Interactive controls for a persistent FleetOps Session."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
+import json
 import os
+from pathlib import Path
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponseStatus
+from fleetops.agents.fleetops.plan import TaskPlan, TaskPlanDecision
+from fleetops.agents.fleetops.session_store import SessionMode
 from fleetops.agents.fleetops.session_schemas import SessionServiceError, SessionTurnResult
 from fleetops.application.services.action_plan_service import (
     ApprovalRequest,
@@ -46,7 +50,11 @@ class OperatorSession:
         self._session_id: str | None = None
         self._revision: int | None = None
         self._pending_approval: ApprovalRequest | None = None
+        self._pending_task_plan: TaskPlan | None = None
+        self._mode = SessionMode.APPROVAL_REQUIRED
+        self._machine_scope: tuple[str, ...] = ()
         self._history: list[ConversationEntry] = []
+        self._cleanup_confirmation = False
         self._workspace_root = str(
             getattr(application, "default_workspace_root", "")
         )
@@ -75,6 +83,24 @@ class OperatorSession:
                 if user_input.startswith("/workspace"):
                     await self._handle_workspace(user_input)
                     continue
+                if user_input.startswith("/mode"):
+                    await self._handle_mode(user_input)
+                    continue
+                if user_input == "/machines":
+                    self._show_machines()
+                    continue
+                if user_input.startswith("/scope"):
+                    await self._handle_scope(user_input)
+                    continue
+                if user_input == "/approve-plan":
+                    await self._approve_task_plan()
+                    continue
+                if user_input == "/discuss-plan":
+                    await self._decide_task_plan(TaskPlanDecision.DISCUSS)
+                    continue
+                if user_input == "/reject-plan":
+                    await self._decide_task_plan(TaskPlanDecision.REJECT)
+                    continue
                 if user_input.startswith("/approve-step"):
                     await self._handle_approve_step(user_input)
                     continue
@@ -87,6 +113,24 @@ class OperatorSession:
                 if user_input == "/session":
                     await self._show_session()
                     continue
+                if user_input == "/sessions":
+                    await self._list_sessions()
+                    continue
+                if user_input.startswith("/resume"):
+                    await self._resume_session(user_input)
+                    continue
+                if user_input == "/storage":
+                    await self._show_storage()
+                    continue
+                if user_input.startswith("/export"):
+                    await self._export_session(user_input)
+                    continue
+                if user_input == "/cleanup":
+                    await self._prepare_cleanup()
+                    continue
+                if user_input.startswith("/cleanup-confirm"):
+                    await self._confirm_cleanup(user_input)
+                    continue
                 if user_input == "/approve":
                     await self._approve()
                     continue
@@ -96,6 +140,12 @@ class OperatorSession:
                 if self._pending_approval is not None:
                     self._io.line(
                         "FleetOps> 当前精确计划正在等待决定，请输入 /approve 或 /deny。"
+                    )
+                    continue
+                if self._pending_task_plan is not None:
+                    self._io.line(
+                        "FleetOps> 当前 TaskPlan 正在等待决定，请使用 "
+                        "/approve-plan、/discuss-plan 或 /reject-plan。"
                     )
                     continue
                 await self._submit(user_input)
@@ -110,6 +160,8 @@ class OperatorSession:
                 environment_id=self._environment_id,
                 actor_id=self._actor_id,
                 workspace_root=self._workspace_root or None,
+                mode=self._mode,
+                machine_scope=self._machine_scope,
             )
         else:
             assert self._revision is not None
@@ -120,6 +172,40 @@ class OperatorSession:
                 expected_revision=self._revision,
             )
         self._accept_result(result)
+
+    async def _approve_task_plan(self) -> None:
+        if self._pending_task_plan is None:
+            self._io.line("FleetOps> 当前没有等待批准的 TaskPlan。")
+            return
+        assert self._session_id is not None and self._revision is not None
+        result = await self._application.sessions.approve_task_plan(
+            session_id=self._session_id,
+            plan_revision=self._pending_task_plan.revision,
+            actor_id=self._actor_id,
+            expected_revision=self._revision,
+        )
+        self._pending_task_plan = None
+        self._accept_result(result)
+
+    async def _decide_task_plan(self, decision: TaskPlanDecision) -> None:
+        if self._pending_task_plan is None:
+            self._io.line("FleetOps> 当前没有等待决定的 TaskPlan。")
+            return
+        assert self._session_id is not None and self._revision is not None
+        metadata = await self._application.sessions.decide_task_plan(
+            session_id=self._session_id,
+            plan_revision=self._pending_task_plan.revision,
+            decision=decision,
+            actor_id=self._actor_id,
+            expected_revision=self._revision,
+        )
+        self._revision = metadata.revision
+        self._pending_task_plan = None
+        self._io.line(
+            "FleetOps> TaskPlan 已退回讨论。"
+            if decision is TaskPlanDecision.DISCUSS
+            else "FleetOps> TaskPlan 已拒绝，Session 已关闭。"
+        )
 
     async def _approve(self) -> None:
         if self._pending_approval is None:
@@ -208,6 +294,14 @@ class OperatorSession:
                 response.approval_request.plan,
                 response.approval_request.subject,
             )
+        elif response.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL:
+            assert response.task_plan is not None
+            self._pending_task_plan = response.task_plan
+            message = json.dumps(
+                response.task_plan.model_dump(mode="json"),
+                ensure_ascii=False,
+                indent=2,
+            )
         else:
             assert response.answer is not None
             message = response.answer
@@ -227,11 +321,22 @@ class OperatorSession:
     def _show_help(self) -> None:
         self._io.line("/history  打印本 Session 的用户可见对话历史")
         self._io.line("/session  打印当前 Session 的安全元数据")
+        self._io.line("/sessions  列出可恢复的持久 Session")
+        self._io.line("/resume <session-id>  恢复已有 Session 与等待页面")
+        self._io.line("/storage  查看当前 Session 的关联记录与 Artifact 占用")
+        self._io.line("/export <path>  导出 Session 快照与 Artifact")
+        self._io.line("/cleanup  预览并请求清理当前 Session 的全部关联数据")
         self._io.line("/approve  批准当前展示的精确 ActionPlan")
         self._io.line("/deny     拒绝当前展示的精确 ActionPlan")
         self._io.line("/approve-step <n>  批准第 n 个待审批步骤")
         self._io.line("/reject-step <n>   拒绝第 n 个待审批步骤")
         self._io.line("/workspace [path]  查看或切换当前工作区")
+        self._io.line("/mode [default|full-auto]  查看或切换 Session 模式")
+        self._io.line("/machines  查看可选机器的非敏感摘要")
+        self._io.line("/scope [id1,id2|clear]  查看或替换当前 Session 机器范围")
+        self._io.line("/approve-plan  批准当前 TaskPlan")
+        self._io.line("/discuss-plan  退回讨论并修订 TaskPlan")
+        self._io.line("/reject-plan   拒绝 TaskPlan 并关闭 Session")
         self._io.line("/back     关闭当前 Session 并返回主菜单")
         self._io.line("/quit     关闭当前 Session 并退出 Console")
     async def _handle_workspace(self, user_input: str) -> None:
@@ -261,6 +366,71 @@ class OperatorSession:
         self._workspace_root = resolved
         self._io.line(f"FleetOps> Workspace set to {resolved}")
         self._io.event("workspace_changed", {"workspace_root": resolved})
+
+    async def _handle_mode(self, user_input: str) -> None:
+        parts = user_input.split(maxsplit=1)
+        if len(parts) == 1:
+            self._io.line(f"FleetOps> Current mode: {self._mode.value}")
+            return
+        aliases = {
+            "default": SessionMode.APPROVAL_REQUIRED,
+            "full-auto": SessionMode.FULL_AUTO,
+        }
+        mode = aliases.get(parts[1].strip().lower())
+        if mode is None:
+            self._io.line("FleetOps> Mode must be default or full-auto.")
+            return
+        if self._session_id is not None:
+            assert self._revision is not None
+            metadata = await self._application.sessions.set_mode(
+                session_id=self._session_id,
+                mode=mode,
+                actor_id=self._actor_id,
+                expected_revision=self._revision,
+            )
+            self._revision = metadata.revision
+        self._mode = mode
+        self._io.line(f"FleetOps> Mode set to {mode.value}")
+
+    def _show_machines(self) -> None:
+        self._io.heading("可用机器")
+        self._io.json_value(list(self._application.sessions.list_machines()))
+
+    async def _handle_scope(self, user_input: str) -> None:
+        parts = user_input.split(maxsplit=1)
+        if len(parts) == 1:
+            value = ", ".join(self._machine_scope) or "empty"
+            self._io.line(f"FleetOps> Current machine scope: {value}")
+            return
+        raw = parts[1].strip()
+        requested = () if raw.lower() == "clear" else tuple(
+            item.strip() for item in raw.split(",") if item.strip()
+        )
+        known = {
+            str(item["machine_id"])
+            for item in self._application.sessions.list_machines()
+        }
+        unknown = tuple(sorted(set(requested) - known))
+        if unknown:
+            self._io.line(
+                "FleetOps> Unknown machine IDs: " + ", ".join(unknown)
+            )
+            return
+        normalized = tuple(sorted(set(requested)))
+        if self._session_id is not None:
+            assert self._revision is not None
+            metadata = await self._application.sessions.set_machine_scope(
+                session_id=self._session_id,
+                machine_ids=normalized,
+                actor_id=self._actor_id,
+                expected_revision=self._revision,
+            )
+            self._revision = metadata.revision
+            self._pending_approval = None
+            self._pending_task_plan = None
+        self._machine_scope = normalized
+        value = ", ".join(normalized) or "empty"
+        self._io.line(f"FleetOps> Machine scope set to: {value}")
 
     async def _handle_approve_step(self, user_input: str) -> None:
         await self._handle_step_decision(user_input, approved=True)
@@ -326,6 +496,126 @@ class OperatorSession:
         )
         self._io.heading("当前 Session")
         self._io.json_value(metadata.model_dump(mode="json"))
+
+    async def _list_sessions(self) -> None:
+        sessions = await self._application.sessions.list_sessions(
+            actor_id=self._actor_id
+        )
+        self._io.heading("持久 Session")
+        self._io.json_value(
+            [item.model_dump(mode="json") for item in sessions]
+        )
+
+    async def _resume_session(self, user_input: str) -> None:
+        parts = user_input.split(maxsplit=1)
+        if len(parts) != 2 or not parts[1].strip():
+            self._io.line("FleetOps> 请提供 Session ID。")
+            return
+        resumed = await self._application.sessions.resume_session(
+            session_id=parts[1].strip(), actor_id=self._actor_id
+        )
+        metadata = resumed.metadata
+        self._session_id = metadata.session_id
+        self._revision = metadata.revision
+        self._workspace_root = metadata.workspace_root or ""
+        self._machine_scope = metadata.machine_scope
+        self._mode = SessionMode(metadata.mode)
+        self._pending_task_plan = resumed.task_plan
+        self._pending_approval = resumed.approval_request
+        self._io.line(
+            f"FleetOps> Session 已恢复：{metadata.session_id} "
+            f"phase={metadata.phase} revision={metadata.revision}"
+        )
+        if resumed.task_plan is not None:
+            self._io.line(
+                "FleetOps> "
+                + json.dumps(
+                    resumed.task_plan.model_dump(mode="json"),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        if resumed.approval_request is not None:
+            self._io.line(
+                "FleetOps> "
+                + render_action_plan(
+                    resumed.approval_request.plan,
+                    resumed.approval_request.subject,
+                )
+            )
+
+    async def _show_storage(self) -> None:
+        if self._session_id is None:
+            self._io.line("FleetOps> 尚未创建 Session，请先输入一个问题。")
+            return
+        usage = await self._application.sessions.get_storage_usage(
+            session_id=self._session_id, actor_id=self._actor_id
+        )
+        self._io.heading("Session 数据占用")
+        self._io.json_value(asdict(usage))
+
+    async def _export_session(self, user_input: str) -> None:
+        if self._session_id is None:
+            self._io.line("FleetOps> 尚未创建 Session，请先输入一个问题。")
+            return
+        parts = user_input.split(maxsplit=1)
+        if len(parts) != 2:
+            self._io.line("FleetOps> 请提供导出目录，例如 /export D:\\exports。")
+            return
+        destination = Path(parts[1]).expanduser()
+        if not destination.is_absolute():
+            self._io.line("FleetOps> 导出目录必须是绝对路径。")
+            return
+        manifest = await self._application.sessions.export_session(
+            session_id=self._session_id,
+            actor_id=self._actor_id,
+            destination=destination,
+        )
+        self._io.line(f"FleetOps> Session 已导出：{manifest}")
+
+    async def _prepare_cleanup(self) -> None:
+        if self._session_id is None:
+            self._io.line("FleetOps> 尚未创建 Session，请先输入一个问题。")
+            return
+        usage = await self._application.sessions.get_storage_usage(
+            session_id=self._session_id, actor_id=self._actor_id
+        )
+        self._io.heading("Session 清理范围")
+        self._io.json_value(asdict(usage))
+        self._cleanup_confirmation = True
+        self._io.line(
+            "FleetOps> 此操作会删除消息、Run、计划、授权、ToolCall 和 Artifact。"
+        )
+        self._io.line(
+            f"FleetOps> 确认请输 /cleanup-confirm {self._session_id}"
+        )
+
+    async def _confirm_cleanup(self, user_input: str) -> None:
+        parts = user_input.split()
+        if (
+            not self._cleanup_confirmation
+            or self._session_id is None
+            or len(parts) != 2
+            or parts[1] != self._session_id
+        ):
+            self._io.line("FleetOps> 清理确认无效，请先输入 /cleanup 查看范围。")
+            return
+        assert self._revision is not None
+        removed = await self._application.sessions.cleanup_session_data(
+            session_id=self._session_id,
+            actor_id=self._actor_id,
+            expected_revision=self._revision,
+        )
+        self._io.line(
+            "FleetOps> Session 数据已清理："
+            f"messages={removed.message_count}, artifacts={removed.artifact_count}, "
+            f"bytes={removed.artifact_bytes}"
+        )
+        self._session_id = None
+        self._revision = None
+        self._pending_approval = None
+        self._pending_task_plan = None
+        self._cleanup_confirmation = False
 
     async def _close(self) -> None:
         if self._session_id is None:

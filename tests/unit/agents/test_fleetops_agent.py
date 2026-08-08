@@ -158,7 +158,8 @@ def make_agent(
 ) -> FleetOpsAgent:
     tools = tool_registry or registry()
     return FleetOpsAgent.create(
-        runtime=AgentRuntime(WorkflowRunner(), llm, runtime),
+        runtime=AgentRuntime(WorkflowRunner(), llm),
+        tools=runtime,
         tool_names=tools.snapshot().names,
         tool_registry=tools,
         assembler=FleetOpsContextAssembler(ContextSettings()),
@@ -284,7 +285,9 @@ async def test_duplicate_failed_call_is_not_reexecuted():
     )
 
     assert len(tools.calls) == 1
-    assert outcome.state.tool_attempts[-1].error_code == "duplicate_failed_tool_call"
+    assert outcome.state.capability_observations[-1].error.code == (
+        "duplicate_failed_tool_call"
+    )
     duplicate_payload = json.loads(outcome.state.messages[-2].content)
     assert duplicate_payload["error"]["code"] == "duplicate_failed_tool_call"
 
@@ -376,7 +379,7 @@ async def test_read_only_investigation_limit_returns_control_to_model():
 
     assert len(tools.calls) == 5
     assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
-    assert outcome.state.tool_attempts[-1].error_code == (
+    assert outcome.state.capability_observations[-1].error.code == (
         "read_only_investigation_limit_reached"
     )
     projected = json.loads(outcome.state.messages[-2].content)

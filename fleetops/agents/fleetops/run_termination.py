@@ -20,9 +20,10 @@ def project_run_termination(
 ) -> FleetOpsResponse:
     remote_write_state = _remote_write_state(state, error_code)
     controlled_attempts = tuple(
-        attempt
-        for attempt in state.tool_attempts
-        if attempt.convergence_group is ToolConvergenceGroup.CONTROLLED_EXECUTION
+        observation
+        for observation in state.capability_observations
+        if observation.convergence_group
+        is ToolConvergenceGroup.CONTROLLED_EXECUTION
     )
     return FleetOpsResponse(
         status=FleetOpsResponseStatus.UNABLE_TO_COMPLETE,
@@ -35,8 +36,8 @@ def project_run_termination(
             action_plan_created=(
                 state.awaiting_approval is not None
                 or any(
-                    attempt.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
-                    for attempt in controlled_attempts
+                    observation.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
+                    for observation in controlled_attempts
                 )
             ),
             remote_write_state=remote_write_state,
@@ -50,9 +51,10 @@ def _remote_write_state(
     if error_code == "controlled_execution_unknown":
         return RemoteWriteState.UNKNOWN
     controlled = tuple(
-        attempt
-        for attempt in state.tool_attempts
-        if attempt.convergence_group is ToolConvergenceGroup.CONTROLLED_EXECUTION
+        observation
+        for observation in state.capability_observations
+        if observation.convergence_group
+        is ToolConvergenceGroup.CONTROLLED_EXECUTION
     )
     if (
         controlled

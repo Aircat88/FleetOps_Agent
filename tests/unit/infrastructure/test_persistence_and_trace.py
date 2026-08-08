@@ -8,67 +8,46 @@ import pytest
 
 from fleetops.agent_runtime.events import RuntimeEvent, RuntimeEventType
 from fleetops.application.ports.audit import AuditEvent, AuditRecord
-from fleetops.application.ports.evidence import (
-    EvidenceMetadata,
-    EvidenceTargetResult,
-)
+from fleetops.application.ports.artifact import RedactionClass
 from fleetops.infrastructure.audit.jsonl import JsonlAuditPort
 from fleetops.infrastructure.observability.event_sinks import JsonlEventSink
-from fleetops.infrastructure.persistence.file_evidence import FileEvidencePort
+from fleetops.infrastructure.persistence.file_artifact import FileArtifactStore
 
 
 @pytest.mark.asyncio
-async def test_file_evidence_is_content_addressed_and_hash_verified(tmp_path):
-    port = FileEvidencePort(tmp_path / "evidence")
-    reference = await port.save_tool_output(
-        "run-1",
-        "linux_test",
-        ("app-01",),
-        {"secret": "[REDACTED]"},
-        "safe output",
-        (EvidenceTargetResult(target_id="app-01", status="success", data={"ok": True}),),
-        EvidenceMetadata(
-            collected_at=datetime.now(timezone.utc),
-            content_type="application/json",
-            truncated=False,
-        ),
+async def test_file_artifact_is_content_addressed_and_hash_verified(tmp_path):
+    port = FileArtifactStore(tmp_path / "artifacts")
+    content = json.dumps({"secret": "[REDACTED]", "output": "safe"}).encode()
+    metadata = await port.write(
+        content,
+        session_id="session-1",
+        run_id="run-1",
+        tool_call_part_id="part-1",
+        media_type="application/json",
+        redaction_class=RedactionClass.SANITIZED,
     )
-    envelope = await port.load(reference)
-    assert envelope["data"] == {"secret": "[REDACTED]"}
-    assert len(envelope["content_hash"]) == 64
-    assert "safe output" in json.dumps(envelope)
+    assert await port.read(metadata.artifact_id) == content
+    assert len(metadata.sha256) == 64
+    assert metadata.byte_count == len(content)
 
 
 @pytest.mark.asyncio
-async def test_file_evidence_serializes_concurrent_writes(tmp_path):
-    port = FileEvidencePort(tmp_path / "evidence")
-    metadata = EvidenceMetadata(
-        collected_at=datetime.now(timezone.utc),
-        content_type="application/json",
-        truncated=False,
-    )
-    references = await asyncio.gather(
+async def test_file_artifact_serializes_concurrent_writes(tmp_path):
+    port = FileArtifactStore(tmp_path / "artifacts")
+    artifacts = await asyncio.gather(
         *(
-            port.save_tool_output(
-                "run-concurrent",
-                f"linux_tool-{index}",
-                ("app-01",),
-                {"index": index},
-                None,
-                (
-                    EvidenceTargetResult(
-                        target_id="app-01",
-                        status="success",
-                        data={"index": index},
-                    ),
-                ),
-                metadata,
+            port.write(
+                str(index).encode(),
+                session_id="session-concurrent",
+                run_id="run-concurrent",
+                tool_call_part_id=f"part-{index}",
+                media_type="text/plain",
             )
             for index in range(20)
         )
     )
-    assert len(set(references)) == 20
-    assert len(list((tmp_path / "evidence" / "run-concurrent").glob("*.json"))) == 20
+    assert len({item.artifact_id for item in artifacts}) == 20
+    assert len(await port.list_session("session-concurrent")) == 20
 
 
 @pytest.mark.asyncio

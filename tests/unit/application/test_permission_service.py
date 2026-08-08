@@ -88,7 +88,7 @@ async def test_policy_uses_normalized_request_and_denies_before_broad_allow():
     assert allowed.disposition is PolicyDisposition.ALLOW
     assert wrong_environment.disposition is PolicyDisposition.DENY
     assert production_write.disposition is PolicyDisposition.DENY
-    assert production_write.reason_code == "production_write_denied"
+    assert production_write.reason_code == "write_disabled"
     assert proposed_write.disposition is PolicyDisposition.REQUIRE_APPROVAL
 
 
@@ -124,7 +124,6 @@ async def test_demo_recovery_helpers_match_exact_approval_rules(
     config = load_policy_config(Path("config/policies/demo.yaml"))
     policy = FleetOpsPolicy(
         config.environment_id,
-        environment_kind=config.environment_kind,
         version=config.version,
         allowed_actor_ids=config.allowed_actor_ids,
         rules=config.command_rules(),
@@ -157,7 +156,6 @@ async def test_demo_order_service_lifecycle_commands_require_approval(verb):
     config = load_policy_config(Path("config/policies/demo.yaml"))
     policy = FleetOpsPolicy(
         config.environment_id,
-        environment_kind=config.environment_kind,
         version=config.version,
         allowed_actor_ids=config.allowed_actor_ids,
         rules=config.command_rules(),

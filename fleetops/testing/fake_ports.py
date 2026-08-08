@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
 from typing import Any
 
 from fleetops.application.ports.audit import (
@@ -13,11 +17,7 @@ from fleetops.application.ports.audit import (
     SessionLifecycleAuditRecord,
     SessionRunAuditRecord,
 )
-from fleetops.application.ports.evidence import (
-    EvidenceMetadata,
-    EvidenceRef,
-    EvidenceTargetResult,
-)
+from fleetops.application.ports.artifact import ArtifactMetadata, RedactionClass
 from fleetops.application.ports.policy import (
     PolicyDecision,
     PolicyDisposition,
@@ -55,37 +55,60 @@ class MemoryAuditPort:
         self.records.append(record)
 
 
-class MemoryEvidencePort:
+class MemoryArtifactStore:
     def __init__(self, *, fail: bool = False) -> None:
         self.entries: list[dict[str, Any]] = []
         self.fail = fail
 
-    async def save_tool_output(
+    async def write(
         self,
-        run_id: str,
-        tool_name: str,
-        target_ids: tuple[str, ...],
-        sanitized_data: object,
-        sanitized_raw_output: str | None,
-        sanitized_target_results: tuple[EvidenceTargetResult, ...],
-        metadata: EvidenceMetadata,
-    ) -> EvidenceRef:
+        content: bytes,
+        *,
+        session_id: str,
+        run_id: str | None,
+        tool_call_part_id: str | None,
+        media_type: str,
+        redaction_class: RedactionClass = RedactionClass.SANITIZED,
+    ) -> ArtifactMetadata:
         if self.fail:
-            raise OSError("scripted evidence failure")
-        reference = EvidenceRef(f"ev-{len(self.entries) + 1}")
-        self.entries.append(
-            {
-                "ref": reference,
-                "run_id": run_id,
-                "tool_name": tool_name,
-                "target_ids": target_ids,
-                "data": sanitized_data,
-                "raw_output": sanitized_raw_output,
-                "target_results": sanitized_target_results,
-                "metadata": metadata,
-            }
+            raise OSError("scripted Artifact failure")
+        digest = hashlib.sha256(content).hexdigest()
+        artifact_id = f"{len(self.entries) + 1:064x}"
+        metadata = ArtifactMetadata(
+            artifact_id, session_id, run_id, tool_call_part_id, media_type,
+            len(content), content.count(b"\n") + (1 if content else 0), digest,
+            artifact_id, redaction_class, datetime.now(timezone.utc),
         )
-        return reference
+        try:
+            payload = json.loads(content)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = {"content": content}
+        payload.update({"ref": f"artifact://{artifact_id}", "metadata": metadata, "content": content})
+        self.entries.append(payload)
+        return metadata
+
+    async def read(self, artifact_id: str) -> bytes:
+        for entry in self.entries:
+            if entry["metadata"].artifact_id == artifact_id:
+                return entry["content"]
+        raise FileNotFoundError(artifact_id)
+
+    async def metadata(self, artifact_id: str) -> ArtifactMetadata | None:
+        for entry in self.entries:
+            if entry["metadata"].artifact_id == artifact_id:
+                return entry["metadata"]
+        return None
+
+    async def list_session(self, session_id: str) -> tuple[ArtifactMetadata, ...]:
+        return tuple(entry["metadata"] for entry in self.entries if entry["metadata"].session_id == session_id)
+
+    async def export_session(self, session_id: str, destination: Path) -> Path:
+        raise NotImplementedError
+
+    async def delete_session(self, session_id: str) -> tuple[str, ...]:
+        removed = tuple(entry["metadata"].artifact_id for entry in self.entries if entry["metadata"].session_id == session_id)
+        self.entries[:] = [entry for entry in self.entries if entry["metadata"].session_id != session_id]
+        return removed
 
 
 @dataclass(frozen=True, slots=True)

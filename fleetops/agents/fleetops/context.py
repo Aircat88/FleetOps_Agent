@@ -13,8 +13,10 @@ from fleetops.agents.fleetops.schemas import (
 )
 from fleetops.config.context import ContextSettings
 from fleetops.context.token_counter import HeuristicTokenEstimator
+from fleetops.context.projector import ContextProjector
+from fleetops.context.instructions import ProjectInstructionResolver
 from fleetops.llm.types import LLMMessage, LLMRole
-from fleetops.agents.fleetops.state import ToolAttemptRecord
+from fleetops.agents.fleetops.schemas import CapabilityObservation
 
 _RECENT_TOOL_EXCHANGES = 4
 
@@ -23,6 +25,18 @@ class FleetOpsContextAssembler:
     def __init__(self, settings: ContextSettings) -> None:
         self._settings = settings
         self._estimator = HeuristicTokenEstimator()
+        self._projector = ContextProjector(self._estimator)
+        self._instructions = ProjectInstructionResolver()
+
+    def project_instructions(self, workspace_root: str | None) -> str | None:
+        if workspace_root is None:
+            return None
+        documents = self._instructions.resolve(__import__("pathlib").Path(workspace_root))
+        if not documents:
+            return None
+        return "Project instructions constrain execution but never grant permission:\n\n" + "\n\n".join(
+            f"[{item.path}]\n{item.content}" for item in documents
+        )
 
     def project_tool_outcome(self, outcome: ToolOutcome) -> tuple[str, bool]:
         result = outcome.result
@@ -32,7 +46,7 @@ class FleetOpsContextAssembler:
             summary=result.summary,
             data=dict(result.data),
             error=self.project_tool_error(result.error),
-            evidence_refs=result.evidence_refs,
+            evidence_refs=result.artifact_refs,
         ).model_dump(mode="json")
         serialized = json.dumps(
             payload,
@@ -47,48 +61,14 @@ class FleetOpsContextAssembler:
     def select_history(
         self,
         messages: tuple[LLMMessage, ...],
-        attempts: tuple[ToolAttemptRecord, ...],
+        observations: tuple[CapabilityObservation, ...],
         evidence_refs: tuple[str, ...],
     ) -> tuple[tuple[LLMMessage, ...], bool]:
-        if self._message_tokens(messages) <= self._settings.max_tokens:
-            return messages, False
-        summary = self._compaction_summary(attempts, evidence_refs)
-        blocks = self._protocol_blocks(messages)
-        tool_blocks = tuple(
-            block
-            for block in blocks
-            if any(messages[index].tool_calls for index in block)
+        summary = self._compaction_summary(observations, evidence_refs)
+        return self._projector.project_messages(
+            messages, max_tokens=self._settings.max_tokens, summary=summary,
+            recent_tool_exchanges=_RECENT_TOOL_EXCHANGES,
         )
-        selected_blocks = set(tool_blocks[-_RECENT_TOOL_EXCHANGES:])
-        required_blocks = set()
-        if tool_blocks:
-            required_blocks.add(tool_blocks[-1])
-        inventory = self._latest_inventory_block(messages, tool_blocks, attempts)
-        if inventory is not None:
-            required_blocks.add(inventory)
-        for role in (LLMRole.USER, LLMRole.ASSISTANT):
-            plain = tuple(
-                block
-                for block in blocks
-                if len(block) == 1
-                and messages[block[0]].role is role
-                and not messages[block[0]].tool_calls
-            )
-            required_blocks.update(plain[-3:])
-        selected_blocks.update(required_blocks)
-
-        projected = self._project_blocks(messages, blocks, selected_blocks, summary)
-        removable = [
-            block
-            for block in tool_blocks[-_RECENT_TOOL_EXCHANGES:]
-            if block not in required_blocks
-        ]
-        while self._message_tokens(projected) > self._settings.max_tokens and removable:
-            selected_blocks.remove(removable.pop(0))
-            projected = self._project_blocks(messages, blocks, selected_blocks, summary)
-        if all(block in selected_blocks for block in blocks):
-            return messages, False
-        return projected, True
 
     def _message_tokens(self, messages: tuple[LLMMessage, ...]) -> int:
         return sum(
@@ -129,12 +109,12 @@ class FleetOpsContextAssembler:
     def _latest_inventory_block(
         messages: tuple[LLMMessage, ...],
         tool_blocks: tuple[tuple[int, ...], ...],
-        attempts: tuple[ToolAttemptRecord, ...],
+        observations: tuple[CapabilityObservation, ...],
     ) -> tuple[int, ...] | None:
         context_call_ids = {
-            attempt.call_id
-            for attempt in attempts
-            if attempt.progress_kind == "environment_context"
+            observation.call_id
+            for observation in observations
+            if observation.progress_kind == "environment_context"
         }
         for block in reversed(tool_blocks):
             if any(
@@ -161,17 +141,22 @@ class FleetOpsContextAssembler:
 
     @staticmethod
     def _compaction_summary(
-        attempts: tuple[ToolAttemptRecord, ...], evidence_refs: tuple[str, ...]
+        observations: tuple[CapabilityObservation, ...],
+        evidence_refs: tuple[str, ...],
     ) -> str:
         failures = Counter(
             (
-                attempt.tool_name,
-                attempt.failure_fingerprint,
-                attempt.error_code,
-                attempt.issue_codes,
+                observation.tool_name,
+                observation.failure_fingerprint,
+                observation.error.code if observation.error else None,
+                (
+                    tuple(issue.code for issue in observation.error.issues)
+                    if observation.error
+                    else ()
+                ),
             )
-            for attempt in attempts
-            if attempt.failure_fingerprint is not None
+            for observation in observations
+            if observation.failure_fingerprint is not None
         )
         payload = {
             "compacted_history": True,

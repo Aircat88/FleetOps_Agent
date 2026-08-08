@@ -70,7 +70,7 @@ async def test_environment_context_combines_inventory_without_ssh_secrets():
     )
     data = outcome.output.data
     assert data["environment"]["id"] == "demo"
-    assert len(data["hosts"]) == len(source.inventory.hosts)
+    assert len(data["hosts"]) == len(source.inventory.machines)
     assert len(data["services"]) == len(source.inventory.services)
     serialized = str(data).lower()
     assert "username" not in serialized

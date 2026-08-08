@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Protocol
 
-from fleetops.agents.fleetops.session_service import FleetOpsSessionService
+
+class ExpirableSessions(Protocol):
+    async def expire_due_sessions(self) -> tuple[str, ...]: ...
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -14,7 +17,7 @@ _LOGGER = logging.getLogger(__name__)
 class SessionExpiryCoordinator:
     def __init__(
         self,
-        sessions: FleetOpsSessionService,
+        sessions: ExpirableSessions,
         *,
         scan_interval_seconds: float = 5.0,
     ) -> None:

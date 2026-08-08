@@ -61,11 +61,13 @@ From PowerShell in the repository root:
 .\scripts\demo-init.ps1
 ```
 
-The script creates a demo-only controller key below `.fleetops/demo`, builds
-the shared image, starts all nodes, records each host key through Docker's
-trusted control channel, writes `known_hosts`, and verifies strict SSH access.
-Private keys, host trust, evidence, audit, and trace data are local and ignored
-by Git.
+The script creates demo-only SSH material below `.fleetops/demo`, builds the
+shared image, starts all nodes, and verifies connectivity. The current FleetOps
+adapter intentionally connects with `known_hosts=None`; generated host-key files
+are fixture diagnostics, not a product identity guarantee. This is vulnerable
+to active interception and is suitable only for the local loopback demo.
+Credentials, Session databases, Artifacts, Audit and Trace data are local and
+ignored by Git.
 
 ## Daily commands
 
@@ -89,12 +91,12 @@ supported product Console from the repository root:
 .\.venv\Scripts\fleetops-console.exe --environment demo
 ```
 
-The controller resolves all targets from the YAML Inventory, enforces the managed
-`known_hosts` file, and writes sanitized Canonical Evidence, mandatory Audit, and
-optional Runtime Trace records below `evidence/`, `audit/`, and `trace/` by default.
-The Console supports the 1/2/3 startup menu, formal multi-turn Sessions,
-`/history`, `/session`, and Phase 3 `/approve` or `/deny`. Toggle menu option 2
-before starting a conversation to inspect LLM boundaries, Tool Specs, and
+The controller resolves targets from Inventory, resolves passwords or keys only
+at the Credential Store/adapter boundary, and writes SQLite Session facts,
+sanitized Artifacts, mandatory Audit, and optional Runtime Trace data under the
+configured application data directory. Use `/machines` and `/scope` before a
+remote task, then the TaskPlan and exact ActionPlan commands described in the
+Console README. Toggle menu option 2 to inspect LLM boundaries, Tool Specs, and
 Runtime events through the same production Session path.
 
 To delete the demo host-key volumes and rebuild the trust state:

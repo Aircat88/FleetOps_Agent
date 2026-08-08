@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import json
+from uuid import uuid4
 
 from fleetops.agent_runtime.agent import AgentDescriptor
 from fleetops.agent_runtime.run_context import RunContext
@@ -14,11 +16,17 @@ from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.agents.fleetops.session_store import (
+    MessageKind,
+    MessageRecord,
+    MessageRole,
+    SessionStore,
+)
 from fleetops.agents.fleetops.schemas import CapabilityObservation
 from fleetops.agents.fleetops.convergence import (
     argument_digest,
+    enrich_observation,
     has_unknown_effect,
-    record_attempt,
 )
 from fleetops.agents.fleetops.run_termination import project_run_termination
 from fleetops.application.services.action_plan_service import (
@@ -29,6 +37,7 @@ from fleetops.agents.fleetops.workflow import build_fleetops_workflow
 from fleetops.application.services.run_audit import RunAuditContext, RunAuditService
 from fleetops.llm.types import LLMMessage, LLMRole, LLMToolCall
 from fleetops.tools.core.registry import ToolRegistry
+from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.tools.core.types import (
     ToolConvergenceGroup,
     ToolEffectKind,
@@ -42,10 +51,12 @@ AGENT_VERSION = "4.0.0"
 @dataclass(frozen=True, slots=True)
 class FleetOpsAgent:
     runtime: AgentRuntime
+    tools: ToolRuntime
     workflow: WorkflowDefinition[FleetOpsAgentState]
     tool_names: tuple[str, ...]
     run_audit: RunAuditService | None = None
     assembler: FleetOpsContextAssembler | None = None
+    session_store: SessionStore | None = None
 
     @classmethod
     def create(
@@ -53,18 +64,24 @@ class FleetOpsAgent:
         runtime: AgentRuntime,
         tool_names: tuple[str, ...],
         tool_registry: ToolRegistry,
+        tools: ToolRuntime,
         assembler: FleetOpsContextAssembler,
         run_audit: RunAuditService | None = None,
+        session_store: SessionStore | None = None,
     ) -> FleetOpsAgent:
         names = tuple(sorted(tool_names))
         if names != tool_registry.snapshot().names:
             raise ValueError("Agent Tool names must match the frozen Registry")
         return cls(
             runtime=runtime,
-            workflow=build_fleetops_workflow(tool_registry, names, assembler),
+            tools=tools,
+            workflow=build_fleetops_workflow(
+                tool_registry, names, assembler, tools, session_store
+            ),
             tool_names=names,
             run_audit=run_audit,
             assembler=assembler,
+            session_store=session_store,
         )
 
     @property
@@ -134,10 +151,10 @@ class FleetOpsAgent:
                 + (LLMMessage(role=LLMRole.USER, content=user_input),),
                 "pending_tool_calls": (),
                 "awaiting_user_input": None,
+                "awaiting_plan": None,
                 "final_answer": None,
                 "error_code": None,
                 "response": None,
-                "tool_attempts": (),
             }
         )
         return await self._run_state(continued, context)
@@ -155,13 +172,14 @@ class FleetOpsAgent:
         request = state.awaiting_approval
         if request is None:
             raise ValueError("state has no action plan awaiting approval")
-        outcome = await self.runtime.tools.execute_authorized_plan(
+        outcome = await self.tools.execute_authorized_plan(
             request.plan, approval, authorization, context
         )
         if self.assembler is None:
             raise RuntimeError("FleetOps context assembler is unavailable")
         model_context, truncated = self.assembler.project_tool_outcome(outcome)
         call_id = request.plan.source_call_id
+        await self._persist_resumed_tool_result(context, call_id, model_context)
         messages = tuple(
             LLMMessage(
                 role=LLMRole.TOOL,
@@ -172,20 +190,18 @@ class FleetOpsAgent:
             else message
             for message in state.messages
         )
-        observation = CapabilityObservation(
-            call_id=call_id,
-            tool_name=request.plan.tool_name,
-            status=outcome.result.status,
-            summary=outcome.result.summary,
-            model_context=model_context,
-            error=self.assembler.project_tool_error(outcome.result.error),
-            evidence_refs=outcome.result.evidence_refs,
-            truncated=truncated,
-        )
-        observations = tuple(
-            observation if item.call_id == call_id else item
-            for item in state.capability_observations
-        )
+        if not any(
+            message.role is LLMRole.TOOL and message.tool_call_id == call_id
+            for message in state.messages
+        ):
+            messages = messages + (
+                LLMMessage(
+                    role=LLMRole.TOOL,
+                    tool_call_id=call_id,
+                    content=model_context,
+                ),
+            )
+        definition = self.tools.get_definition(request.plan.tool_name)
         frozen_call = LLMToolCall(
             id=call_id,
             name=request.plan.tool_name,
@@ -196,13 +212,23 @@ class FleetOpsAgent:
                 ensure_ascii=False,
             ),
         )
-        definition = self.runtime.tools.get_definition(request.plan.tool_name)
-        attempts = record_attempt(
-            state.tool_attempts,
+        observation = enrich_observation(
+            CapabilityObservation(
+            call_id=call_id,
+            tool_name=request.plan.tool_name,
+            status=outcome.result.status,
+            summary=outcome.result.summary,
+            model_context=model_context,
+            error=self.assembler.project_tool_error(outcome.result.error),
+            evidence_refs=outcome.result.artifact_refs,
+            truncated=truncated,
+            ),
             frozen_call,
             outcome,
             argument_digest(frozen_call),
-            effect_kind=(definition.effect_kind if definition else ToolEffectKind.NONE),
+            effect_kind=(
+                definition.effect_kind if definition else ToolEffectKind.NONE
+            ),
             progress_kind=(
                 definition.progress_kind if definition else ToolProgressKind.NONE
             ),
@@ -212,22 +238,80 @@ class FleetOpsAgent:
                 else ToolConvergenceGroup.DEFAULT
             ),
         )
+        observations = tuple(
+            observation if item.call_id == call_id else item
+            for item in state.capability_observations
+        )
         resumed = state.model_copy(
             update={
                 "messages": messages,
                 "capability_observations": observations,
                 "evidence_refs": tuple(
-                    dict.fromkeys(state.evidence_refs + outcome.result.evidence_refs)
+                    dict.fromkeys(state.evidence_refs + outcome.result.artifact_refs)
                 ),
                 "awaiting_approval": None,
                 "final_answer": None,
                 "response": None,
-                "tool_attempts": attempts,
                 "error_code": (
                     "controlled_execution_unknown"
                     if has_unknown_effect(outcome)
                     else None
                 ),
+            }
+        )
+        return await self._run_state(resumed, context)
+
+    async def _persist_resumed_tool_result(
+        self, context: RunContext, call_id: str, content: str
+    ) -> None:
+        if self.session_store is None or context.session_id is None:
+            return
+        sequence = len(
+            await self.session_store.list_messages(context.session_id)
+        ) + 1
+        await self.session_store.append_message(
+            MessageRecord(
+                message_id=f"m-{uuid4().hex}",
+                session_id=context.session_id,
+                run_id=context.run_id,
+                sequence=sequence,
+                role=MessageRole.TOOL,
+                kind=MessageKind.TOOL_RESULT,
+                content=content,
+                protocol={"tool_call_id": call_id},
+                coverage_start_message_id=None,
+                coverage_end_message_id=None,
+                tail_start_message_id=None,
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+
+    async def resume_task_plan(
+        self,
+        state: FleetOpsAgentState,
+        *,
+        plan_id: str,
+        plan_revision: int,
+        context: RunContext,
+    ) -> RunOutcome[FleetOpsAgentState]:
+        """Resume after a trusted TaskPlan decision without forging user input."""
+
+        self._validate_admission(state.environment_id, context)
+        resumed = state.model_copy(
+            update={
+                "messages": state.messages
+                + (
+                    LLMMessage(
+                        role=LLMRole.SYSTEM,
+                        content=(
+                            task_plan_approved_message(plan_id, plan_revision)
+                        ),
+                    ),
+                ),
+                "awaiting_plan": None,
+                "final_answer": None,
+                "response": None,
+                "error_code": None,
             }
         )
         return await self._run_state(resumed, context)
@@ -279,3 +363,12 @@ class FleetOpsAgent:
                 or (response.error_code if response else None),
             )
         return outcome
+
+
+def task_plan_approved_message(plan_id: str, plan_revision: int) -> str:
+    return (
+        "Trusted Session event: TaskPlan "
+        f"{plan_id} revision {plan_revision} was approved. "
+        "Continue only within its frozen materials and request a revision "
+        "for any material deviation."
+    )

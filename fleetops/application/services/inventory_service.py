@@ -10,13 +10,15 @@ from fleetops.application.ports.target_resolver import (
     TargetResolutionRequest,
     TargetResolver,
 )
-from fleetops.domain.inventory import HostRecord, Inventory, ServiceRecord
+from fleetops.domain.inventory import Inventory, ServiceRecord
+from fleetops.domain.machine import MachineRecord
+from fleetops.application.ports.remote_access import MachineConnectionSpec
 
 
 class InventoryService:
     def __init__(self, inventory: Inventory) -> None:
         self.inventory = inventory
-        self._hosts = {host.id: host for host in inventory.hosts}
+        self._hosts = {host.id: host for host in inventory.machines}
         self._services = {service.id: service for service in inventory.services}
 
     @property
@@ -37,11 +39,25 @@ class InventoryService:
         ).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
-    def host(self, host_id: str) -> HostRecord:
+    def host(self, host_id: str) -> MachineRecord:
         try:
             return self._hosts[host_id]
         except KeyError as exc:
             raise KeyError(f"unknown inventory host: {host_id}") from exc
+
+    def connection_spec(self, host_id: str) -> MachineConnectionSpec:
+        machine = self.host(host_id)
+        return MachineConnectionSpec(
+            machine_id=machine.id, address=machine.address, port=machine.port,
+            username=machine.username, credential_ref=machine.credential_ref,
+            config_revision=machine.config_revision,
+            connect_timeout_seconds=machine.connect_timeout_seconds,
+            command_timeout_seconds=machine.command_timeout_seconds,
+            working_directory=machine.working_directory,
+        )
+
+    def safe_machine_summaries(self) -> tuple[dict[str, object], ...]:
+        return tuple(machine.safe_summary() for machine in self.inventory.machines)
 
     def service(self, service_id: str) -> ServiceRecord:
         try:

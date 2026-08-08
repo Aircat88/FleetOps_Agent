@@ -17,7 +17,6 @@ from fleetops.llm.types import (
     LLMToolCall,
 )
 from fleetops.testing.fake_llm import FakeLLM
-from fleetops.testing.fake_tool import FakeToolRuntime
 from tests.conftest import make_context
 
 
@@ -73,7 +72,7 @@ async def test_node_context_sends_repaired_copy_and_emits_observation_event():
     )
     llm = FakeLLM([response])
     run, sink = make_context()
-    node = NodeContext(run=run, tools=FakeToolRuntime([]), _llm=llm)
+    node = NodeContext(run=run, _llm=llm)
     messages = corrupted_messages()
 
     await node.call_llm(LLMRequest(messages=messages))

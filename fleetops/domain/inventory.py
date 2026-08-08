@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from fleetops.domain.machine import MachineRecord
 
 
 class EnvironmentRecord(BaseModel):
@@ -13,35 +13,6 @@ class EnvironmentRecord(BaseModel):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     kind: str = Field(min_length=1)
-
-
-class SSHInventorySettings(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    username: str = Field(min_length=1)
-    identity_file: Path
-    known_hosts_file: Path
-    working_directory: str = Field(min_length=1, max_length=2048)
-    connect_timeout_seconds: float = Field(gt=0)
-    command_timeout_seconds: float = Field(gt=0)
-
-    @field_validator("working_directory")
-    @classmethod
-    def require_absolute_working_directory(cls, value: str) -> str:
-        if "\x00" in value or not PurePosixPath(value).is_absolute():
-            raise ValueError("SSH working directory must be an absolute POSIX path")
-        return value
-
-
-class HostRecord(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str = Field(min_length=1)
-    address: str = Field(min_length=1)
-    network_address: str | None = Field(default=None, min_length=1)
-    port: int = Field(ge=1, le=65535)
-    role: str = Field(min_length=1)
-    labels: tuple[str, ...] = ()
 
 
 class ServiceInstance(BaseModel):
@@ -82,13 +53,12 @@ class Inventory(BaseModel):
 
     schema_version: int = Field(ge=1)
     environment: EnvironmentRecord
-    ssh: SSHInventorySettings
-    hosts: tuple[HostRecord, ...]
+    machines: tuple[MachineRecord, ...]
     services: tuple[ServiceRecord, ...]
 
     @model_validator(mode="after")
     def validate_references(self) -> Inventory:
-        host_ids = tuple(host.id for host in self.hosts)
+        host_ids = tuple(host.id for host in self.machines)
         service_ids = tuple(service.id for service in self.services)
         if len(host_ids) != len(set(host_ids)):
             raise ValueError("inventory host IDs must be unique")

@@ -42,7 +42,7 @@ from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.testing.fake_ports import (
     FakeRedactor,
     MemoryAuditPort,
-    MemoryEvidencePort,
+    MemoryArtifactStore,
 )
 from fleetops.tools.builtin.local_execute_command import (
     LocalExecuteCommandTool,
@@ -110,7 +110,6 @@ def local_policy() -> FleetOpsPolicy:
     config = load_deny_patterns(Path("config/policies/deny_patterns.yaml"))
     return FleetOpsPolicy(
         "demo",
-        environment_kind="test",
         local_deny_matcher=DenyPatternMatcher.from_config(config, target="local"),
     )
 
@@ -175,7 +174,6 @@ def test_every_frozen_execution_field_is_digest_bound(tmp_path):
 async def test_local_effect_security_matrix(tmp_path, command, effects, disposition):
     policy = FleetOpsPolicy(
         "demo",
-        environment_kind="test",
         local_deny_matcher=DenyPatternMatcher.empty(),
     )
     request = local_request(command, tmp_path, tmp_path)
@@ -392,7 +390,6 @@ async def test_local_runtime_auto_runs_workspace_and_gates_external_directory(tm
     )
     policy = FleetOpsPolicy(
         "demo",
-        environment_kind="test",
         local_deny_matcher=DenyPatternMatcher.empty(),
     )
     approvals = ApprovalService()
@@ -401,7 +398,7 @@ async def test_local_runtime_auto_runs_workspace_and_gates_external_directory(tm
         policy,
         InventoryTargetResolver(inventory),
         MemoryAuditPort(),
-        MemoryEvidencePort(),
+        MemoryArtifactStore(),
         FakeRedactor(),
         environment_id="demo",
         max_concurrent_tools=1,

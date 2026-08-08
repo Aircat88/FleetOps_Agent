@@ -16,7 +16,6 @@ from fleetops.bootstrap.application import (
     build_fleetops_application,
     new_fleetops_context,
 )
-from fleetops.bootstrap.runtime import new_run_context
 from fleetops.config.application import FleetOpsSettings
 from fleetops.llm.types import (
     FinishReason,
@@ -27,11 +26,12 @@ from fleetops.llm.types import (
 )
 from fleetops.application.services.inventory_service import InventoryService
 from fleetops.application.ports.remote_access import RemoteCommand
+from fleetops.application.ports.credential_store import CredentialKind
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
-from fleetops.testing.fake_event_sink import MemoryEventSink
+from fleetops.infrastructure.credentials.file_store import FileCredentialStore
 from fleetops.testing.fake_llm import FakeLLM
-from fleetops.tools.core.types import ToolCallIntent, ToolDirective, ToolStatus
+from fleetops.application.services.action_plan_service import RemoteActionPlanSubject
 
 
 pytestmark = [
@@ -41,6 +41,16 @@ pytestmark = [
         reason="set FLEETOPS_RUN_SSH_INTEGRATION=1 with the Docker demo running",
     ),
 ]
+
+
+async def _demo_credentials(path: Path) -> FileCredentialStore:
+    store = FileCredentialStore(path)
+    await store.put(
+        "demo-ssh-key",
+        CredentialKind.PRIVATE_KEY,
+        str(Path(".fleetops/demo/keys/id_ed25519").resolve()),
+    )
+    return store
 
 
 def response(
@@ -123,9 +133,14 @@ class ScriptedFleetOpsLLM:
 
 @pytest.mark.asyncio
 async def test_real_four_node_governed_agent_loop(tmp_path):
+    credential_path = tmp_path / "credentials.json"
+    await _demo_credentials(credential_path)
     settings = FleetOpsSettings(
         inventory_path=Path("infra/demo/inventory/demo.yaml"),
-        evidence_root=tmp_path / "evidence",
+        workspace_root=tmp_path / "workspace",
+        session_db_path=tmp_path / "sessions.sqlite3",
+        artifact_root=tmp_path / "artifacts",
+        credential_store_path=credential_path,
         audit_path=tmp_path / "audit.jsonl",
         trace_path=tmp_path / "trace.jsonl",
     )
@@ -162,7 +177,7 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
     assert outcome.status is RunStatus.COMPLETED
     assert outcome.state.response is not None
     assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
-    assert len(outcome.state.evidence_refs) == 1
+    assert outcome.state.evidence_refs == ()
     assert [item.tool_name for item in outcome.state.capability_observations] == [
         "fleetops_get_environment_context",
         "linux_execute_readonly_commands",
@@ -187,13 +202,17 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_demo_write_identity_has_two_bounded_management_mechanisms():
+async def test_demo_write_identity_has_two_bounded_management_mechanisms(tmp_path):
     """Verify OS containment directly; no model-visible write Tool is involved."""
 
     inventory = InventoryService(
         YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
     )
-    remote = AsyncSSHRemoteAccess(inventory, max_concurrent_hosts=2)
+    remote = AsyncSSHRemoteAccess(
+        inventory,
+        await _demo_credentials(tmp_path / "credentials.json"),
+        max_concurrent_hosts=2,
+    )
     try:
         identity = await remote.run("app-01", RemoteCommand("identity", ("id", "-u")))
         supervisor = await remote.run(
@@ -227,6 +246,35 @@ async def test_demo_write_identity_has_two_bounded_management_mechanisms():
     assert supervisor.exit_status == 0
     assert nginx_reload.exit_status == 0
     assert forbidden_sudo.exit_status != 0
+
+
+@pytest.mark.asyncio
+async def test_real_sftp_round_trip_uses_credential_store(tmp_path):
+    inventory = InventoryService(
+        YamlInventoryRepository(Path("infra/demo/inventory/demo.yaml")).load()
+    )
+    remote = AsyncSSHRemoteAccess(
+        inventory,
+        await _demo_credentials(tmp_path / "credentials.json"),
+        max_concurrent_hosts=1,
+    )
+    remote_path = "/tmp/fleetops-phase5-sftp-round-trip.txt"
+    content = b"phase5-sftp-round-trip\n"
+    try:
+        uploaded = await remote.upload(
+            "app-01", remote_path, content, overwrite=True
+        )
+        downloaded = await remote.download("app-01", remote_path)
+    finally:
+        await remote.run(
+            "app-01", RemoteCommand("cleanup_sftp_fixture", ("rm", "-f", remote_path))
+        )
+        await remote.close()
+
+    assert uploaded.dispatch_status.value == "acknowledged"
+    assert uploaded.effect_status.value == "succeeded"
+    assert downloaded.content == content
+    assert downloaded.sha256 == uploaded.sha256
 
 
 def controlled_payload(service_id: str) -> dict:
@@ -319,77 +367,112 @@ def controlled_payload(service_id: str) -> dict:
 @pytest.mark.parametrize("service_id", ["order-service", "gateway-service"])
 @pytest.mark.asyncio
 async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
+    payload = controlled_payload(service_id)
+    credential_path = tmp_path / service_id / "credentials.json"
+    await _demo_credentials(credential_path)
     settings = FleetOpsSettings(
         inventory_path=Path("infra/demo/inventory/demo.yaml"),
         policy_path=Path("config/policies/demo.yaml"),
-        evidence_root=tmp_path / service_id / "evidence",
+        workspace_root=tmp_path / service_id / "workspace",
+        session_db_path=tmp_path / service_id / "sessions.sqlite3",
+        artifact_root=tmp_path / service_id / "artifacts",
+        credential_store_path=credential_path,
         audit_path=tmp_path / service_id / "audit.jsonl",
         trace_path=tmp_path / service_id / "trace.jsonl",
         trace_enabled=False,
     )
+    present_plan = LLMToolCall(
+        id=f"plan-{service_id}",
+        name="fleetops_present_plan",
+        arguments_json=json.dumps(
+            {
+                "goal": payload["goal"],
+                "revision": 1,
+                "workspace_root": str(settings.workspace_root.resolve()),
+                "machine_scope": payload["target_ids"],
+                "steps": [
+                    {
+                        "step_id": f"execute-{service_id}",
+                        "title": payload["goal"],
+                        "operation_family": "generic",
+                        "files": [],
+                        "machine_ids": payload["target_ids"],
+                        "effect_class": "write",
+                        "verification": "run the frozen verification steps",
+                        "requires_effect_approval": True,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+    )
+    controlled_call = LLMToolCall(
+        id=f"write-{service_id}",
+        name="linux_execute_controlled_commands",
+        arguments_json=json.dumps(payload, ensure_ascii=False),
+    )
     application = build_fleetops_application(
-        FakeLLM([], model_id="fake-model"), application_settings=settings
+        FakeLLM(
+            (
+                response(tool_calls=(present_plan,)),
+                response(tool_calls=(controlled_call,)),
+                response(text=f"{service_id} completed"),
+            ),
+            model_id="fake-model",
+            capabilities=ModelCapabilities(True, False, False, None),
+        ),
+        application_settings=settings,
     )
-    spec = RunSpec(
-        agent_id=AGENT_ID,
-        agent_version=AGENT_VERSION,
-        workflow_id=WORKFLOW_ID,
-        workflow_version=WORKFLOW_VERSION,
-        environment_id="demo",
-        model_id=application.runtime.model_id,
-        tool_names=application.runtime.toolset.names,
-        prompt_version=PROMPT_VERSION,
-        policy_version=application.runtime.policy_version,
-    )
-    run_a = new_run_context(
-        application.runtime,
-        "fleetops-console",
-        spec,
-        MemoryEventSink(),
-        session_id=f"session-{service_id}",
-        session_revision=1,
-    )
-    intent = ToolCallIntent(
-        f"write-{service_id}",
-        "linux_execute_controlled_commands",
-        json.dumps(controlled_payload(service_id), ensure_ascii=False),
-    )
+    await application.start()
     try:
-        proposal = (await application.runtime.runtime.tools.invoke_many((intent,), run_a))[0]
-        assert proposal.directive is ToolDirective.AWAIT_APPROVAL
-        plan = proposal.directive_payload.plan
-        for step in plan.subject.step_approvals:
-            await application.runtime.runtime.tools.decide_plan_step(
-                plan,
+        proposed = await application.sessions.start_session(
+            query=payload["goal"],
+            environment_id="demo",
+            actor_id="fleetops-console",
+            machine_scope=tuple(payload["target_ids"]),
+        )
+        assert proposed.response.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL
+        task_plan = proposed.response.task_plan
+        assert task_plan is not None
+        awaiting = await application.sessions.approve_task_plan(
+            session_id=proposed.session_id,
+            plan_revision=task_plan.revision,
+            actor_id="fleetops-console",
+            expected_revision=proposed.revision,
+        )
+        assert awaiting.response.status is FleetOpsResponseStatus.NEEDS_APPROVAL
+        request = awaiting.response.approval_request
+        assert request is not None
+        assert isinstance(request.subject, RemoteActionPlanSubject)
+        revision = awaiting.revision
+        for step in request.subject.step_approvals:
+            update = await application.sessions.decide_action_step(
+                session_id=proposed.session_id,
+                plan_id=request.plan.plan_id,
+                action_plan_hash=request.plan.action_plan_hash,
                 step_id=step.step_id,
                 approved=True,
                 actor_id="fleetops-console",
-                action_plan_hash=plan.action_plan_hash,
-                session_revision=1,
+                expected_revision=revision,
             )
-        approval, authorization = await application.runtime.runtime.tools.approve_plan(
-            plan,
+            revision = update.revision
+        completed = await application.sessions.approve_action(
+            session_id=proposed.session_id,
+            plan_id=request.plan.plan_id,
+            action_plan_hash=request.plan.action_plan_hash,
             actor_id="fleetops-console",
-            action_plan_hash=plan.action_plan_hash,
-            session_revision=1,
+            expected_revision=revision,
         )
-        run_b = new_run_context(
-            application.runtime,
-            "fleetops-console",
-            spec,
-            MemoryEventSink(),
-            session_id=f"session-{service_id}",
-            session_revision=2,
-        )
-        outcome = await application.runtime.runtime.tools.execute_authorized_plan(
-            plan, approval, authorization, run_b
-        )
+        calls = await application.session_store.list_tool_calls(proposed.session_id)
     finally:
         await application.close()
 
-    assert outcome.result.status is ToolStatus.SUCCESS
-    assert outcome.result.data["execution_status"] == "completed"
-    assert outcome.result.evidence_refs
+    assert completed.response.status is FleetOpsResponseStatus.ANSWERED
+    write_call = next(
+        item for item in calls if item.source_call_id == f"write-{service_id}"
+    )
+    assert write_call.status.value == "completed"
+    assert write_call.artifact_ids
     audit = settings.audit_path.read_text(encoding="utf-8")
-    assert plan.action_plan_hash in audit
-    assert authorization.authorization_id in audit
+    assert request.plan.action_plan_hash in audit
+    assert write_call.authorization_id in audit

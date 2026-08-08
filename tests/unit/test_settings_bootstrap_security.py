@@ -23,7 +23,7 @@ from fleetops.testing.fake_llm import FakeLLM
 from fleetops.testing.fake_ports import (
     FakeRedactor,
     MemoryAuditPort,
-    MemoryEvidencePort,
+    MemoryArtifactStore,
     StaticPolicy,
     StaticTargetResolver,
 )
@@ -47,7 +47,7 @@ def bundle():
         StaticPolicy(),
         StaticTargetResolver({"app-01"}),
         MemoryAuditPort(),
-        MemoryEvidencePort(),
+        MemoryArtifactStore(),
         FakeRedactor(),
         environment_id="demo",
     )
@@ -151,7 +151,9 @@ private-material
 async def test_application_builds_and_closes_with_local_executor(tmp_path):
     settings = FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
-        evidence_root=tmp_path / "evidence",
+        artifact_root=tmp_path / "artifacts",
+        session_db_path=tmp_path / "sessions.sqlite3",
+        credential_store_path=tmp_path / "credentials.json",
         audit_path=tmp_path / "audit" / "audit.jsonl",
         trace_path=tmp_path / "trace" / "runtime.jsonl",
         trace_enabled=False,
@@ -191,6 +193,10 @@ async def test_application_close_retries_and_surfaces_local_audit_health(
         async def close(self):
             self.closed = True
 
+    class Web:
+        async def close(self):
+            return None
+
     class LocalExecution:
         def __init__(self):
             self.remaining = failures
@@ -216,7 +222,9 @@ async def test_application_close_retries_and_surfaces_local_audit_health(
         sessions=Sessions(),  # type: ignore[arg-type]
         inventory=None,  # type: ignore[arg-type]
         remote=remote,  # type: ignore[arg-type]
-        evidence=None,  # type: ignore[arg-type]
+        artifacts=None,  # type: ignore[arg-type]
+        session_store=None,  # type: ignore[arg-type]
+        web=Web(),  # type: ignore[arg-type]
         audit=None,  # type: ignore[arg-type]
         event_sink=None,  # type: ignore[arg-type]
         local_execution=local_execution,  # type: ignore[arg-type]
@@ -236,10 +244,12 @@ async def test_application_close_retries_and_surfaces_local_audit_health(
 
 
 @pytest.mark.asyncio
-async def test_application_enforces_configured_actor_allowlist_for_local_tool(tmp_path):
+async def test_application_requires_persisted_session_scope_for_local_tool(tmp_path):
     settings = FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
-        evidence_root=tmp_path / "evidence",
+        artifact_root=tmp_path / "artifacts",
+        session_db_path=tmp_path / "sessions.sqlite3",
+        credential_store_path=tmp_path / "credentials.json",
         audit_path=tmp_path / "audit" / "audit.jsonl",
         trace_path=tmp_path / "trace" / "runtime.jsonl",
         trace_enabled=False,
@@ -260,9 +270,10 @@ async def test_application_enforces_configured_actor_allowlist_for_local_tool(tm
     context.session_id = "session-1"
     context.session_revision = 1
 
+    await application.start()
     try:
         outcome = (
-            await application.runtime.runtime.tools.invoke_many(
+            await application.runtime.tools.invoke_many(
                 (
                     ToolCallIntent(
                         "local",
@@ -277,13 +288,15 @@ async def test_application_enforces_configured_actor_allowlist_for_local_tool(tm
         await application.close()
 
     assert outcome.result.status is ToolStatus.DENIED
-    assert outcome.result.error.code == "actor_denied"
+    assert outcome.result.error.code == "session_scope_denied"
 
 
 def test_application_rejects_requested_environment_before_assembly(tmp_path):
     settings = FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
-        evidence_root=tmp_path / "evidence",
+        artifact_root=tmp_path / "artifacts",
+        session_db_path=tmp_path / "sessions.sqlite3",
+        credential_store_path=tmp_path / "credentials.json",
         audit_path=tmp_path / "audit" / "audit.jsonl",
         trace_path=tmp_path / "trace" / "runtime.jsonl",
         trace_enabled=False,
@@ -301,7 +314,9 @@ def test_application_startup_fails_when_deny_configuration_is_missing(tmp_path):
     settings = FleetOpsSettings(
         deny_patterns_path=tmp_path / "missing-deny-patterns.yaml",
         workspace_root=tmp_path / "workspace",
-        evidence_root=tmp_path / "evidence",
+        artifact_root=tmp_path / "artifacts",
+        session_db_path=tmp_path / "sessions.sqlite3",
+        credential_store_path=tmp_path / "credentials.json",
         audit_path=tmp_path / "audit" / "audit.jsonl",
         trace_path=tmp_path / "trace" / "runtime.jsonl",
         trace_enabled=False,

@@ -1,12 +1,10 @@
-"""Reusable governance stages composed by the single ToolRuntime entry point."""
+"""Tool handler dispatch, retry, output validation, and Artifact persistence."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
-import hashlib
 import json
 import time
 from typing import Any
@@ -15,14 +13,16 @@ from pydantic import BaseModel, ValidationError
 
 from fleetops.agent_runtime.events import JSONValue, RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.application.ports.audit import AuditEvent, AuditPort, AuditRecord
-from fleetops.application.ports.evidence import (
-    EvidenceMetadata,
-    EvidencePort,
-    EvidenceTargetResult,
-)
-from fleetops.application.ports.redaction import Redactor
+from fleetops.agents.fleetops.plan import TaskPlan
+from fleetops.application.ports.artifact import ArtifactStore, RedactionClass
 from fleetops.application.ports.local_execution import FrozenLocalExecution
+from fleetops.application.ports.redaction import Redactor
+from fleetops.application.services.action_plan_service import (
+    ActionPlan,
+    ApprovalRecord,
+    ApprovalRequest,
+    ExecutionAuthorization,
+)
 from fleetops.tools.core.registry import ToolRegistration
 from fleetops.tools.core.types import (
     TargetResult,
@@ -41,12 +41,6 @@ from fleetops.tools.core.types import (
     TransportError,
     UserInputRequest,
 )
-from fleetops.application.services.action_plan_service import (
-    ActionPlan,
-    ApprovalRecord,
-    ApprovalRequest,
-    ExecutionAuthorization,
-)
 
 
 def redact_json(value: Any, redactor: Redactor) -> JSONValue:
@@ -55,7 +49,9 @@ def redact_json(value: Any, redactor: Redactor) -> JSONValue:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, Mapping):
-        return {str(key): redact_json(item, redactor) for key, item in value.items()}
+        return {
+            str(key): redact_json(item, redactor) for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return [redact_json(item, redactor) for item in value]
     raise TypeError("Tool output contains a non-JSON value")
@@ -71,13 +67,13 @@ def _redact_target_result(item: TargetResult, redactor: Redactor) -> TargetResul
     return TargetResult(item.target_id, item.status, data, error)
 
 
-def _evidence_target_result(item: TargetResult) -> EvidenceTargetResult:
+def _artifact_target_result(item: TargetResult) -> dict[str, object]:
     error = item.error
-    return EvidenceTargetResult(
-        target_id=item.target_id,
-        status=item.status.value,
-        data=dict(item.data),
-        error=(
+    return {
+        "target_id": item.target_id,
+        "status": item.status.value,
+        "data": dict(item.data),
+        "error": (
             {
                 "code": error.code,
                 "category": error.category.value,
@@ -87,64 +83,7 @@ def _evidence_target_result(item: TargetResult) -> EvidenceTargetResult:
             if error is not None
             else None
         ),
-    )
-
-
-class ToolAudit:
-    def __init__(self, port: AuditPort) -> None:
-        self._port = port
-
-    async def append(
-        self,
-        event: AuditEvent,
-        intent: ToolCallIntent,
-        run: RunContext,
-        target_ids: tuple[str, ...],
-        digest: str,
-        *,
-        status: str | None = None,
-        error_code: str | None = None,
-        plan_id: str | None = None,
-        action_plan_hash: str | None = None,
-        approval_id: str | None = None,
-        authorization_id: str | None = None,
-    ) -> bool:
-        record = AuditRecord(
-            event=event,
-            occurred_at=datetime.now(timezone.utc),
-            run_id=run.run_id,
-            call_id=intent.call_id,
-            actor_id=run.actor_id,
-            environment_id=run.spec.environment_id,
-            tool_name=intent.tool_name,
-            target_ids=target_ids,
-            arguments_digest=digest,
-            status=status,
-            error_code=error_code,
-            plan_id=plan_id,
-            action_plan_hash=action_plan_hash,
-            approval_id=approval_id,
-            authorization_id=authorization_id,
-            session_id=run.session_id,
-            session_revision=run.session_revision,
-        )
-        try:
-            await self._port.append(record)
-            return True
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            return False
-
-    @staticmethod
-    def input_digest(value: BaseModel) -> str:
-        payload = json.dumps(
-            value.model_dump(mode="json"),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode("utf-8")
-        return hashlib.sha256(payload).hexdigest()
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,7 +161,9 @@ class HandlerExecutor:
                 plan_id=plan.plan_id if plan else None,
                 action_plan_hash=plan.action_plan_hash if plan else None,
                 approval_id=approval.approval_id if approval else None,
-                authorization_id=authorization.authorization_id if authorization else None,
+                authorization_id=(
+                    authorization.authorization_id if authorization else None
+                ),
                 cancellation=run.cancellation,
                 events=run.events,
                 workspace_root=run.workspace_root,
@@ -233,7 +174,9 @@ class HandlerExecutor:
                     registration.tool.execute(request, context),
                     timeout=definition.timeout_seconds,
                 )
-                return HandlerExecution(outcome, self._timing(started, attempt), None)
+                return HandlerExecution(
+                    outcome, self._timing(started, attempt), None
+                )
             except asyncio.TimeoutError:
                 error = ToolErrorInfo(
                     "tool_timeout",
@@ -258,7 +201,9 @@ class HandlerExecutor:
                     False,
                 )
             if not self._can_retry(definition, attempt, error):
-                return HandlerExecution(None, self._timing(started, attempt), error)
+                return HandlerExecution(
+                    None, self._timing(started, attempt), error
+                )
             await asyncio.sleep(0.2 if attempt == 1 else 0.5)
         raise AssertionError("unreachable Tool retry state")
 
@@ -272,13 +217,15 @@ class HandlerExecutor:
             definition.read_only
             and definition.idempotent
             and error.retryable
-            and error.category in (ToolErrorCategory.TIMEOUT, ToolErrorCategory.TRANSPORT)
+            and error.category
+            in (ToolErrorCategory.TIMEOUT, ToolErrorCategory.TRANSPORT)
             and attempt < definition.max_attempts
         )
 
     @staticmethod
     def _timing(started: float, attempts: int) -> ToolTiming:
-        return ToolTiming(max(0, int((time.monotonic() - started) * 1000)), attempts)
+        duration = max(0, int((time.monotonic() - started) * 1000))
+        return ToolTiming(duration, attempts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,8 +236,8 @@ class ProcessedHandlerOutput:
 
 
 class OutputProcessor:
-    def __init__(self, evidence: EvidencePort, redactor: Redactor) -> None:
-        self._evidence = evidence
+    def __init__(self, artifacts: ArtifactStore, redactor: Redactor) -> None:
+        self._artifacts = artifacts
         self._redactor = redactor
 
     def validate(
@@ -306,6 +253,9 @@ class OutputProcessor:
                 return self._invalid_outcome(timing)
         elif outcome.directive is ToolDirective.AWAIT_APPROVAL:
             if not isinstance(outcome.directive_payload, ApprovalRequest):
+                return self._invalid_outcome(timing)
+        elif outcome.directive is ToolDirective.AWAIT_PLAN_APPROVAL:
+            if not isinstance(outcome.directive_payload, TaskPlan):
                 return self._invalid_outcome(timing)
         elif outcome.directive_payload is not None:
             return self._invalid_outcome(timing)
@@ -365,33 +315,42 @@ class OutputProcessor:
         status, error = self._aggregate(
             target_results, output.status, declared_error
         )
-        evidence_refs: tuple[str, ...] = ()
-        raw_output_ref = None
+        artifact_refs: tuple[str, ...] = ()
         if raw_output is not None:
             try:
-                reference = await self._evidence.save_tool_output(
-                    run.run_id,
-                    intent.tool_name,
-                    target_ids,
-                    data,
-                    raw_output,
-                    tuple(_evidence_target_result(item) for item in target_results),
-                    EvidenceMetadata(
-                        collected_at=datetime.now(timezone.utc),
-                        content_type="application/json",
-                        truncated=False,
-                    ),
+                envelope = json.dumps(
+                    {
+                        "schema_version": 1,
+                        "tool_name": intent.tool_name,
+                        "target_ids": target_ids,
+                        "data": data,
+                        "raw_output": raw_output,
+                        "target_results": tuple(
+                            _artifact_target_result(item)
+                            for item in target_results
+                        ),
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                artifact = await self._artifacts.write(
+                    envelope,
+                    session_id=run.session_id or run.run_id,
+                    run_id=run.run_id,
+                    tool_call_part_id=None,
+                    media_type="application/json",
+                    redaction_class=RedactionClass.SANITIZED,
                 )
-                evidence_refs = (str(reference),)
-                raw_output_ref = str(reference)
+                artifact_refs = (f"artifact://{artifact.artifact_id}",)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 status = ToolStatus.PARTIAL
                 error = ToolErrorInfo(
-                    "evidence_save_failed",
+                    "artifact_save_failed",
                     ToolErrorCategory.INTERNAL,
-                    "Tool data is available but evidence persistence failed",
+                    "Tool data is available but Artifact persistence failed",
                     False,
                 )
 
@@ -399,8 +358,7 @@ class OutputProcessor:
             data=data,
             timing=timing,
             target_results=target_results,
-            evidence_refs=evidence_refs,
-            raw_output_ref=raw_output_ref,
+            artifact_refs=artifact_refs,
         )
         if status is ToolStatus.SUCCESS:
             return ToolResult.success(summary, **common)
@@ -414,8 +372,7 @@ class OutputProcessor:
             error=error,
             timing=timing,
             target_results=target_results,
-            evidence_refs=evidence_refs,
-            raw_output_ref=raw_output_ref,
+            artifact_refs=artifact_refs,
         )
 
     @staticmethod
@@ -450,7 +407,10 @@ class OutputProcessor:
             )
         if all(item.status is ToolStatus.SUCCESS for item in results):
             return ToolStatus.SUCCESS, None
-        if any(item.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL) for item in results):
+        if any(
+            item.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
+            for item in results
+        ):
             return (
                 ToolStatus.PARTIAL,
                 ToolErrorInfo(

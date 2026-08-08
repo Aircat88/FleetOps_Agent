@@ -36,3 +36,6 @@ htmlcov/
 # Local editor metadata; project VS Code settings remain tracked
 .obsidian/
 .agents/
+
+# Local upstream source research snapshots
+/design_guidelines/参考代码/opencode/

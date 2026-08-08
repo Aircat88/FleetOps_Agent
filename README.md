@@ -1,37 +1,66 @@
 # FleetOps Agent
 
-The FleetOps product has one supported command-line entry point:
+FleetOps is a persistent single-Agent task runtime. It can answer directly,
+plan and edit files in one workspace, run governed local commands, fetch public
+web content, and combine SSH/SFTP work across an explicitly selected machine
+scope. Remote operations are capabilities on the same Agent loop, not a
+separate operations workflow.
+
+The supported product entry point is:
 
 ```powershell
 .\.venv\Scripts\fleetops-console.exe --environment demo
 ```
 
-It opens the permanent FleetOps Operator Console with the 1/2/3 startup menu,
-formal multi-turn Sessions, conversation history, debug observation, and the
-Phase 3 `/approve` and `/deny` flow. See `fleetops/console/README.md` for the
-complete operator contract. No other product or test-specific CLI entry point
-is maintained. Every Console Session writes a detailed incremental JSONL record
-to `conversation_history/` (or the directory selected with `--transcript-dir`).
+New Sessions use the approval-required mode. An execution goal first produces a
+versioned TaskPlan. After TaskPlan approval, concrete side effects that require
+an exact decision produce an immutable ActionPlan. Full-auto mode removes these
+pauses only inside the frozen workspace and machine scope; scope changes return
+the Session to planning.
 
-The repeatable local test baseline has one entry point from the repository root:
+Session, Run, Message, TaskPlan, ActionPlan, authorization, ToolCall, usage and
+Artifact metadata are stored in SQLite under the application data directory.
+Complete sanitized outputs are stored as Artifacts outside the project. The
+Console can list and resume Sessions after restart, inspect usage and storage,
+export a Session, and perform explicitly confirmed correlated cleanup. JSONL
+Transcript, Audit and Runtime Trace files are projections, not recovery sources.
+
+Typical tasks include:
+
+- direct questions that need no Tool;
+- local coding work using bounded read/search/edit/patch and verification;
+- public URL retrieval with bounded model previews and complete Artifacts;
+- mixed local, SFTP and SSH work over selected machines.
+
+Credentials are resolved only by the Credential Store and remote adapter.
+Credential payloads must not enter model messages, Transcript, Audit, SQLite or
+Artifacts. The current SSH product connection uses `known_hosts=None`; server
+identity is therefore not verified and the connection is vulnerable to active
+interception. Use only on networks where that risk is acceptable.
+
+## Development
+
+From the repository root, the repeatable baseline is:
 
 ```powershell
 .\scripts\test.ps1
 ```
 
-The script creates `.venv` with Python 3.13 when needed, installs the project
-and its `test` extra, then runs every unit, contract, and Docker-independent
-end-to-end test. Tests requiring the real Docker SSH demo are isolated behind
-the explicit `integration` marker and run only after `infra/demo` has been
-initialized:
+The direct gates are:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit -q
+.\.venv\Scripts\python.exe -m pytest tests/contract -q
+.\.venv\Scripts\python.exe -m pytest tests/e2e -q
+.\.venv\Scripts\lint-imports.exe
+```
+
+Docker SSH/SFTP tests are isolated behind the `integration` marker and require
+the demo environment:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -m integration
 ```
 
-Phase 3 controlled writes are enabled only through a frozen ActionPlan,
-declarative Policy, typed approval, one-time authorization, canary execution,
-verification, Evidence, and Audit. Remote writes use a structured absolute
-executable, argv, and restricted elevation mode; approval, Policy analysis, and
-execution all consume the same canonical rendering. Verification can either run
-a read-only argv command or assert the captured result of a prior write step.
+See `fleetops/console/README.md` for Console commands and
+`infra/demo/README.md` for the local four-machine fixture.

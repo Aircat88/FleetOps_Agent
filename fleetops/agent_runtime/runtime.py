@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import TypeVar
 
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.runner import WorkflowRunner
@@ -26,7 +25,6 @@ StateT = TypeVar("StateT")
 class AgentRuntime:
     runner: WorkflowRunner
     llm: LLMClient
-    tools: ToolRuntime
     llm_retry: LLMRetryPolicy = LLMRetryPolicy()
     min_llm_start_seconds: float = 15.0
     finalization_reserve_seconds: float = 2.0
@@ -53,7 +51,6 @@ class AgentRuntime:
         self._validate_admission(definition, context)
         node_context = NodeContext(
             run=context,
-            tools=self.tools,
             _llm=self.llm,
             _llm_retry=self.llm_retry,
             min_llm_start_seconds=self.min_llm_start_seconds,

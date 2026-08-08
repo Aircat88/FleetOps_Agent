@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
 import json
+from uuid import uuid4
 
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.types import NodeResult
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.convergence import (
+    MAX_TOOL_ATTEMPTS,
     READ_ONLY_INVESTIGATION_LIMIT,
     argument_digest,
+    enrich_observation,
     is_duplicate_failed_call,
     read_only_investigation_count,
-    record_attempt,
     stalled_error_code,
 )
 from fleetops.agents.fleetops.prompts import SYSTEM_PROMPT
@@ -24,9 +28,17 @@ from fleetops.agents.fleetops.schemas import (
     FleetOpsResponseStatus,
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.agents.fleetops.session_store import (
+    MessageKind,
+    MessageRecord,
+    MessageRole,
+    SessionStore,
+)
+from fleetops.agents.fleetops.tool_calls import ToolCallRecord, ToolCallStatus
 from fleetops.agents.fleetops.run_termination import project_run_termination
 from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
 from fleetops.tools.core.registry import ToolRegistry
+from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.tools.core.types import (
     ToolCallIntent,
     ToolConvergenceGroup,
@@ -47,6 +59,7 @@ class ReasonNode:
     tool_registry: ToolRegistry
     tool_names: tuple[str, ...]
     assembler: FleetOpsContextAssembler
+    session_store: SessionStore | None = None
 
     async def run(
         self, state: FleetOpsAgentState, context: NodeContext
@@ -55,7 +68,7 @@ class ReasonNode:
             return NodeResult(state=state, route="invalid_response")
         history, compacted = self.assembler.select_history(
             state.messages,
-            state.tool_attempts,
+            state.capability_observations,
             state.evidence_refs,
         )
         if compacted:
@@ -63,6 +76,7 @@ class ReasonNode:
                 RuntimeEventType.CONTEXT_PACKET_DROPPED,
                 {"reason_code": "deterministic_history_compaction"},
             )
+            await self._persist_compaction(history, context)
         response = await context.call_llm(
             LLMRequest(
                 messages=(
@@ -81,6 +95,11 @@ class ReasonNode:
                             )
                         ),
                     ),
+                    *(
+                        (LLMMessage(role=LLMRole.SYSTEM, content=instructions),)
+                        if (instructions := self.assembler.project_instructions(state.workspace_root))
+                        else ()
+                    ),
                     *history,
                 ),
                 tools=self.tool_registry.get_llm_specs(self.tool_names),
@@ -97,6 +116,13 @@ class ReasonNode:
                 content=response.text,
                 tool_calls=response.tool_calls,
             )
+            await _persist_assistant_message(
+                self.session_store,
+                context.run.session_id,
+                context.run.run_id,
+                assistant,
+                self.tool_registry,
+            )
             return NodeResult(
                 state=state.model_copy(
                     update={
@@ -109,6 +135,14 @@ class ReasonNode:
             )
         if response.text is not None and response.text.strip():
             answer = response.text.strip()
+            await _persist_plain_message(
+                self.session_store,
+                context.run.session_id,
+                context.run.run_id,
+                MessageRole.ASSISTANT,
+                MessageKind.TEXT,
+                answer,
+            )
             return NodeResult(
                 state=state.model_copy(
                     update={
@@ -121,11 +155,63 @@ class ReasonNode:
             )
         return _invalid(state, "empty_model_response")
 
+    async def _persist_compaction(
+        self, history: tuple[LLMMessage, ...], context: NodeContext
+    ) -> None:
+        if (
+            self.session_store is None
+            or context.run.session_id is None
+            or not history
+            or history[0].role is not LLMRole.SYSTEM
+            or not history[0].content
+        ):
+            return
+        records = await self.session_store.list_messages(context.run.session_id)
+        originals = tuple(
+            item for item in records if item.kind is not MessageKind.COMPACTION
+        )
+        tail_count = min(6, max(1, len(originals) // 3))
+        if len(originals) <= tail_count:
+            return
+        covered = originals[:-tail_count]
+        tail = originals[-tail_count:]
+        latest = next(
+            (
+                item
+                for item in reversed(records)
+                if item.kind is MessageKind.COMPACTION
+            ),
+            None,
+        )
+        if (
+            latest is not None
+            and latest.coverage_end_message_id == covered[-1].message_id
+        ):
+            return
+        await self.session_store.append_message(
+            MessageRecord(
+                message_id=f"m-{uuid4().hex}",
+                session_id=context.run.session_id,
+                run_id=context.run.run_id,
+                sequence=len(records) + 1,
+                role=MessageRole.SYSTEM,
+                kind=MessageKind.COMPACTION,
+                content=history[0].content,
+                protocol={"strategy": "deterministic_history_compaction"},
+                coverage_start_message_id=covered[0].message_id,
+                coverage_end_message_id=covered[-1].message_id,
+                tail_start_message_id=tail[0].message_id,
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class InvokeToolNode:
     tool_registry: ToolRegistry
     assembler: FleetOpsContextAssembler
+    tools: ToolRuntime
+    session_store: SessionStore | None = None
 
     async def run(
         self, state: FleetOpsAgentState, context: NodeContext
@@ -139,7 +225,7 @@ class InvokeToolNode:
         remaining_read_only = max(
             0,
             READ_ONLY_INVESTIGATION_LIMIT
-            - read_only_investigation_count(state.tool_attempts),
+            - read_only_investigation_count(state.capability_observations),
         )
         for call, digest in zip(calls, digests, strict=True):
             registration = self.tool_registry.resolve(call.name)
@@ -148,7 +234,7 @@ class InvokeToolNode:
                 if registration is not None
                 else ToolProgressKind.NONE
             )
-            if is_duplicate_failed_call(state.tool_attempts, digest):
+            if is_duplicate_failed_call(state.capability_observations, digest):
                 outcomes_by_id[call.id] = _duplicate_failure()
                 await context.run.events.emit(
                     RuntimeEventType.TOOL_COMPLETED,
@@ -189,7 +275,7 @@ class InvokeToolNode:
                 if progress_kind is ToolProgressKind.INVESTIGATION:
                     remaining_read_only -= 1
         if fresh:
-            fresh_outcomes = await context.tools.invoke_many(tuple(fresh), context.run)
+            fresh_outcomes = await self.tools.invoke_many(tuple(fresh), context.run)
             outcomes_by_id.update(
                 (intent.call_id, outcome)
                 for intent, outcome in zip(fresh, fresh_outcomes, strict=True)
@@ -203,13 +289,41 @@ class InvokeToolNode:
         evidence_refs = list(state.evidence_refs)
         awaiting = None
         awaiting_approval = None
+        awaiting_plan = None
         terminal_error = None
-        attempts = state.tool_attempts
         for call, outcome, digest in zip(calls, outcomes, digests, strict=True):
             registration = self.tool_registry.resolve(call.name)
             definition = registration.definition if registration is not None else None
-            attempts = record_attempt(
-                attempts,
+            model_context, truncated = self.assembler.project_tool_outcome(outcome)
+            result = outcome.result
+            messages.append(
+                LLMMessage(
+                    role=LLMRole.TOOL,
+                    tool_call_id=call.id,
+                    content=model_context,
+                )
+            )
+            if outcome.directive is not ToolDirective.AWAIT_APPROVAL:
+                await _persist_plain_message(
+                    self.session_store,
+                    context.run.session_id,
+                    context.run.run_id,
+                    MessageRole.TOOL,
+                    MessageKind.TOOL_RESULT,
+                    model_context,
+                    protocol={"tool_call_id": call.id},
+                )
+            observation = enrich_observation(
+                CapabilityObservation(
+                    call_id=call.id,
+                    tool_name=call.name,
+                    status=result.status,
+                    summary=result.summary,
+                    model_context=model_context,
+                    error=self.assembler.project_tool_error(result.error),
+                    evidence_refs=result.artifact_refs,
+                    truncated=truncated,
+                ),
                 call,
                 outcome,
                 digest,
@@ -227,32 +341,14 @@ class InvokeToolNode:
                     else ToolConvergenceGroup.DEFAULT
                 ),
             )
-            model_context, truncated = self.assembler.project_tool_outcome(outcome)
-            result = outcome.result
-            messages.append(
-                LLMMessage(
-                    role=LLMRole.TOOL,
-                    tool_call_id=call.id,
-                    content=model_context,
-                )
-            )
-            observations.append(
-                CapabilityObservation(
-                    call_id=call.id,
-                    tool_name=call.name,
-                    status=result.status,
-                    summary=result.summary,
-                    model_context=model_context,
-                    error=self.assembler.project_tool_error(result.error),
-                    evidence_refs=result.evidence_refs,
-                    truncated=truncated,
-                )
-            )
-            evidence_refs.extend(result.evidence_refs)
+            observations.append(observation)
+            evidence_refs.extend(result.artifact_refs)
             if outcome.directive is ToolDirective.AWAIT_USER_INPUT:
                 awaiting = outcome.directive_payload
             elif outcome.directive is ToolDirective.AWAIT_APPROVAL:
                 awaiting_approval = outcome.directive_payload
+            elif outcome.directive is ToolDirective.AWAIT_PLAN_APPROVAL:
+                awaiting_plan = outcome.directive_payload
             registration = self.tool_registry.resolve(call.name)
             if (
                 registration is not None
@@ -267,11 +363,11 @@ class InvokeToolNode:
             update={
                 "messages": tuple(messages),
                 "pending_tool_calls": (),
-                "capability_observations": tuple(observations),
+                "capability_observations": tuple(observations[-MAX_TOOL_ATTEMPTS:]),
                 "evidence_refs": tuple(dict.fromkeys(evidence_refs)),
                 "awaiting_user_input": awaiting,
                 "awaiting_approval": awaiting_approval,
-                "tool_attempts": attempts,
+                "awaiting_plan": awaiting_plan,
             }
         )
         if awaiting is not None:
@@ -279,19 +375,22 @@ class InvokeToolNode:
             return NodeResult(state=updated, route="await_user_input")
         if awaiting_approval is not None:
             return NodeResult(state=updated, route="await_approval")
+        if awaiting_plan is not None:
+            return NodeResult(state=updated, route="await_plan_approval")
         if terminal_error is not None:
             return NodeResult(
                 state=updated.model_copy(update={"error_code": terminal_error}),
                 route="terminated",
             )
-        stalled = stalled_error_code(attempts)
+        projected_observations = tuple(observations[-MAX_TOOL_ATTEMPTS:])
+        stalled = stalled_error_code(projected_observations)
         if stalled is not None:
             await context.run.events.emit(
                 RuntimeEventType.TOOL_STALLED,
                 {
                     "error_code": stalled,
-                    "failure_fingerprint": attempts[-1].failure_fingerprint,
-                    "tool_name": attempts[-1].tool_name,
+                    "failure_fingerprint": projected_observations[-1].failure_fingerprint,
+                    "tool_name": projected_observations[-1].tool_name,
                 },
             )
             return NodeResult(
@@ -319,7 +418,6 @@ class AwaitUserInputNode:
             route="done",
         )
 
-
 class AwaitApprovalNode:
     async def run(
         self, state: FleetOpsAgentState, context: NodeContext
@@ -337,6 +435,22 @@ class AwaitApprovalNode:
             state=state.model_copy(update={"response": response}),
             route="done",
         )
+
+
+class AwaitPlanApprovalNode:
+    async def run(
+        self, state: FleetOpsAgentState, context: NodeContext
+    ) -> NodeResult[FleetOpsAgentState]:
+        del context
+        if state.awaiting_plan is None:
+            return _invalid(state, "missing_task_plan")
+        response = FleetOpsResponse(
+            status=FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL,
+            task_plan=state.awaiting_plan,
+            evidence_refs=state.evidence_refs,
+            capability_observations=state.capability_observations,
+        )
+        return NodeResult(state=state.model_copy(update={"response": response}), route="done")
 
 
 class RespondNode:
@@ -400,3 +514,111 @@ def _investigation_limit_failure() -> ToolOutcome:
         ),
     )
     return ToolOutcome(ToolResult.failed(error), ToolDirective.CONTINUE_REASONING)
+
+
+async def _persist_assistant_message(
+    store: SessionStore | None,
+    session_id: str | None,
+    run_id: str,
+    message: LLMMessage,
+    registry: ToolRegistry,
+) -> None:
+    if store is None or session_id is None:
+        return
+    now = datetime.now(timezone.utc)
+    message_id = f"m-{uuid4().hex}"
+    sequence = len(await store.list_messages(session_id)) + 1
+    record = MessageRecord(
+        message_id=message_id,
+        session_id=session_id,
+        run_id=run_id,
+        sequence=sequence,
+        role=MessageRole.ASSISTANT,
+        kind=MessageKind.TOOL_CALLS,
+        content=message.content,
+        protocol={
+            "tool_calls": [call.model_dump(mode="json") for call in message.tool_calls]
+        },
+        coverage_start_message_id=None,
+        coverage_end_message_id=None,
+        tail_start_message_id=None,
+        created_at=now,
+    )
+    calls = []
+    for call in message.tool_calls:
+        try:
+            parsed = json.loads(call.arguments_json)
+            arguments = parsed if isinstance(parsed, dict) else {"value": parsed}
+            digest_source = json.dumps(
+                parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            )
+        except json.JSONDecodeError:
+            arguments = {"raw_arguments_json": call.arguments_json}
+            digest_source = call.arguments_json
+        definition = registry.resolve(call.name)
+        calls.append(
+            ToolCallRecord(
+                part_id=f"tc-{uuid4().hex}",
+                session_id=session_id,
+                source_run_id=run_id,
+                source_message_id=message_id,
+                source_call_id=call.id,
+                tool_name=call.name,
+                arguments=arguments,
+                arguments_digest=hashlib.sha256(digest_source.encode("utf-8")).hexdigest(),
+                status=ToolCallStatus.PENDING,
+                effect_kind=(
+                    definition.definition.effect_kind.value
+                    if definition is not None
+                    else "unknown"
+                ),
+                dispatch_started=False,
+                operation_run_id=None,
+                operation_call_id=None,
+                task_plan_id=None,
+                task_plan_revision=None,
+                action_plan_id=None,
+                action_plan_hash=None,
+                approval_id=None,
+                authorization_id=None,
+                grant_id=None,
+                result=None,
+                error=None,
+                artifact_ids=(),
+                created_at=now,
+                started_at=None,
+                completed_at=None,
+            )
+        )
+    await store.append_assistant_message(record, tuple(calls))
+
+
+async def _persist_plain_message(
+    store: SessionStore | None,
+    session_id: str | None,
+    run_id: str,
+    role: MessageRole,
+    kind: MessageKind,
+    content: str,
+    *,
+    protocol: dict[str, object] | None = None,
+) -> None:
+    if store is None or session_id is None:
+        return
+    sequence = len(await store.list_messages(session_id)) + 1
+    await store.append_message(
+        MessageRecord(
+            message_id=f"m-{uuid4().hex}",
+            session_id=session_id,
+            run_id=run_id,
+            sequence=sequence,
+            role=role,
+            kind=kind,
+            content=content,
+            protocol=protocol or {},
+            coverage_start_message_id=None,
+            coverage_end_message_id=None,
+            tail_start_message_id=None,
+            created_at=datetime.now(timezone.utc),
+        )
+    )

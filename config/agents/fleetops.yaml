@@ -7,3 +7,13 @@ tools:
   - calculator_calculate_expression
   - linux_execute_controlled_commands
   - local_execute_command
+  - fleetops_present_plan
+  - read_file
+  - list_files
+  - search_text
+  - create_file
+  - edit_file
+  - apply_patch
+  - sftp_upload
+  - sftp_download
+  - web_fetch

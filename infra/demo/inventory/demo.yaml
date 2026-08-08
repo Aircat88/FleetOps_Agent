@@ -4,37 +4,53 @@ environment:
   name: FleetOps local Docker demo
   kind: test
 
-ssh:
-  username: fleetops
-  identity_file: .fleetops/demo/keys/id_ed25519
-  known_hosts_file: .fleetops/demo/known_hosts
-  working_directory: /home/fleetops
-  connect_timeout_seconds: 5
-  command_timeout_seconds: 10
-
-hosts:
+machines:
   - id: gateway-01
     address: 127.0.0.1
     network_address: gateway-01
     port: 2221
+    username: fleetops
+    credential_ref: {ref: demo-ssh-key, version: 1}
+    working_directory: /home/fleetops
+    connect_timeout_seconds: 5
+    command_timeout_seconds: 10
+    config_revision: 1
     role: gateway
     labels: [linux, nginx]
   - id: app-01
     address: 127.0.0.1
     network_address: app-01
     port: 2222
+    username: fleetops
+    credential_ref: {ref: demo-ssh-key, version: 1}
+    working_directory: /home/fleetops
+    connect_timeout_seconds: 5
+    command_timeout_seconds: 10
+    config_revision: 1
     role: application
     labels: [linux, order-service]
   - id: app-02
     address: 127.0.0.1
     network_address: app-02
     port: 2223
+    username: fleetops
+    credential_ref: {ref: demo-ssh-key, version: 1}
+    working_directory: /home/fleetops
+    connect_timeout_seconds: 5
+    command_timeout_seconds: 10
+    config_revision: 1
     role: application
     labels: [linux, order-service]
   - id: data-01
     address: 127.0.0.1
     network_address: data-01
     port: 2224
+    username: fleetops
+    credential_ref: {ref: demo-ssh-key, version: 1}
+    working_directory: /home/fleetops
+    connect_timeout_seconds: 5
+    command_timeout_seconds: 10
+    config_revision: 1
     role: data
     labels: [linux, redis]
 

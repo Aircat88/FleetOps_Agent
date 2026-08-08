@@ -14,6 +14,7 @@ from fleetops.agents.fleetops.session_service import (
     FleetOpsSessionService,
     SessionRunObserver,
 )
+from fleetops.agents.fleetops.permission import FleetOpsSessionToolAuthorizer
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
 from fleetops.application.services.inventory_service import (
     InventoryService,
@@ -22,6 +23,7 @@ from fleetops.application.services.inventory_service import (
 from fleetops.agents.fleetops.session_expiry import SessionExpiryCoordinator
 from fleetops.application.ports.local_execution import LocalExecutionSettingsSnapshot
 from fleetops.application.services.controlled_execution_service import ControlledExecutionService
+from fleetops.application.services.approval_service import PersistentApprovalService
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.application.services.permission_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
@@ -39,11 +41,14 @@ from fleetops.infrastructure.observability.event_sinks import (
     DiscardEventSink,
     JsonlEventSink,
 )
-from fleetops.infrastructure.persistence.file_evidence import FileEvidencePort
+from fleetops.infrastructure.persistence.file_artifact import FileArtifactStore
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
+from fleetops.infrastructure.credentials.file_store import FileCredentialStore
+from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
+from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
+from fleetops.infrastructure.web.httpx_adapter import HttpxWebAdapter
 from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
 from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
-from fleetops.infrastructure.session.in_memory import InMemorySessionRepository
 from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProjector
 from fleetops.llm.client import LLMClient
 from fleetops.security.redaction import SecretRedactor
@@ -59,7 +64,9 @@ class FleetOpsApplication:
     sessions: FleetOpsSessionService
     inventory: InventoryService
     remote: AsyncSSHRemoteAccess
-    evidence: FileEvidencePort
+    artifacts: FileArtifactStore
+    session_store: SQLiteSessionStore
+    web: HttpxWebAdapter
     audit: JsonlAuditPort
     event_sink: EventSink
     local_execution: LocalExecutionService
@@ -68,6 +75,8 @@ class FleetOpsApplication:
     default_workspace_root: Path
 
     async def start(self) -> None:
+        await self.session_store.initialize()
+        await self.session_store.recover_incomplete_tool_calls()
         await self.session_expiry.start()
 
     async def close(self) -> None:
@@ -86,6 +95,7 @@ class FleetOpsApplication:
                 )
         finally:
             await self.remote.close()
+            await self.web.close()
         if remaining_audit_issues:
             raise RuntimeError(
                 "Local process audit finalization remains unhealthy after shutdown retry"
@@ -112,25 +122,28 @@ def build_fleetops_application(
     requested_environment = environment_id or inventory_record.environment.id
     profile = EnvironmentProfile(
         environment_id=requested_environment,
-        environment_kind=inventory_record.environment.kind,
         inventory_path=app_config.inventory_path.resolve(),
         policy_path=app_config.policy_path.resolve(),
         workspace_root=app_config.workspace_root.resolve(),
     )
     if profile.environment_id != inventory_record.environment.id:
         raise ValueError("Requested environment does not match Inventory")
-    if (
-        policy_config.environment_id != profile.environment_id
-        or policy_config.environment_kind != profile.environment_kind
-    ):
+    if policy_config.environment_id != profile.environment_id:
         raise ValueError("Policy environment does not match EnvironmentProfile")
     default_workspace_root = profile.workspace_root
     default_workspace_root.mkdir(parents=True, exist_ok=True)
     inventory = InventoryService(inventory_record)
-    evidence = FileEvidencePort(app_config.evidence_root)
+    session_store = SQLiteSessionStore(app_config.session_db_path)
+    artifacts = FileArtifactStore(
+        app_config.artifact_root, metadata_index=session_store
+    )
+    credentials = FileCredentialStore(app_config.credential_store_path)
+    workspace = LocalWorkspace(default_workspace_root)
+    web = HttpxWebAdapter()
     audit = JsonlAuditPort(app_config.audit_path)
     remote = AsyncSSHRemoteAccess(
         inventory,
+        credentials,
         max_concurrent_hosts=runtime_config.max_concurrent_hosts,
     )
     deny_patterns = load_deny_patterns(app_config.deny_patterns_path)
@@ -151,7 +164,6 @@ def build_fleetops_application(
     )
     policy = FleetOpsPolicy(
         inventory.environment_id,
-        environment_kind=inventory.environment_kind,
         version=policy_config.version,
         allowed_actor_ids=policy_config.allowed_actor_ids,
         rules=policy_config.command_rules(),
@@ -159,7 +171,7 @@ def build_fleetops_application(
         local_deny_matcher=local_deny,
     )
     controlled_execution = ControlledExecutionService(
-        remote, audit, inventory.inventory.ssh.working_directory
+        remote, audit, inventory.inventory.machines[0].working_directory
     )
     agent_config = load_agent_tool_config(app_config.agent_config_path)
     tool_deps = ToolDependencies(
@@ -168,6 +180,10 @@ def build_fleetops_application(
         controlled_execution=controlled_execution,
         local_execution=local_execution,
         local_deny_matcher=local_deny,
+        workspace=workspace,
+        artifacts=artifacts,
+        task_plans=session_store,
+        web=web,
     )
     registry = ToolLoader().load(agent_config.tools, tool_deps)
     if any(not item.read_only for item in registry.snapshot().definitions):
@@ -180,19 +196,24 @@ def build_fleetops_application(
         policy,
         InventoryTargetResolver(inventory),
         audit,
-        evidence,
+        artifacts,
         SecretRedactor(redaction_secrets),
         environment_id=inventory.environment_id,
         inventory=inventory,
         local_command_parser=local_parser,
         local_execution_settings=local_execution_settings,
+        session_authorizer=FleetOpsSessionToolAuthorizer(session_store),
+        tool_call_transitions=session_store,
+        approvals=PersistentApprovalService(session_store),
     )
     agent = FleetOpsAgent.create(
         runtime=runtime.runtime,
+        tools=runtime.tools,
         tool_names=agent_config.tools,
         tool_registry=registry,
         assembler=FleetOpsContextAssembler(context_config),
         run_audit=RunAuditService(audit),
+        session_store=session_store,
     )
     event_sink: EventSink = (
         BestEffortEventSink(JsonlEventSink(app_config.trace_path))
@@ -201,8 +222,6 @@ def build_fleetops_application(
     )
     if runtime_event_sink is not None:
         event_sink = CompositeEventSink((event_sink, runtime_event_sink))
-    repository = InMemorySessionRepository()
-
     def run_spec_factory(environment_id: str) -> RunSpec:
         if environment_id != profile.environment_id:
             raise ValueError("Run environment does not match EnvironmentProfile")
@@ -220,7 +239,11 @@ def build_fleetops_application(
         )
 
     def context_factory(
-        actor_id: str, spec: RunSpec, session_id: str, session_revision: int
+        actor_id: str,
+        spec: RunSpec,
+        session_id: str,
+        session_revision: int,
+        run_id: str,
     ) -> RunContext:
         run_sink = event_sink
         if product_event_sink is not None:
@@ -235,18 +258,19 @@ def build_fleetops_application(
             actor_id,
             spec,
             run_sink,
+            run_id=run_id,
             session_id=session_id,
             session_revision=session_revision,
         )
 
     sessions = FleetOpsSessionService(
         agent=agent,
-        repository=repository,
+        store=session_store,
         run_spec_factory=run_spec_factory,
         context_factory=context_factory,
-        audit=audit,
-        run_observer=session_run_observer,
-        local_resources=local_execution,
+        default_workspace_root=default_workspace_root,
+        artifacts=artifacts,
+        inventory=inventory,
     )
     session_expiry = SessionExpiryCoordinator(
         sessions,
@@ -259,7 +283,9 @@ def build_fleetops_application(
         sessions=sessions,
         inventory=inventory,
         remote=remote,
-        evidence=evidence,
+        artifacts=artifacts,
+        session_store=session_store,
+        web=web,
         audit=audit,
         event_sink=event_sink,
         local_execution=local_execution,

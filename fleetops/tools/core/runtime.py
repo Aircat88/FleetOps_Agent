@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import hashlib
 import json
+from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError
 
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.application.ports.audit import AuditEvent, AuditPort
-from fleetops.application.ports.evidence import EvidencePort
+from fleetops.application.ports.artifact import ArtifactStore
 from fleetops.application.ports.local_execution import FrozenLocalExecution
 from fleetops.application.ports.policy import (
     CapabilityProtocol,
     PermissionRequest,
     PolicyDisposition,
+    PolicyDecision,
     PolicyEvaluator,
 )
 from fleetops.application.ports.redaction import Redactor
@@ -42,12 +44,13 @@ from fleetops.application.services.permission_service import (
     CapabilityAnalysisError,
     FleetOpsPermissionRequestFactory,
 )
-from fleetops.tools.core.middleware import (
+from fleetops.tools.core.audit import ToolAudit
+from fleetops.tools.core.execution import (
     HandlerExecutor,
     OutputProcessor,
     ProcessedHandlerOutput,
-    ToolAudit,
 )
+from fleetops.tools.core.preparation import PreparedExecution, ValidatedCall
 from fleetops.tools.core.registry import ToolRegistration, ToolRegistry
 from fleetops.tools.core.types import (
     ToolCallIntent,
@@ -60,31 +63,18 @@ from fleetops.tools.core.types import (
     ToolStatus,
     ToolTargetKind,
     ToolValidationIssue,
+    SessionAuthorizationDecision,
+    SessionToolAuthorizer,
+)
+from fleetops.agents.fleetops.tool_calls import (
+    ToolCallStatus,
+    ToolCallTransitionPort,
 )
 
 
 _MAX_VALIDATION_ISSUES = 5
 _MAX_VALIDATION_PATH_SEGMENTS = 12
 _MAX_VALIDATION_TEXT_CHARS = 256
-
-
-@dataclass(frozen=True, slots=True)
-class _ValidatedCall:
-    intent: ToolCallIntent
-    registration: ToolRegistration
-    input: BaseModel
-
-
-@dataclass(frozen=True, slots=True)
-class PreparedExecution:
-    """Immutable result of Schema, target, analyzer, and Policy preflight."""
-
-    intent: ToolCallIntent
-    registration: ToolRegistration
-    input: BaseModel
-    target_ids: tuple[str, ...]
-    permission: PermissionRequest
-    input_digest: str
 
 
 class ToolRuntime:
@@ -96,7 +86,7 @@ class ToolRuntime:
         policy: PolicyEvaluator,
         targets: TargetResolver,
         audit: AuditPort,
-        evidence: EvidencePort,
+        artifacts: ArtifactStore,
         redactor: Redactor,
         *,
         environment_id: str,
@@ -104,6 +94,8 @@ class ToolRuntime:
         permission_requests: FleetOpsPermissionRequestFactory,
         action_plans: ActionPlanService,
         approvals: ApprovalService,
+        session_authorizer: SessionToolAuthorizer | None = None,
+        tool_call_transitions: ToolCallTransitionPort | None = None,
     ) -> None:
         if not registry.frozen:
             raise ValueError("Tool registry must be frozen")
@@ -115,9 +107,11 @@ class ToolRuntime:
         self._permission_requests = permission_requests
         self._action_plans = action_plans
         self._approvals = approvals
+        self._session_authorizer = session_authorizer
+        self._tool_call_transitions = tool_call_transitions
         self._audit = ToolAudit(audit)
         self._executor = HandlerExecutor(max_concurrent_tools)
-        self._outputs = OutputProcessor(evidence, redactor)
+        self._outputs = OutputProcessor(artifacts, redactor)
 
     async def invoke_many(
         self,
@@ -130,9 +124,12 @@ class ToolRuntime:
         outcomes: list[ToolOutcome] = []
         for item in prepared:
             if isinstance(item, ToolOutcome):
-                outcomes.append(item)
+                outcome = item
             else:
-                outcomes.append(await self._execute_prepared(item, context))
+                outcome = await self._execute_prepared(item, context)
+            if outcome.directive is not ToolDirective.AWAIT_APPROVAL:
+                await self._settle_tool_call(outcome, item.intent if isinstance(item, PreparedExecution) else intents[len(outcomes)], context)
+            outcomes.append(outcome)
         return tuple(outcomes)
 
     def get_definition(self, name: str) -> ToolDefinition | None:
@@ -160,7 +157,7 @@ class ToolRuntime:
         definitions = tuple(
             item.registration.definition
             for item in validated
-            if isinstance(item, _ValidatedCall)
+            if isinstance(item, ValidatedCall)
         )
         if len(intents) > 1 and any(
             definition.may_suspend or not definition.read_only
@@ -277,7 +274,30 @@ class ToolRuntime:
                     local_execution=plan.subject.execution,
                 )
             self._validate_frozen_plan(plan, validated, target_ids, permission)
-            decision = await self._policy.evaluate(permission)
+            session_decision = None
+            if self._session_authorizer is not None:
+                session_decision = await self._session_authorizer.authorize(
+                    validated.registration.definition,
+                    validated.input.model_dump(mode="json"),
+                    target_ids,
+                    session_id=context.session_id,
+                    workspace_root=context.workspace_root,
+                )
+            if session_decision is SessionAuthorizationDecision.ASK:
+                decision = PolicyDecision(
+                    PolicyDisposition.REQUIRE_APPROVAL,
+                    "session_effect_approval_required",
+                    "The frozen TaskPlan requires exact effect approval",
+                    matched_rule_ids=("session:task-plan",),
+                )
+            elif session_decision is not None:
+                return self._failure(
+                    f"authorized_session_{session_decision.value}",
+                    ToolErrorCategory.PERMISSION,
+                    "Authorized write no longer matches the frozen Session scope",
+                )
+            else:
+                decision = await self._policy.evaluate(permission)
             if decision.disposition is not PolicyDisposition.REQUIRE_APPROVAL:
                 return self._failure(
                     "write_policy_must_require_approval",
@@ -344,6 +364,7 @@ class ToolRuntime:
             approval=approval,
             authorization=authorization,
         )
+        await self._settle_tool_call(outcome, intent, context)
         if (
             isinstance(authorization.subject, RemoteActionPlanSubject)
             and any(
@@ -364,7 +385,7 @@ class ToolRuntime:
 
     @staticmethod
     def _authorized_input(
-        validated: _ValidatedCall,
+        validated: ValidatedCall,
         target_ids: tuple[str, ...],
         authorization: ExecutionAuthorization,
     ) -> tuple[BaseModel, tuple[str, ...]]:
@@ -432,7 +453,7 @@ class ToolRuntime:
         self,
         intent: ToolCallIntent,
         run: RunContext,
-    ) -> _ValidatedCall | ToolOutcome:
+    ) -> ValidatedCall | ToolOutcome:
         if intent.tool_name not in run.spec.tool_names:
             return self._failure(
                 "tool_not_visible", ToolErrorCategory.PERMISSION, "Tool is not visible in this run"
@@ -478,7 +499,7 @@ class ToolRuntime:
                 "Tool arguments failed validation",
                 self._project_validation_issues(registration.definition, exc),
             )
-        return _ValidatedCall(intent, registration, validated)
+        return ValidatedCall(intent, registration, validated)
 
     def _project_validation_issues(
         self,
@@ -560,7 +581,7 @@ class ToolRuntime:
         return self._redactor.redact(value)[:_MAX_VALIDATION_TEXT_CHARS]
 
     async def _govern(
-        self, call: _ValidatedCall, run: RunContext
+        self, call: ValidatedCall, run: RunContext
     ) -> PreparedExecution | ToolOutcome:
         intent = call.intent
         definition = call.registration.definition
@@ -586,7 +607,44 @@ class ToolRuntime:
             )
         try:
             permission = self._permission(call, target_ids, run)
-            decision = await self._policy.evaluate(permission)
+            session_decision = None
+            if self._session_authorizer is not None:
+                session_decision = await self._session_authorizer.authorize(
+                    definition,
+                    call.input.model_dump(mode="json"),
+                    target_ids,
+                    session_id=run.session_id,
+                    workspace_root=run.workspace_root,
+                )
+            if session_decision is SessionAuthorizationDecision.ALLOW:
+                decision = PolicyDecision(
+                    PolicyDisposition.ALLOW,
+                    "session_scope_allowed",
+                    "Frozen Session scope and TaskPlan allow this operation",
+                    matched_rule_ids=("session:task-plan",),
+                )
+            elif session_decision is SessionAuthorizationDecision.ASK:
+                decision = PolicyDecision(
+                    PolicyDisposition.REQUIRE_APPROVAL,
+                    "session_effect_approval_required",
+                    "The frozen TaskPlan requires exact effect approval",
+                    matched_rule_ids=("session:task-plan",),
+                )
+            elif session_decision in {
+                SessionAuthorizationDecision.DENY,
+                SessionAuthorizationDecision.REPLAN,
+            }:
+                code = (
+                    "task_plan_revision_required"
+                    if session_decision is SessionAuthorizationDecision.REPLAN
+                    else "session_scope_denied"
+                )
+                return await self._deny_prepared(
+                    intent, run, target_ids, digest, code,
+                    "Operation is outside the approved Session scope or TaskPlan",
+                )
+            else:
+                decision = await self._policy.evaluate(permission)
         except asyncio.CancelledError:
             raise
         except CapabilityAnalysisError as exc:
@@ -630,6 +688,7 @@ class ToolRuntime:
         if (
             not definition.read_only
             and permission.protocol is not CapabilityProtocol.LOCAL_SHELL
+            and session_decision is not SessionAuthorizationDecision.ALLOW
         ):
             return await self._deny_prepared(
                 intent,
@@ -645,7 +704,7 @@ class ToolRuntime:
 
     def _permission(
         self,
-        call: _ValidatedCall,
+        call: ValidatedCall,
         target_ids: tuple[str, ...],
         run: RunContext,
     ) -> PermissionRequest:
@@ -670,7 +729,7 @@ class ToolRuntime:
 
     async def _await_approval(
         self,
-        call: _ValidatedCall,
+        call: ValidatedCall,
         target_ids: tuple[str, ...],
         digest: str,
         permission: PermissionRequest,
@@ -709,6 +768,10 @@ class ToolRuntime:
             permission=permission,
             decision=decision,
         )
+        if self._tool_call_transitions is not None:
+            save_plan = getattr(self._tool_call_transitions, "save_action_plan", None)
+            if save_plan is not None:
+                await save_plan(plan)
         if not await self._audit.append(
             AuditEvent.AWAITING_APPROVAL,
             call.intent,
@@ -783,6 +846,13 @@ class ToolRuntime:
                     "Mandatory audit write failed before execution",
                 ),
             )
+        if self._tool_call_transitions is not None and run.session_id is not None:
+            await self._tool_call_transitions.mark_tool_call_running(
+                run.session_id,
+                prepared.intent.call_id,
+                operation_run_id=run.run_id,
+                operation_call_id=f"op-{uuid4().hex}",
+            )
         execution = await self._executor.execute(
             prepared.registration,
             prepared.input,
@@ -843,6 +913,44 @@ class ToolRuntime:
             authorization=authorization,
         )
 
+    async def _settle_tool_call(
+        self,
+        outcome: ToolOutcome,
+        intent: ToolCallIntent,
+        run: RunContext,
+    ) -> None:
+        run.usage.record_tool(latency_ms=outcome.result.timing.duration_ms)
+        if self._tool_call_transitions is None or run.session_id is None:
+            return
+        result = outcome.result
+        status = (
+            ToolCallStatus.COMPLETED
+            if result.status in {ToolStatus.SUCCESS, ToolStatus.PARTIAL}
+            else ToolCallStatus.ERROR
+        )
+        error = None
+        if result.error is not None:
+            error = {
+                "code": result.error.code,
+                "category": result.error.category.value,
+                "safe_message": result.error.safe_message,
+                "retryable": result.error.retryable,
+            }
+        await self._tool_call_transitions.finish_tool_call(
+            run.session_id,
+            intent.call_id,
+            status=status,
+            result={
+                "status": result.status.value,
+                "summary": result.summary,
+                "data": dict(result.data),
+                "duration_ms": result.timing.duration_ms,
+                "attempts": result.timing.attempts,
+            },
+            error=error,
+            artifact_ids=result.artifact_refs,
+        )
+
     async def _resolve_targets(
         self,
         definition: ToolDefinition,
@@ -878,7 +986,7 @@ class ToolRuntime:
     def _validate_frozen_plan(
         self,
         plan: ActionPlan,
-        call: _ValidatedCall,
+        call: ValidatedCall,
         target_ids: tuple[str, ...],
         permission: PermissionRequest,
     ) -> None:
@@ -948,8 +1056,7 @@ class ToolRuntime:
                 ),
                 timing=result.timing,
                 target_results=result.target_results,
-                evidence_refs=result.evidence_refs,
-                raw_output_ref=result.raw_output_ref,
+                artifact_refs=result.artifact_refs,
             )
         if directive is ToolDirective.AWAIT_USER_INPUT and result.status is not ToolStatus.SUCCESS:
             directive = ToolDirective.CONTINUE_REASONING
@@ -961,7 +1068,7 @@ class ToolRuntime:
                 "tool_name": prepared.intent.tool_name,
                 "status": result.status.value,
                 "error_code": result.error.code if result.error else None,
-                "evidence_refs": list(result.evidence_refs),
+                "evidence_refs": list(result.artifact_refs),
             },
         )
         return ToolOutcome(result, directive, payload)

@@ -1,10 +1,13 @@
-"""Strict-host-key AsyncSSH adapter with per-host connection reuse."""
+"""AsyncSSH adapter with per-machine credentials and explicit identity risk."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
 import time
+import hashlib
+from pathlib import PurePosixPath
+from uuid import uuid4
 from typing import Any
 
 import asyncssh
@@ -17,8 +20,10 @@ from fleetops.application.ports.remote_access import (
     RemoteAccessError,
     RemoteCommand,
     RemoteCommandResult,
+    FileTransferResult,
 )
 from fleetops.application.services.inventory_service import InventoryService
+from fleetops.application.ports.credential_store import CredentialKind, CredentialStore
 
 
 Connector = Callable[..., Awaitable[Any]]
@@ -28,6 +33,7 @@ class AsyncSSHRemoteAccess:
     def __init__(
         self,
         inventory: InventoryService,
+        credentials: CredentialStore,
         *,
         max_concurrent_hosts: int,
         connector: Connector | None = None,
@@ -38,6 +44,7 @@ class AsyncSSHRemoteAccess:
         if connector is None:
             connector = asyncssh.connect
         self._inventory = inventory
+        self._credentials = credentials
         self._connector = connector
         self._clock = clock
         self._semaphore = asyncio.Semaphore(max_concurrent_hosts)
@@ -54,7 +61,7 @@ class AsyncSSHRemoteAccess:
         async with self._semaphore:
             started = self._clock()
             connection = await self._connection(host_id)
-            timeout = timeout_seconds or self._inventory.inventory.ssh.command_timeout_seconds
+            timeout = timeout_seconds or self._inventory.connection_spec(host_id).command_timeout_seconds
             try:
                 result = await connection.run(
                     command.render(), check=False, timeout=timeout
@@ -147,36 +154,29 @@ class AsyncSSHRemoteAccess:
             )
 
     async def _connection(self, host_id: str) -> Any:
-        host = self._inventory.host(host_id)
+        spec = self._inventory.connection_spec(host_id)
         lock = self._connection_locks.setdefault(host_id, asyncio.Lock())
         async with lock:
             existing = self._connections.get(host_id)
             if existing is not None and not existing.is_closed():
                 return existing
-            ssh = self._inventory.inventory.ssh
-            if not ssh.known_hosts_file.is_file() or not ssh.identity_file.is_file():
-                raise RemoteAccessError(
-                    "ssh_configuration_unavailable",
-                    "Managed SSH credentials or known-hosts data is unavailable",
-                    retryable=False,
-                )
+            credential = await self._credentials.resolve(spec.credential_ref)
+            authentication = (
+                {"password": credential.reveal()}
+                if credential.kind is CredentialKind.PASSWORD
+                else {"client_keys": [credential.reveal()]}
+            )
             try:
                 connection = await self._connector(
-                    host.address,
-                    port=host.port,
-                    username=ssh.username,
-                    client_keys=[str(ssh.identity_file)],
-                    known_hosts=str(ssh.known_hosts_file),
-                    connect_timeout=ssh.connect_timeout_seconds,
+                    spec.address,
+                    port=spec.port,
+                    username=spec.username,
+                    known_hosts=None,
+                    connect_timeout=spec.connect_timeout_seconds,
+                    **authentication,
                 )
             except asyncio.CancelledError:
                 raise
-            except asyncssh.HostKeyNotVerifiable as exc:
-                raise RemoteAccessError(
-                    "ssh_host_key_not_verifiable",
-                    "SSH host-key verification failed",
-                    retryable=False,
-                ) from exc
             except asyncssh.PermissionDenied as exc:
                 raise RemoteAccessError(
                     "ssh_authentication_failed",
@@ -192,6 +192,53 @@ class AsyncSSHRemoteAccess:
             self._connections[host_id] = connection
             return connection
 
+    async def upload(
+        self, host_id: str, remote_path: str, content: bytes, *, overwrite: bool
+    ) -> FileTransferResult:
+        _require_remote_path(remote_path)
+        digest = hashlib.sha256(content).hexdigest()
+        async with self._semaphore:
+            connection = await self._connection(host_id)
+            temporary = f"{remote_path}.fleetops-{uuid4().hex}.tmp"
+            try:
+                async with connection.start_sftp_client() as sftp:
+                    if not overwrite:
+                        try:
+                            await sftp.stat(remote_path)
+                        except (FileNotFoundError, asyncssh.SFTPNoSuchFile):
+                            pass
+                        else:
+                            raise RemoteAccessError(
+                                "remote_file_exists", "Remote destination already exists",
+                                retryable=False,
+                            )
+                    async with sftp.open(temporary, "wb") as stream:
+                        await stream.write(content)
+                    await sftp.rename(temporary, remote_path)
+            except RemoteAccessError:
+                raise
+            except asyncio.CancelledError:
+                return FileTransferResult(host_id, remote_path, len(content), digest, DispatchStatus.UNKNOWN, EffectStatus.UNKNOWN, error_code="sftp_upload_cancelled_unknown")
+            except Exception:
+                return FileTransferResult(host_id, remote_path, len(content), digest, DispatchStatus.UNKNOWN, EffectStatus.UNKNOWN, error_code="sftp_upload_unknown")
+        return FileTransferResult(host_id, remote_path, len(content), digest, DispatchStatus.ACKNOWLEDGED, EffectStatus.SUCCEEDED)
+
+    async def download(self, host_id: str, remote_path: str) -> FileTransferResult:
+        _require_remote_path(remote_path)
+        async with self._semaphore:
+            try:
+                connection = await self._connection(host_id)
+                async with connection.start_sftp_client() as sftp:
+                    async with sftp.open(remote_path, "rb") as stream:
+                        content = await stream.read()
+            except asyncio.CancelledError:
+                raise
+            except FileNotFoundError as exc:
+                raise RemoteAccessError("remote_file_not_found", "Remote file was not found", retryable=False) from exc
+            except Exception as exc:
+                raise RemoteAccessError("sftp_download_failed", "Remote file download failed", retryable=True) from exc
+        return FileTransferResult(host_id, remote_path, len(content), hashlib.sha256(content).hexdigest(), DispatchStatus.ACKNOWLEDGED, EffectStatus.SUCCEEDED, content=content)
+
     def _discard(self, host_id: str) -> None:
         connection = self._connections.pop(host_id, None)
         if connection is not None:
@@ -206,3 +253,9 @@ class AsyncSSHRemoteAccess:
             *(connection.wait_closed() for connection in connections),
             return_exceptions=True,
         )
+
+
+def _require_remote_path(value: str) -> None:
+    path = PurePosixPath(value)
+    if "\x00" in value or not path.is_absolute() or ".." in path.parts:
+        raise ValueError("remote path must be an absolute normalized POSIX path")

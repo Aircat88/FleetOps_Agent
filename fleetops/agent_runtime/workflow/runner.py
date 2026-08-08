@@ -163,9 +163,25 @@ class WorkflowRunner:
                 if isinstance(exc, UnknownRouteError)
                 else "workflow_failed"
             )
+            failure_payload = {
+                "error_code": error_code,
+                "last_node": last_node,
+                "exception_type": type(exc).__name__,
+            }
+            errors = getattr(exc, "errors", None)
+            if callable(errors):
+                failure_payload["validation_issues"] = [
+                    {
+                        "location": [str(part) for part in item.get("loc", ())],
+                        "type": str(item.get("type", "validation_error")),
+                    }
+                    for item in errors(include_input=False)[:5]
+                ]
+            elif isinstance(exc, (AttributeError, TypeError)):
+                failure_payload["exception_detail"] = str(exc)[:256]
             await run.events.emit(
                 RuntimeEventType.RUN_FAILED,
-                {"error_code": error_code, "last_node": last_node},
+                failure_payload,
             )
             return RunOutcome(
                 status=RunStatus.FAILED,

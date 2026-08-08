@@ -44,6 +44,14 @@ class ToolDirective(StrEnum):
     CONTINUE_REASONING = "continue_reasoning"
     AWAIT_USER_INPUT = "await_user_input"
     AWAIT_APPROVAL = "await_approval"
+    AWAIT_PLAN_APPROVAL = "await_plan_approval"
+
+
+class SessionAuthorizationDecision(StrEnum):
+    ALLOW = "allow"
+    ASK = "ask"
+    DENY = "deny"
+    REPLAN = "replan"
 
 
 class ToolErrorCategory(StrEnum):
@@ -149,8 +157,7 @@ class ToolResult:
     error: ToolErrorInfo | None
     timing: ToolTiming
     target_results: tuple[TargetResult, ...] = ()
-    evidence_refs: tuple[str, ...] = ()
-    raw_output_ref: str | None = None
+    artifact_refs: tuple[str, ...] = ()
     truncated: bool = False
 
     def __post_init__(self) -> None:
@@ -171,8 +178,7 @@ class ToolResult:
         data: Mapping[str, JSONValue] | None = None,
         timing: ToolTiming | None = None,
         target_results: tuple[TargetResult, ...] = (),
-        evidence_refs: tuple[str, ...] = (),
-        raw_output_ref: str | None = None,
+        artifact_refs: tuple[str, ...] = (),
         truncated: bool = False,
     ) -> ToolResult:
         return cls(
@@ -182,8 +188,7 @@ class ToolResult:
             None,
             timing or ToolTiming(0),
             target_results,
-            evidence_refs,
-            raw_output_ref,
+            artifact_refs,
             truncated,
         )
 
@@ -196,8 +201,7 @@ class ToolResult:
         error: ToolErrorInfo | None = None,
         timing: ToolTiming | None = None,
         target_results: tuple[TargetResult, ...] = (),
-        evidence_refs: tuple[str, ...] = (),
-        raw_output_ref: str | None = None,
+        artifact_refs: tuple[str, ...] = (),
         truncated: bool = False,
     ) -> ToolResult:
         return cls(
@@ -207,8 +211,7 @@ class ToolResult:
             error,
             timing or ToolTiming(0),
             target_results,
-            evidence_refs,
-            raw_output_ref,
+            artifact_refs,
             truncated,
         )
 
@@ -275,6 +278,10 @@ class ToolProgressKind(StrEnum):
     USER_INPUT = "user_input"
     LOCAL_EXECUTION = "local_execution"
     CONTROLLED_EXECUTION = "controlled_execution"
+    PLAN = "plan"
+    WORKSPACE = "workspace"
+    WEB = "web"
+    FILE_TRANSFER = "file_transfer"
 
 
 class ToolConvergenceGroup(StrEnum):
@@ -310,6 +317,8 @@ class ToolDefinition:
     convergence_group: ToolConvergenceGroup = ToolConvergenceGroup.DEFAULT
     protocol: CapabilityProtocol = CapabilityProtocol.INTERNAL
     target_kind: ToolTargetKind = ToolTargetKind.HOST_SET
+    operation_family: str = "generic"
+    scope_description: str = ""
     allowed_directives: frozenset[ToolDirective] = frozenset(
         {ToolDirective.CONTINUE_REASONING}
     )
@@ -332,6 +341,8 @@ class ToolDefinition:
             raise TypeError("progress_kind must be ToolProgressKind")
         if not isinstance(self.convergence_group, ToolConvergenceGroup):
             raise TypeError("convergence_group must be ToolConvergenceGroup")
+        if not self.operation_family.strip():
+            raise ValueError("operation_family must not be blank")
         if not self.allowed_directives:
             raise ValueError("allowed_directives must not be empty")
         if not 1 <= self.max_attempts <= 3:
@@ -368,6 +379,18 @@ class ToolDefinition:
             description=self.description,
             input_schema=self.input_model.model_json_schema(),
         )
+
+
+class SessionToolAuthorizer(Protocol):
+    async def authorize(
+        self,
+        definition: ToolDefinition,
+        arguments: Mapping[str, Any],
+        target_ids: tuple[str, ...],
+        *,
+        session_id: str | None,
+        workspace_root: str | None,
+    ) -> SessionAuthorizationDecision: ...
 
 
 @dataclass(frozen=True, slots=True)

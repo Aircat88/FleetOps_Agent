@@ -8,12 +8,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from fleetops.tools.core.types import (
+    ToolConvergenceGroup,
     ToolDirective,
+    ToolEffectKind,
     ToolErrorCategory,
+    ToolProgressKind,
     ToolStatus,
     UserInputRequest,
 )
 from fleetops.application.services.action_plan_service import ApprovalRequest
+from fleetops.agents.fleetops.plan import TaskPlan
 
 
 class ChatTurn(BaseModel):
@@ -48,7 +52,7 @@ class FleetOpsRequest(BaseModel):
 
 
 class CapabilityObservation(BaseModel):
-    """Bounded model-visible result; full data remains in EvidenceStore."""
+    """Bounded projection of the authoritative Session ToolCall."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -60,12 +64,20 @@ class CapabilityObservation(BaseModel):
     error: ToolErrorPayload | None = None
     evidence_refs: tuple[str, ...] = ()
     truncated: bool = False
+    argument_digest: str = Field(default="0" * 64, min_length=64, max_length=64)
+    effect_kind: ToolEffectKind = ToolEffectKind.NONE
+    progress_kind: ToolProgressKind = ToolProgressKind.NONE
+    convergence_group: ToolConvergenceGroup = ToolConvergenceGroup.DEFAULT
+    failure_fingerprint: str | None = Field(
+        default=None, min_length=64, max_length=64
+    )
 
 
 class FleetOpsResponseStatus(StrEnum):
     ANSWERED = "answered"
     NEEDS_USER_INPUT = "needs_user_input"
     NEEDS_APPROVAL = "needs_approval"
+    NEEDS_PLAN_APPROVAL = "needs_plan_approval"
     UNABLE_TO_COMPLETE = "unable_to_complete"
 
 
@@ -90,6 +102,7 @@ class FleetOpsResponse(BaseModel):
     answer: str | None = None
     user_input_request: UserInputRequest | None = None
     approval_request: ApprovalRequest | None = None
+    task_plan: TaskPlan | None = None
     evidence_refs: tuple[str, ...] = ()
     capability_observations: tuple[CapabilityObservation, ...] = ()
     error_code: str | None = None
@@ -102,6 +115,7 @@ class FleetOpsResponse(BaseModel):
                 self.user_input_request is None
                 or self.answer is not None
                 or self.approval_request is not None
+                or self.task_plan is not None
             ):
                 raise ValueError("needs_user_input requires only a user input request")
         elif self.status is FleetOpsResponseStatus.NEEDS_APPROVAL:
@@ -109,12 +123,22 @@ class FleetOpsResponse(BaseModel):
                 self.approval_request is None
                 or self.answer is not None
                 or self.user_input_request is not None
+                or self.task_plan is not None
             ):
                 raise ValueError("needs_approval requires only an approval request")
+        elif self.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL:
+            if (
+                self.task_plan is None
+                or self.answer is not None
+                or self.user_input_request is not None
+                or self.approval_request is not None
+            ):
+                raise ValueError("needs_plan_approval requires only a TaskPlan")
         elif (
             self.answer is None
             or self.user_input_request is not None
             or self.approval_request is not None
+            or self.task_plan is not None
         ):
             raise ValueError("terminal responses require only an answer")
         if self.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE:

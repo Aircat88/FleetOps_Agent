@@ -1,17 +1,6 @@
-"""The single FleetOps product Agent."""
+"""Lazy exports for the single FleetOps product Agent."""
 
-from fleetops.agents.fleetops.agent import FleetOpsAgent
-from fleetops.agents.fleetops.schemas import (
-    FleetOpsRequest,
-    FleetOpsResponse,
-    FleetOpsResponseStatus,
-)
-from fleetops.agents.fleetops.session_schemas import (
-    SessionMetadata,
-    SessionServiceError,
-    SessionTurnResult,
-)
-from fleetops.agents.fleetops.session_service import FleetOpsSessionService
+from typing import Any
 
 __all__ = [
     "FleetOpsAgent",
@@ -23,3 +12,19 @@ __all__ = [
     "SessionServiceError",
     "SessionTurnResult",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "FleetOpsAgent":
+        from fleetops.agents.fleetops.agent import FleetOpsAgent
+        return FleetOpsAgent
+    if name in {"FleetOpsRequest", "FleetOpsResponse", "FleetOpsResponseStatus"}:
+        from fleetops.agents.fleetops import schemas
+        return getattr(schemas, name)
+    if name in {"SessionMetadata", "SessionServiceError", "SessionTurnResult"}:
+        from fleetops.agents.fleetops import session_schemas
+        return getattr(session_schemas, name)
+    if name == "FleetOpsSessionService":
+        from fleetops.agents.fleetops.session_service import FleetOpsSessionService
+        return FleetOpsSessionService
+    raise AttributeError(name)

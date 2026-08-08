@@ -337,7 +337,15 @@ class FleetOpsPermissionRequestFactory:
             ) from exc
 
         clauses = []
-        cwd = self._inventory.inventory.ssh.working_directory
+        working_directories = {
+            self._inventory.host(target_id).working_directory for target_id in target_ids
+        }
+        if len(working_directories) != 1:
+            raise CapabilityAnalysisError(
+                "working_directory_mismatch",
+                "Controlled Shell targets do not share one frozen working directory",
+            )
+        cwd = working_directories.pop()
         for batch in batches:
             batch_id = str(getattr(batch, "batch_id", ""))
             for step in getattr(batch, "write_steps", ()):
@@ -505,7 +513,6 @@ class FleetOpsPolicy:
         self,
         environment_id: str,
         *,
-        environment_kind: str | None = None,
         version: str = "fleetops-command-policy-v4",
         allowed_actor_ids: frozenset[str] | None = None,
         rules: tuple[CommandPolicyRule, ...] = (),
@@ -513,11 +520,6 @@ class FleetOpsPolicy:
         local_deny_matcher: "DenyPatternMatcher | None" = None,
     ) -> None:
         self._environment_id = environment_id
-        self._environment_kind = (
-            environment_kind
-            if environment_kind is not None
-            else ("production" if environment_id.lower().startswith("prod") else "test")
-        )
         self.version = version
         self._allowed_actor_ids = allowed_actor_ids
         self._rules = rules
@@ -562,8 +564,6 @@ class FleetOpsPolicy:
 
         if request.protocol is not CapabilityProtocol.CONTROLLED_SHELL:
             return self._deny("write_disabled", "Write capabilities are disabled")
-        if self._environment_kind != "test":
-            return self._deny("production_write_denied", "Production writes are denied")
         if any(
             clause.stage is not PlanStage.VERIFICATION
             for clause in request.clauses
@@ -623,8 +623,6 @@ class FleetOpsPolicy:
         )
 
     def _evaluate_local(self, request: PermissionRequest) -> PolicyDecision:
-        if self._environment_kind != "test":
-            return self._deny("production_write_denied", "Production writes are denied")
         clause = request.clauses[0]
         execution = request.local_execution
         if execution is None:
