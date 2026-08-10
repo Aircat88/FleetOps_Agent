@@ -322,7 +322,7 @@ session_id -> ActiveRun(run_id, cancellation, task)
 6. machine/credential 只显示非秘密摘要；
 7. 当前 SSH host identity 是 unverified，并给出准确风险提示。
 
-`doctor --online` 额外执行一个有界、低 token 的 Provider probe：先验证多个 text delta，再提供一个不执行的 `fleetops_doctor_echo` Tool spec 并要求 tool choice，验证分片参数能组成合法调用。输出 model、延迟和 streaming/tool-calling capability，不打印响应正文或凭据。Provider 不支持 `/models` 时不得把它误判为聊天不可用；以真实 Chat Completions stream probe 为准。
+`doctor --online` 额外执行一个有界、低 token 的 Provider probe：先验证多个 text delta，再提供一个不执行的 `fleetops_doctor_echo` Tool spec，以明确提示配合 `tool_choice=auto` 要求模型自主选择该 Tool，并验证分片参数能组成合法调用且终态为 `tool_calls`。不得使用 `tool_choice=required` 冒充通用能力检查：当前 DeepSeek `deepseek-v4-pro` 对强制模式返回 HTTP 400，但 production Agent 使用的 auto 模式可正常生成 ToolCall。DeepSeek 的 reasoning 和 Tool 参数共享 completion budget，probe 使用 256 token 的有界预算，避免低预算把 JSON 截断为 `length`。输出 model、延迟和 streaming/tool-calling capability，不打印响应正文或凭据。Provider 不支持 `/models` 时不得把它误判为聊天不可用；以真实 Chat Completions stream probe 为准。
 
 本阶段不建设交互式 Provider 市场或写配置向导。缺失配置时给出精确 `.env` 键和 `.env.example` 位置即可；这足以支持当前单一 OpenAI-compatible 产品边界，并避免在体验阶段引入新的秘密持久化系统。
 

@@ -21,7 +21,6 @@ class LLMSettings(BaseSettings):
     timeout_seconds: float = Field(default=60.0, gt=0)
     tool_calling: bool
     provider_structured_output: bool = False
-    streaming: bool = False
     context_window_tokens: int | None = Field(default=None, gt=0)
 
     @field_validator("model")

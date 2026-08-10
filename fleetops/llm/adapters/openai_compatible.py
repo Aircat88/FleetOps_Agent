@@ -15,12 +15,31 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import re
 import time
+from collections.abc import AsyncIterator
 from typing import Any
+from uuid import uuid4
 
 from fleetops.llm.errors import (
     LLMCallError,
     LLMErrorCategory,
     LLMErrorInfo,
+)
+from fleetops.llm.collector import collect_stream
+from fleetops.llm.events import (
+    LLMStreamEvent,
+    reasoning_delta,
+    reasoning_end,
+    reasoning_start,
+    response_finish,
+    response_start,
+    text_delta,
+    text_end,
+    text_start,
+    tool_call,
+    tool_input_delta,
+    tool_input_end,
+    tool_input_start,
+    usage_event,
 )
 from fleetops.llm.types import (
     FinishReason,
@@ -199,7 +218,7 @@ class OpenAICompatibleAdapter:
     def capabilities(self) -> ModelCapabilities:
         return self._capabilities
 
-    async def generate(self, request: LLMRequest) -> LLMResponse:
+    def _request_kwargs(self, request: LLMRequest) -> dict[str, Any]:
         if request.tools and not self._capabilities.tool_calling:
             raise LLMCallError(
                 LLMErrorInfo(
@@ -212,6 +231,7 @@ class OpenAICompatibleAdapter:
             "model": self._model,
             "messages": [_message_to_provider(item) for item in request.messages],
             "temperature": request.temperature,
+            "stream": True,
         }
         if request.max_output_tokens is not None:
             kwargs["max_tokens"] = request.max_output_tokens
@@ -229,51 +249,108 @@ class OpenAICompatibleAdapter:
             ]
             kwargs["tool_choice"] = request.tool_choice
 
-        started = self._clock()
+        return kwargs
+
+    async def stream(self, request: LLMRequest) -> AsyncIterator[LLMStreamEvent]:
+        kwargs = self._request_kwargs(request)
+        started_clock = self._clock()
+        started_at = datetime.now(timezone.utc)
+        provider_stream = None
         try:
-            response = await self._client.chat.completions.create(**kwargs)
-            choices = _get(response, "choices", ())
-            if not choices:
+            provider_stream = await self._client.chat.completions.create(**kwargs)
+            if not hasattr(provider_stream, "__aiter__"):
+                for event in self._events_from_full_response(
+                    provider_stream, started_at, started_clock
+                ):
+                    yield event
+                return
+
+            emitted_start = False
+            response_id = f"resp-{uuid4().hex}"
+            text_open = False
+            reasoning_open = False
+            finish_reason = FinishReason.UNKNOWN
+            usage = TokenUsage()
+            tools: dict[int, dict[str, Any]] = {}
+            async for chunk in provider_stream:
+                if not emitted_start:
+                    yield response_start(
+                        str(_get(chunk, "id", response_id) or response_id),
+                        str(_get(chunk, "model", self._model)),
+                        started_at,
+                    )
+                    emitted_start = True
+                raw_usage = _get(chunk, "usage")
+                if raw_usage is not None:
+                    usage = _token_usage(raw_usage)
+                for choice in _get(chunk, "choices", ()) or ():
+                    delta = _get(choice, "delta")
+                    content = _get(delta, "content")
+                    if isinstance(content, str) and content:
+                        if not text_open:
+                            yield text_start("text-0")
+                            text_open = True
+                        yield text_delta("text-0", content)
+                    reasoning = _get(delta, "reasoning_content")
+                    if isinstance(reasoning, str) and reasoning:
+                        if not reasoning_open:
+                            yield reasoning_start("reasoning-0")
+                            reasoning_open = True
+                        yield reasoning_delta("reasoning-0", reasoning)
+                    for raw_call in _get(delta, "tool_calls", ()) or ():
+                        index = int(_get(raw_call, "index", 0) or 0)
+                        state = tools.setdefault(
+                            index,
+                            {"id": None, "name": "", "arguments": [], "started": False},
+                        )
+                        call_id = _get(raw_call, "id")
+                        if call_id:
+                            state["id"] = str(call_id)
+                        function = _get(raw_call, "function")
+                        name_part = _get(function, "name")
+                        if name_part:
+                            state["name"] += str(name_part)
+                        arguments = _get(function, "arguments")
+                        if arguments:
+                            if not state["started"]:
+                                state["id"] = state["id"] or f"call-{index}"
+                                if not state["name"]:
+                                    raise ValueError("tool arguments arrived before tool name")
+                                yield tool_input_start(state["id"], state["name"])
+                                state["started"] = True
+                            state["arguments"].append(str(arguments))
+                            yield tool_input_delta(state["id"], str(arguments))
+                    raw_finish = _get(choice, "finish_reason")
+                    if raw_finish is not None:
+                        finish_reason = _finish_reason(raw_finish)
+            if not emitted_start:
                 raise LLMCallError(
                     LLMErrorInfo(
                         category=LLMErrorCategory.PROVIDER_ERROR,
-                        safe_message="Model provider returned no choices",
+                        safe_message="Model provider returned no stream events",
                         retryable=False,
                     )
                 )
-            choice = choices[0]
-            message = _get(choice, "message")
-            raw_calls = _get(message, "tool_calls", ()) or ()
-            tool_calls = tuple(
-                LLMToolCall(
-                    id=str(_get(call, "id")),
-                    name=str(_get(_get(call, "function"), "name")),
-                    arguments_json=str(
-                        _get(_get(call, "function"), "arguments", "")
-                    ),
-                )
-                for call in raw_calls
-            )
-            usage = _get(response, "usage")
-            input_tokens = int(_get(usage, "prompt_tokens", 0) or 0)
-            output_tokens = int(_get(usage, "completion_tokens", 0) or 0)
-            total = _get(usage, "total_tokens", None)
-            reasoning_text = _get(message, "reasoning_content")
-            return LLMResponse(
-                text=_get(message, "content"),
-                reasoning_text=(
-                    reasoning_text if isinstance(reasoning_text, str) else None
-                ),
-                tool_calls=tool_calls,
-                usage=TokenUsage(
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    total_tokens=int(total) if total is not None else None,
-                ),
-                finish_reason=_finish_reason(_get(choice, "finish_reason")),
-                model=str(_get(response, "model", self._model)),
-                latency_ms=max(0, int((self._clock() - started) * 1000)),
-                response_id=_get(response, "id"),
+            if text_open:
+                yield text_end("text-0")
+            if reasoning_open:
+                yield reasoning_end("reasoning-0")
+            for index in sorted(tools):
+                state = tools[index]
+                call_id = state["id"] or f"call-{index}"
+                name = state["name"]
+                if not name:
+                    raise ValueError("tool call ended without a name")
+                if not state["started"]:
+                    yield tool_input_start(call_id, name)
+                arguments_json = "".join(state["arguments"])
+                yield tool_input_end(call_id)
+                yield tool_call(call_id, name, arguments_json)
+            yield usage_event(usage)
+            yield response_finish(
+                finish_reason,
+                usage,
+                max(0, int((self._clock() - started_clock) * 1000)),
             )
         except asyncio.CancelledError:
             raise
@@ -281,3 +358,68 @@ class OpenAICompatibleAdapter:
             raise
         except Exception as exc:
             raise _map_error(exc) from exc
+        finally:
+            close = getattr(provider_stream, "aclose", None)
+            if close is not None:
+                await close()
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        return await collect_stream(self.stream(request))
+
+    def _events_from_full_response(
+        self, response: Any, started_at: datetime, started_clock: float
+    ) -> tuple[LLMStreamEvent, ...]:
+        choices = _get(response, "choices", ())
+        if not choices:
+            raise LLMCallError(
+                LLMErrorInfo(
+                    category=LLMErrorCategory.PROVIDER_ERROR,
+                    safe_message="Model provider returned no choices",
+                    retryable=False,
+                )
+            )
+        choice = choices[0]
+        message = _get(choice, "message")
+        events = [
+            response_start(
+                str(_get(response, "id") or f"resp-{uuid4().hex}"),
+                str(_get(response, "model", self._model)),
+                started_at,
+            )
+        ]
+        content = _get(message, "content")
+        if isinstance(content, str) and content:
+            events.extend((text_start("text-0"), text_delta("text-0", content), text_end("text-0")))
+        reasoning = _get(message, "reasoning_content")
+        if isinstance(reasoning, str) and reasoning:
+            events.extend((reasoning_start("reasoning-0"), reasoning_delta("reasoning-0", reasoning), reasoning_end("reasoning-0")))
+        for index, raw_call in enumerate(_get(message, "tool_calls", ()) or ()):
+            function = _get(raw_call, "function")
+            call_id = str(_get(raw_call, "id", f"call-{index}"))
+            name = str(_get(function, "name"))
+            arguments = str(_get(function, "arguments", ""))
+            events.append(tool_input_start(call_id, name))
+            if arguments:
+                events.append(tool_input_delta(call_id, arguments))
+            events.extend((tool_input_end(call_id), tool_call(call_id, name, arguments)))
+        usage = _token_usage(_get(response, "usage"))
+        events.append(usage_event(usage))
+        events.append(
+            response_finish(
+                _finish_reason(_get(choice, "finish_reason")),
+                usage,
+                max(0, int((self._clock() - started_clock) * 1000)),
+            )
+        )
+        return tuple(events)
+
+
+def _token_usage(value: Any) -> TokenUsage:
+    input_tokens = int(_get(value, "prompt_tokens", 0) or 0)
+    output_tokens = int(_get(value, "completion_tokens", 0) or 0)
+    total = _get(value, "total_tokens", None)
+    return TokenUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=int(total) if total is not None else None,
+    )

@@ -1,8 +1,10 @@
 """The single asynchronous LLM client protocol."""
 
+from collections.abc import AsyncIterator
 from typing import Protocol
 
-from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
+from fleetops.llm.events import LLMStreamEvent
+from fleetops.llm.types import LLMRequest, ModelCapabilities
 
 
 class LLMClient(Protocol):
@@ -12,5 +14,4 @@ class LLMClient(Protocol):
     @property
     def capabilities(self) -> ModelCapabilities: ...
 
-    async def generate(self, request: LLMRequest) -> LLMResponse: ...
-
+    def stream(self, request: LLMRequest) -> AsyncIterator[LLMStreamEvent]: ...

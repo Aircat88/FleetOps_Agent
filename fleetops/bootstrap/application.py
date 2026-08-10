@@ -8,6 +8,7 @@ from pathlib import Path
 from fleetops.agent_runtime.events import CompositeEventSink, EventSink
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agents.fleetops.agent import FleetOpsAgent
+from fleetops.agents.fleetops.active_runs import ActiveRunRegistry
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.session_service import (
@@ -263,6 +264,7 @@ def build_fleetops_application(
             session_revision=session_revision,
         )
 
+    active_runs = ActiveRunRegistry()
     sessions = FleetOpsSessionService(
         agent=agent,
         store=session_store,
@@ -271,6 +273,7 @@ def build_fleetops_application(
         default_workspace_root=default_workspace_root,
         artifacts=artifacts,
         inventory=inventory,
+        active_runs=active_runs,
     )
     session_expiry = SessionExpiryCoordinator(
         sessions,

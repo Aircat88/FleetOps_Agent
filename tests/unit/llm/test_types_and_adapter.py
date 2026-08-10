@@ -137,7 +137,10 @@ async def test_adapter_maps_chat_completions_without_repairing_arguments():
     assert response.response_id == "resp-1"
     call = completions.calls[0]
     assert call["model"] == "test-model"
+    assert call["stream"] is True
+    assert "stream_options" not in call
     assert call["max_tokens"] == 64
+    assert call["tool_choice"] == "auto"
     assert call["tools"][0]["function"]["parameters"] == {"type": "object"}
     assert "timestamp" not in call["messages"][0]
 

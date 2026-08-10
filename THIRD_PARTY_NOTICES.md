@@ -1,0 +1,34 @@
+# Third-Party Notices
+
+## OpenCode
+
+FleetOps Phase 5.5.1 behavior for streamed LLM event processing, prompt queueing,
+and interrupt handling was adapted from OpenCode commit
+`bc2d3df05f882dcc3291208e69881e625fd55c31`, including these source areas:
+
+- `packages/opencode/src/session/llm/ai-sdk.ts`
+- `packages/opencode/src/session/processor.ts`
+- `packages/opencode/src/cli/cmd/run/runtime.queue.ts`
+- `packages/opencode/src/cli/cmd/run/footer.ts`
+
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -7,6 +7,7 @@ from enum import StrEnum
 import json
 import os
 from pathlib import Path
+import asyncio
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponseStatus
 from fleetops.agents.fleetops.plan import TaskPlan, TaskPlanDecision
@@ -18,6 +19,7 @@ from fleetops.application.services.action_plan_service import (
 )
 from fleetops.bootstrap.application import FleetOpsApplication
 from fleetops.console.display import ConsoleIO, render_action_plan
+from fleetops.console.turn_queue import TurnQueue
 
 
 CONSOLE_ACTOR_ID = "fleetops-console"
@@ -55,102 +57,245 @@ class OperatorSession:
         self._machine_scope: tuple[str, ...] = ()
         self._history: list[ConversationEntry] = []
         self._cleanup_confirmation = False
+        self._turn_queue = TurnQueue()
+        self._awaiting_user_input = False
+        self._active_turn = False
+        self._close_on_exit = False
         self._workspace_root = str(
             getattr(application, "default_workspace_root", "")
         )
+        self._io.set_cancel_handler(self._cancel_current)
 
     async def run(self) -> ConsoleExit:
         self._io.heading("FleetOps Operator Console")
         self._io.line(
             "输入问题开始对话；/help 查看命令；/back 返回菜单；/quit 退出。"
         )
+        active: asyncio.Task[None] | None = None
+        input_task = asyncio.create_task(self._read_input())
         try:
             while True:
+                if active is None and not self._queue_blocked():
+                    queued = self._turn_queue.pop()
+                    if queued is not None:
+                        self._io.line(
+                            f"FleetOps> starting queued prompt ({self._turn_queue.size} remaining)"
+                        )
+                        active = asyncio.create_task(self._submit(queued.text))
+                        self._active_turn = True
+                waiting = {input_task}
+                if active is not None:
+                    waiting.add(active)
+                done, _ = await asyncio.wait(
+                    waiting, return_when=asyncio.FIRST_COMPLETED
+                )
+                if active is not None and active in done:
+                    try:
+                        active.result()
+                    except asyncio.CancelledError:
+                        await self._refresh_after_cancel()
+                        self._io.line("\nFleetOps> cancelled")
+                    active = None
+                    self._active_turn = False
+                if input_task not in done:
+                    continue
                 try:
-                    ws_label = f"[workspace: {self._workspace_root}] " if self._workspace_root else ""
-                    user_input = (await self._io.read(f"FleetOps> {ws_label}You> ")).strip()
+                    user_input = input_task.result()
                 except EOFError:
+                    await self._cancel_if_active(active)
                     return ConsoleExit.PROGRAM
+                input_task = asyncio.create_task(self._read_input())
                 if not user_input:
                     continue
-                if user_input in {"/quit", "/exit", "quit", "exit"}:
-                    return ConsoleExit.PROGRAM
-                if user_input == "/back":
-                    return ConsoleExit.MENU
-                if user_input == "/help":
-                    self._show_help()
+                if active is not None:
+                    exit_requested = await self._handle_active_input(user_input)
+                    if exit_requested:
+                        await self._cancel_if_active(active)
+                        return ConsoleExit.PROGRAM
                     continue
-                if user_input.startswith("/workspace"):
-                    await self._handle_workspace(user_input)
-                    continue
-                if user_input.startswith("/mode"):
-                    await self._handle_mode(user_input)
-                    continue
-                if user_input == "/machines":
-                    self._show_machines()
-                    continue
-                if user_input.startswith("/scope"):
-                    await self._handle_scope(user_input)
-                    continue
-                if user_input == "/approve-plan":
-                    await self._approve_task_plan()
-                    continue
-                if user_input == "/discuss-plan":
-                    await self._decide_task_plan(TaskPlanDecision.DISCUSS)
-                    continue
-                if user_input == "/reject-plan":
-                    await self._decide_task_plan(TaskPlanDecision.REJECT)
-                    continue
-                if user_input.startswith("/approve-step"):
-                    await self._handle_approve_step(user_input)
-                    continue
-                if user_input.startswith("/reject-step"):
-                    await self._handle_reject_step(user_input)
-                    continue
-                if user_input == "/history":
-                    self._show_history()
-                    continue
-                if user_input == "/session":
-                    await self._show_session()
-                    continue
-                if user_input == "/sessions":
-                    await self._list_sessions()
-                    continue
-                if user_input.startswith("/resume"):
-                    await self._resume_session(user_input)
-                    continue
-                if user_input == "/storage":
-                    await self._show_storage()
-                    continue
-                if user_input.startswith("/export"):
-                    await self._export_session(user_input)
-                    continue
-                if user_input == "/cleanup":
-                    await self._prepare_cleanup()
-                    continue
-                if user_input.startswith("/cleanup-confirm"):
-                    await self._confirm_cleanup(user_input)
-                    continue
-                if user_input == "/approve":
-                    await self._approve()
-                    continue
-                if user_input == "/deny":
-                    await self._deny()
-                    continue
-                if self._pending_approval is not None:
-                    self._io.line(
-                        "FleetOps> 当前精确计划正在等待决定，请输入 /approve 或 /deny。"
-                    )
-                    continue
-                if self._pending_task_plan is not None:
-                    self._io.line(
-                        "FleetOps> 当前 TaskPlan 正在等待决定，请使用 "
-                        "/approve-plan、/discuss-plan 或 /reject-plan。"
-                    )
-                    continue
-                await self._submit(user_input)
+                result = await self._handle_idle_input(user_input)
+                if isinstance(result, ConsoleExit):
+                    return result
+                if result is not None:
+                    active = asyncio.create_task(result)
+                    self._active_turn = True
         finally:
-            await self._close()
+            input_task.cancel()
+            await asyncio.gather(input_task, return_exceptions=True)
+            discarded = self._turn_queue.close()
+            if discarded:
+                self._io.line(
+                    f"FleetOps> discarded {len(discarded)} queued prompt(s) on exit"
+                )
+            if self._close_on_exit:
+                await self._close()
+            elif self._session_id is not None:
+                self._io.event(
+                    "console_detached",
+                    {"session_id": self._session_id, "revision": self._revision},
+                )
+
+    async def _read_input(self) -> str:
+        ws_label = f"[workspace: {self._workspace_root}] " if self._workspace_root else ""
+        return (await self._io.read(f"FleetOps> {ws_label}You> ")).strip()
+
+    async def _handle_active_input(self, value: str) -> bool:
+        if value in {"/quit", "/exit", "quit", "exit"}:
+            return True
+        if value == "/cancel":
+            await self._cancel_current()
+            return False
+        if value == "/queue":
+            self._show_queue()
+            return False
+        if value.startswith("/drop"):
+            self._drop_queue(value)
+            return False
+        if value.startswith("/"):
+            self._io.line("FleetOps> 当前 Run 活跃；可使用 /cancel、/queue 或 /drop <n>。")
+            return False
+        self._turn_queue.enqueue(value)
+        self._io.line(f"FleetOps> queued: {self._turn_queue.size}")
+        return False
+
+    async def _handle_idle_input(self, value: str):
+        if value in {"/quit", "/exit", "quit", "exit"}:
+            return ConsoleExit.PROGRAM
+        if value == "/back":
+            self._close_on_exit = True
+            return ConsoleExit.MENU
+        if value == "/cancel":
+            await self._cancel_current()
+        elif value == "/queue":
+            self._show_queue()
+        elif value.startswith("/drop"):
+            self._drop_queue(value)
+        elif value == "/help":
+            self._show_help()
+        elif value.startswith("/workspace"):
+            await self._handle_workspace(value)
+        elif value.startswith("/mode"):
+            await self._handle_mode(value)
+        elif value == "/machines":
+            self._show_machines()
+        elif value.startswith("/scope"):
+            await self._handle_scope(value)
+        elif value == "/approve-plan":
+            return self._approve_task_plan()
+        elif value == "/discuss-plan":
+            await self._decide_task_plan(TaskPlanDecision.DISCUSS)
+        elif value == "/reject-plan":
+            await self._decide_task_plan(TaskPlanDecision.REJECT)
+        elif value.startswith("/approve-step"):
+            await self._handle_approve_step(value)
+        elif value.startswith("/reject-step"):
+            await self._handle_reject_step(value)
+        elif value == "/history":
+            self._show_history()
+        elif value == "/session":
+            await self._show_session()
+        elif value == "/sessions":
+            await self._list_sessions()
+        elif value.startswith("/resume"):
+            await self._resume_session(value)
+        elif value == "/storage":
+            await self._show_storage()
+        elif value.startswith("/export"):
+            await self._export_session(value)
+        elif value == "/cleanup":
+            await self._prepare_cleanup()
+        elif value.startswith("/cleanup-confirm"):
+            await self._confirm_cleanup(value)
+        elif value == "/approve":
+            return self._approve()
+        elif value == "/deny":
+            await self._deny()
+        elif self._pending_approval is not None:
+            self._io.line("FleetOps> 当前精确计划正在等待决定，请输入 /approve 或 /deny。")
+        elif self._pending_task_plan is not None:
+            self._io.line(
+                "FleetOps> 当前 TaskPlan 正在等待决定，请使用 "
+                "/approve-plan、/discuss-plan 或 /reject-plan。"
+            )
+        else:
+            self._awaiting_user_input = False
+            return self._submit(value)
+        return None
+
+    def _queue_blocked(self) -> bool:
+        return bool(
+            self._pending_approval
+            or self._pending_task_plan
+            or self._awaiting_user_input
+        )
+
+    def toolbar_status(self) -> str:
+        if self._pending_approval or self._pending_task_plan:
+            state = "waiting for decision"
+        elif self._awaiting_user_input:
+            state = "waiting for input"
+        elif self._active_turn:
+            state = "running"
+        else:
+            state = "idle"
+        return f"{state} | queued: {self._turn_queue.size}"
+
+    async def _cancel_current(self) -> None:
+        if self._session_id is None:
+            try:
+                result = await self._application.sessions.cancel_actor_run(
+                    actor_id=self._actor_id
+                )
+                self._session_id = result.session_id
+                self._io.line("FleetOps> cancellation requested")
+            except SessionServiceError as exc:
+                if exc.code.value == "no_active_run":
+                    self._io.line("FleetOps> 当前没有活跃 Run。")
+                else:
+                    raise
+            return
+        try:
+            await self._application.sessions.cancel_run(
+                session_id=self._session_id, actor_id=self._actor_id
+            )
+            self._io.line("FleetOps> cancellation requested")
+        except SessionServiceError as exc:
+            if exc.code.value == "no_active_run":
+                self._io.line("FleetOps> 当前没有活跃 Run。")
+            else:
+                raise
+
+    async def _cancel_if_active(self, active: asyncio.Task[None] | None) -> None:
+        if active is None or active.done():
+            return
+        await self._cancel_current()
+        await asyncio.gather(active, return_exceptions=True)
+
+    async def _refresh_after_cancel(self) -> None:
+        if self._session_id is None:
+            return
+        metadata = await self._application.sessions.get_session(
+            session_id=self._session_id, actor_id=self._actor_id
+        )
+        self._revision = metadata.revision
+
+    def _show_queue(self) -> None:
+        if not self._turn_queue.items:
+            self._io.line("FleetOps> queue is empty")
+            return
+        for index, item in enumerate(self._turn_queue.items, start=1):
+            self._io.line(f"FleetOps> [{index}] {item.text}")
+
+    def _drop_queue(self, value: str) -> None:
+        parts = value.split()
+        if len(parts) != 2 or not parts[1].isdigit():
+            self._io.line("FleetOps> usage: /drop <n>")
+            return
+        removed = self._turn_queue.remove(int(parts[1]))
+        if removed is None:
+            self._io.line("FleetOps> queued item was not found")
+        else:
+            self._io.line(f"FleetOps> dropped: {removed.text}")
 
     async def _submit(self, user_input: str) -> None:
         self._history.append(ConversationEntry("You", user_input))
@@ -285,6 +430,7 @@ class OperatorSession:
             },
         )
         if response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
+            self._awaiting_user_input = True
             assert response.user_input_request is not None
             message = response.user_input_request.question
         elif response.status is FleetOpsResponseStatus.NEEDS_APPROVAL:
@@ -306,7 +452,8 @@ class OperatorSession:
             assert response.answer is not None
             message = response.answer
         self._history.append(ConversationEntry("FleetOps", message))
-        self._io.line(f"FleetOps> {message}")
+        if self._io.streamed_text(result.run_id) != message:
+            self._io.line(f"FleetOps> {message}")
         if response.change_ledger.changes:
             self._io.line(
                 "FleetOps> Change Ledger："
@@ -337,6 +484,9 @@ class OperatorSession:
 
     def _show_help(self) -> None:
         self._io.line("/history  打印本 Session 的用户可见对话历史")
+        self._io.line("/cancel  取消当前 Run")
+        self._io.line("/queue   查看尚未提交的本地队列")
+        self._io.line("/drop <n>  删除第 n 个队列项")
         self._io.line("/session  打印当前 Session 的安全元数据")
         self._io.line("/sessions  列出可恢复的持久 Session")
         self._io.line("/resume <session-id>  恢复已有 Session 与等待页面")

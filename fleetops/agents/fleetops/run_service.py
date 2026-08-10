@@ -10,6 +10,7 @@ from uuid import uuid4
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agent_runtime.workflow.types import RunOutcome
 from fleetops.agents.fleetops.agent import FleetOpsAgent, task_plan_approved_message
+from fleetops.agents.fleetops.active_runs import ActiveRunRegistry
 from fleetops.agents.fleetops.session_store import (
     MessageKind, MessageRecord, MessageRole, RunRecord, RunStatus,
     SessionPhase, SessionRecord, SessionStatus, SessionStore,
@@ -31,10 +32,12 @@ class PersistentRunCoordinator:
         agent: FleetOpsAgent,
         store: SessionStore,
         context_factory: Callable[[str, RunSpec, str, int, str], RunContext],
+        active_runs: ActiveRunRegistry,
     ) -> None:
         self._agent = agent
         self._store = store
         self._context_factory = context_factory
+        self._active_runs = active_runs
 
     async def execute(
         self,
@@ -65,6 +68,9 @@ class PersistentRunCoordinator:
             actor_id, spec, session.session_id, claimed.revision, run_id
         )
         context.workspace_root = session.workspace_root
+        self._active_runs.register(
+            session.session_id, run_id, actor_id, context.cancellation
+        )
         existing = await self._store.list_messages(session.session_id)
         history = _llm_messages(existing)
         if approved_plan is not None:
@@ -112,10 +118,21 @@ class PersistentRunCoordinator:
             )
             if not await self._store.finish_run(finished):
                 raise RuntimeError("Run terminal state could not be committed")
+            self._active_runs.unregister(session.session_id, run_id)
         except BaseException:
             await self._store.finish_run(
-                replace(run, status=RunStatus.INTERRUPTED, completed_at=datetime.now(timezone.utc))
+                replace(
+                    run,
+                    status=(
+                        RunStatus.CANCELLED
+                        if context.cancellation.is_cancelled
+                        else RunStatus.INTERRUPTED
+                    ),
+                    completed_at=datetime.now(timezone.utc),
+                )
             )
+            self._active_runs.unregister(session.session_id, run_id)
+            await self._restore_open_session(session.session_id)
             raise
 
         current = await self._store.get_session(session.session_id)
@@ -175,6 +192,9 @@ class PersistentRunCoordinator:
             actor_id, spec, session.session_id, claimed.revision, run_id
         )
         context.workspace_root = session.workspace_root
+        self._active_runs.register(
+            session.session_id, run_id, actor_id, context.cancellation
+        )
         state = FleetOpsAgentState(
             query=str(plan.validated_arguments.get("goal", plan.tool_name)),
             environment_id=session.environment_id,
@@ -202,14 +222,21 @@ class PersistentRunCoordinator:
             )
             if not await self._store.finish_run(finished):
                 raise RuntimeError("Run terminal state could not be committed")
+            self._active_runs.unregister(session.session_id, run_id)
         except BaseException:
             await self._store.finish_run(
                 replace(
                     run,
-                    status=RunStatus.INTERRUPTED,
+                    status=(
+                        RunStatus.CANCELLED
+                        if context.cancellation.is_cancelled
+                        else RunStatus.INTERRUPTED
+                    ),
                     completed_at=datetime.now(timezone.utc),
                 )
             )
+            self._active_runs.unregister(session.session_id, run_id)
+            await self._restore_open_session(session.session_id)
             raise
         current = await self._store.get_session(session.session_id)
         assert current is not None
@@ -249,6 +276,20 @@ class PersistentRunCoordinator:
                 tail_start_message_id=None,
                 created_at=datetime.now(timezone.utc),
             )
+        )
+
+    async def _restore_open_session(self, session_id: str) -> None:
+        current = await self._store.get_session(session_id)
+        if current is None or current.status is not SessionStatus.RUNNING:
+            return
+        updated = replace(
+            current,
+            status=SessionStatus.OPEN,
+            revision=current.revision + 1,
+            updated_at=datetime.now(timezone.utc),
+        )
+        await self._store.compare_and_set_session(
+            updated, expected_revision=current.revision
         )
 
 

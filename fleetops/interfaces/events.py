@@ -68,6 +68,31 @@ class ProgressUpdated(ProductEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TextDelta(ProductEvent):
+    event_type: ClassVar[str] = "text_delta"
+    block_id: str
+    text: str
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {"block_id": self.block_id, "text": self.text}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolInputStatus(ProductEvent):
+    event_type: ClassVar[str] = "tool_input_status"
+    call_id: str
+    tool_name: str | None
+    status: str
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {
+            "call_id": self.call_id,
+            "tool_name": self.tool_name,
+            "status": self.status,
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RetryWaitStarted(ProductEvent):
     event_type: ClassVar[str] = "retry_wait_started"
     category: str
@@ -192,6 +217,30 @@ class RuntimeProductEventProjector:
                 **common,
                 stage="model",
                 message="正在调用模型",
+            )
+        if event.type is RuntimeEventType.LLM_TEXT_DELTA:
+            block_id = event.payload.get("block_id")
+            text = event.payload.get("text")
+            if not isinstance(block_id, str) or not isinstance(text, str):
+                return None
+            return TextDelta(**common, block_id=block_id, text=text)
+        if event.type in {
+            RuntimeEventType.LLM_TOOL_INPUT_STARTED,
+            RuntimeEventType.LLM_TOOL_INPUT_COMPLETED,
+        }:
+            call_id = event.payload.get("call_id")
+            name = event.payload.get("tool_name")
+            if not isinstance(call_id, str):
+                return None
+            return ToolInputStatus(
+                **common,
+                call_id=call_id,
+                tool_name=name if isinstance(name, str) else None,
+                status=(
+                    "collecting"
+                    if event.type is RuntimeEventType.LLM_TOOL_INPUT_STARTED
+                    else "ready"
+                ),
             )
         if event.type is RuntimeEventType.TOOL_STARTED:
             name = event.payload.get("tool_name")

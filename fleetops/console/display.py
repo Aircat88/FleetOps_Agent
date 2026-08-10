@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from collections.abc import Awaitable
 from typing import Callable, TextIO
 
 from fleetops.agent_runtime.events import RuntimeEvent
@@ -21,9 +22,14 @@ from fleetops.interfaces.events import (
     ProductEvent,
     ProgressUpdated,
     RetryWaitStarted,
+    TurnCompleted,
+    TextDelta,
+    ToolInputStatus,
     UserInputRequested,
 )
 from fleetops.llm.client import LLMClient
+from fleetops.llm.collector import LLMStreamCollector, collect_stream
+from fleetops.llm.events import LLMStreamEvent
 from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
 from fleetops.console.transcript import SessionTranscript
 from fleetops.tools.builtin.linux_execute_controlled_commands import (
@@ -38,23 +44,56 @@ class ConsoleIO:
         *,
         input_fn: Callable[[str], str] | None = None,
         transcript: SessionTranscript | None = None,
+        async_input_fn: Callable[[str], Awaitable[str]] | None = None,
+        cancel_handler_setter: Callable[
+            [Callable[[], Awaitable[None]]], None
+        ]
+        | None = None,
     ) -> None:
         self.stream = stream
         self._input = input if input_fn is None else input_fn
         self._transcript = transcript
+        self._async_input = async_input_fn
+        self._cancel_handler_setter = cancel_handler_setter
+        self._latest_llm_text: dict[str, str] = {}
 
     @property
     def transcript_path(self) -> str | None:
         return str(self._transcript.path) if self._transcript is not None else None
 
     async def read(self, prompt: str) -> str:
-        value = await asyncio.to_thread(self._input, prompt)
+        value = (
+            await self._async_input(prompt)
+            if self._async_input is not None
+            else await asyncio.to_thread(self._input, prompt)
+        )
         self.event("console_input", {"prompt": prompt, "value": value})
         return value
+
+    def set_cancel_handler(
+        self, handler: Callable[[], Awaitable[None]]
+    ) -> None:
+        if self._cancel_handler_setter is not None:
+            self._cancel_handler_setter(handler)
+
+    def start_llm_text(self, run_id: str) -> None:
+        self._latest_llm_text[run_id] = ""
+
+    def append_llm_text(self, run_id: str, value: str) -> bool:
+        first = not self._latest_llm_text.get(run_id)
+        self._latest_llm_text[run_id] = self._latest_llm_text.get(run_id, "") + value
+        return first
+
+    def streamed_text(self, run_id: str) -> str:
+        return self._latest_llm_text.get(run_id, "")
 
     def line(self, value: str = "") -> None:
         print(value, file=self.stream, flush=True)
         self.event("console_output", {"value": value})
+
+    def write(self, value: str) -> None:
+        print(value, file=self.stream, end="", flush=True)
+        self.event("console_output_delta", {"value": value})
 
     def event(self, event: str, data: dict[str, object]) -> None:
         if self._transcript is not None:
@@ -159,18 +198,23 @@ class ObservedLLM:
     def capabilities(self) -> ModelCapabilities:
         return self._inner.capabilities
 
-    async def generate(self, request: LLMRequest) -> LLMResponse:
+    async def stream(self, request: LLMRequest):
         self._trace.observe_request(request)
+        collector = LLMStreamCollector()
         try:
-            response = await self._inner.generate(request)
+            async for event in self._inner.stream(request):
+                collector.accept(event)
+                yield event
         except asyncio.CancelledError as exc:
             self._trace.observe_error(exc)
             raise
         except Exception as exc:
             self._trace.observe_error(exc)
             raise
-        self._trace.observe_response(response)
-        return response
+        self._trace.observe_response(collector.finish())
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        return await collect_stream(self.stream(request))
 
 
 class ConsoleRuntimeEventSink:
@@ -208,8 +252,28 @@ class ConsoleProductEventSink:
         if self._transcript is not None:
             self._transcript.record("product_event", {"event": event.to_dict()})
         if isinstance(event, ProgressUpdated):
-            suffix = f"：{event.capability_name}" if event.capability_name else ""
-            self._io.line(f"FleetOps> {event.message}{suffix}…")
+            if event.stage == "model":
+                self._io.start_llm_text(event.run_id)
+            if event.stage == "capability" and event.capability_name:
+                self._io.line(
+                    f"FleetOps> tool: {event.capability_name} [running]"
+                )
+            else:
+                suffix = f"：{event.capability_name}" if event.capability_name else ""
+                self._io.line(f"FleetOps> {event.message}{suffix}…")
+        elif isinstance(event, TextDelta):
+            if self._io.append_llm_text(event.run_id, event.text):
+                self._io.write("FleetOps> ")
+            self._io.write(event.text)
+        elif isinstance(event, ToolInputStatus):
+            if event.status == "collecting":
+                self._io.line(
+                    f"\nFleetOps> tool: {event.tool_name or event.call_id} [preparing]"
+                )
+        elif isinstance(event, TurnCompleted):
+            if self._io.streamed_text(event.run_id):
+                self._io.line()
+            self._io.line(f"FleetOps> {event.status}")
         elif isinstance(event, RetryWaitStarted):
             self._io.line(
                 f"FleetOps> 模型暂时不可用，{event.delay_seconds:g} 秒后重试"
@@ -238,8 +302,14 @@ class ConsoleProductEventSink:
                 )
             elif event.kind == "action_step_completed":
                 self._io.line(f"FleetOps> 写入步骤完成{suffix}")
-        elif isinstance(event, CapabilityCompleted) and event.evidence_refs:
-            self._io.line(f"FleetOps> Evidence：{', '.join(event.evidence_refs)}")
+        elif isinstance(event, CapabilityCompleted):
+            self._io.line(
+                f"FleetOps> tool: {event.capability_name} [{event.status}]"
+            )
+            if event.evidence_refs:
+                self._io.line(
+                    f"FleetOps> Evidence：{', '.join(event.evidence_refs)}"
+                )
 
 
 def render_action_plan(

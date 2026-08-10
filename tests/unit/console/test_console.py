@@ -22,7 +22,7 @@ from fleetops.application.services.action_plan_service import (
     StepApproval,
     StepApprovalStatus,
 )
-from fleetops.console.cli import PROGRAM_NAME, _parser, _startup_menu
+from fleetops.console.cli import PROGRAM_NAME, _parser
 from fleetops.console.display import ConsoleIO, ConsoleTracePrinter, ObservedLLM, render_action_plan
 from fleetops.console.session import CONSOLE_ACTOR_ID, ConsoleExit, OperatorSession
 from fleetops.console.transcript import SessionTranscript
@@ -243,15 +243,13 @@ def test_console_actor_is_the_only_demo_policy_actor():
     assert policy.allowed_actor_ids == frozenset({CONSOLE_ACTOR_ID})
 
 
-def test_startup_menu_toggles_debug_and_can_exit():
-    stream = StringIO()
-    choices = iter(("2", "1"))
-    assert (
-        _startup_menu(stream=stream, input_fn=lambda _: next(choices)) is True
-    )
-    assert "1：开始对话" in stream.getvalue()
-    assert "2：调试模式：true" in stream.getvalue()
-    assert _startup_menu(stream=StringIO(), input_fn=lambda _: "3") is None
+def test_debug_and_doctor_are_explicit_cli_options():
+    parser = _parser()
+    assert parser.parse_args(["--debug"]).debug is True
+    doctor = parser.parse_args(["doctor", "--online", "--environment", "demo"])
+    assert doctor.command == "doctor"
+    assert doctor.online is True
+    assert doctor.doctor_environment == "demo"
 
 
 def test_action_plan_renderer_shows_exact_frozen_plan():

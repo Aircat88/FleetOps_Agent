@@ -12,10 +12,12 @@ from secrets import token_urlsafe
 
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agents.fleetops.agent import FleetOpsAgent
+from fleetops.agents.fleetops.active_runs import ActiveRunRegistry
 from fleetops.agents.fleetops.plan import TaskPlanDecision
 from fleetops.agents.fleetops.run_service import PersistentRunCoordinator
 from fleetops.agents.fleetops.session_schemas import (
     SessionApprovalUpdate,
+    SessionCancelResult,
     SessionErrorCode,
     SessionMetadata,
     SessionResumeResult,
@@ -45,13 +47,18 @@ class PersistentFleetOpsSessionService:
         default_workspace_root: Path,
         artifacts: ArtifactStore,
         inventory: InventoryService,
+        active_runs: ActiveRunRegistry | None = None,
         idle_ttl: timedelta = timedelta(minutes=30),
     ) -> None:
         self._store = store
         self._agent = agent
         self._run_spec_factory = run_spec_factory
+        self._active_runs = active_runs or ActiveRunRegistry()
         self._runs = PersistentRunCoordinator(
-            agent=agent, store=store, context_factory=context_factory
+            agent=agent,
+            store=store,
+            context_factory=context_factory,
+            active_runs=self._active_runs,
         )
         self._workspace = default_workspace_root.resolve()
         self._artifacts = artifacts
@@ -63,7 +70,26 @@ class PersistentFleetOpsSessionService:
         self._accepting = False
 
     async def cancel_active_runs(self) -> None:
-        return None
+        await self._active_runs.cancel_all()
+
+    async def cancel_run(
+        self, *, session_id: str, actor_id: str
+    ) -> SessionCancelResult:
+        await self._require(session_id, actor_id, None)
+        active = self._active_runs.cancel(session_id)
+        if active is None:
+            raise SessionServiceError(SessionErrorCode.NO_ACTIVE_RUN)
+        return SessionCancelResult(
+            session_id=session_id, run_id=active.run_id, cancelled=True
+        )
+
+    async def cancel_actor_run(self, *, actor_id: str) -> SessionCancelResult:
+        active = self._active_runs.cancel_actor_run(actor_id)
+        if active is None:
+            raise SessionServiceError(SessionErrorCode.NO_ACTIVE_RUN)
+        return SessionCancelResult(
+            session_id=active.session_id, run_id=active.run_id, cancelled=True
+        )
 
     async def start_session(
         self,

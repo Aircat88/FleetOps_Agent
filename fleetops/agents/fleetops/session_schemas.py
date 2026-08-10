@@ -25,6 +25,7 @@ class SessionErrorCode(StrEnum):
     APPROVAL_REQUIRED = "session_approval_required"
     APPROVAL_MISMATCH = "session_approval_mismatch"
     UNAVAILABLE = "application_shutting_down"
+    NO_ACTIVE_RUN = "no_active_run"
 
 
 _SAFE_ERROR_MESSAGES = {
@@ -40,6 +41,7 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.APPROVAL_REQUIRED: "Session is waiting for typed approval",
     SessionErrorCode.APPROVAL_MISMATCH: "Approval does not match the pending action plan",
     SessionErrorCode.UNAVAILABLE: "Application is shutting down",
+    SessionErrorCode.NO_ACTIVE_RUN: "Session has no active run",
 }
 
 
@@ -57,6 +59,14 @@ class SessionTurnResult(BaseModel):
     run_id: str = Field(min_length=1)
     session_status: SessionStatus
     response: FleetOpsResponse
+
+
+class SessionCancelResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    session_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    cancelled: bool = True
 
 
 class SessionApprovalUpdate(BaseModel):

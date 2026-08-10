@@ -16,6 +16,8 @@ from fleetops.agent_runtime.run_context import RunContext
 from fleetops.agent_runtime.workflow.types import NodeResult
 from fleetops.context.protocol_sanitizer import sanitize_tool_protocol
 from fleetops.llm.client import LLMClient
+from fleetops.llm.collector import LLMStreamCollector
+from fleetops.llm.events import LLMStreamEventType
 from fleetops.llm.errors import LLMCallError
 from fleetops.llm.retry import LLMRetryPolicy
 from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
@@ -89,8 +91,8 @@ class NodeContext:
                     self.provider_timeout_seconds,
                     deadline_timeout,
                 )
-                response = await asyncio.wait_for(
-                    self._llm.generate(request), timeout=timeout
+                response, streamed_content = await self._consume_stream(
+                    request, timeout=timeout
                 )
             except asyncio.CancelledError:
                 raise
@@ -109,7 +111,12 @@ class NodeContext:
                 raise ModelRetryExhausted from exc
             except LLMCallError as exc:
                 retry_number = attempt
-                delay = self._llm_retry.delay_for(exc.info, retry_number)
+                streamed_content = bool(getattr(exc, "streamed_content", False))
+                delay = (
+                    None
+                    if streamed_content
+                    else self._llm_retry.delay_for(exc.info, retry_number)
+                )
                 deadline_blocked = (
                     delay is not None and delay > self._retry_wait_available()
                 )
@@ -153,6 +160,51 @@ class NodeContext:
                 raise
             await self._emit_llm_completed(response, token_count, over_budget=False)
             return response
+
+    async def _consume_stream(
+        self, request: LLMRequest, *, timeout: float
+    ) -> tuple[LLMResponse, bool]:
+        stream = self._llm.stream(request)
+        collector = LLMStreamCollector()
+        streamed_content = False
+        tool_names: dict[str, str] = {}
+        try:
+            async with asyncio.timeout(timeout):
+                async for event in stream:
+                    self.run.cancellation.raise_if_cancelled()
+                    self.run.budget.check_wall_time()
+                    collector.accept(event)
+                    if event.type is LLMStreamEventType.TEXT_DELTA:
+                        streamed_content = True
+                        await self.run.events.emit(
+                            RuntimeEventType.LLM_TEXT_DELTA,
+                            {"block_id": event.block_id, "text": event.text},
+                        )
+                    elif event.type is LLMStreamEventType.TOOL_INPUT_START:
+                        streamed_content = True
+                        assert event.call_id is not None and event.name is not None
+                        tool_names[event.call_id] = event.name
+                        await self.run.events.emit(
+                            RuntimeEventType.LLM_TOOL_INPUT_STARTED,
+                            {"call_id": event.call_id, "tool_name": event.name},
+                        )
+                    elif event.type is LLMStreamEventType.TOOL_INPUT_END:
+                        await self.run.events.emit(
+                            RuntimeEventType.LLM_TOOL_INPUT_COMPLETED,
+                            {
+                                "call_id": event.call_id,
+                                "tool_name": tool_names.get(event.call_id or ""),
+                            },
+                        )
+            return collector.finish(), streamed_content
+        except LLMCallError as exc:
+            if streamed_content:
+                setattr(exc, "streamed_content", True)
+            raise
+        finally:
+            close = getattr(stream, "aclose", None)
+            if close is not None:
+                await close()
 
     async def _wait_for_retry(self, delay: float) -> None:
         run = self.run

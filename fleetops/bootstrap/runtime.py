@@ -58,7 +58,7 @@ def build_llm_client(settings: LLMSettings) -> LLMClient:
     capabilities = ModelCapabilities(
         tool_calling=settings.tool_calling,
         provider_structured_output=settings.provider_structured_output,
-        streaming=settings.streaming,
+        streaming=True,
         context_window_tokens=settings.context_window_tokens,
     )
     client = AsyncOpenAI(

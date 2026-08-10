@@ -21,6 +21,8 @@ from fleetops.console.display import (
     ObservedLLM,
 )
 from fleetops.console.session import ConsoleExit, OperatorSession
+from fleetops.console.doctor import render_doctor, run_doctor
+from fleetops.bootstrap.preflight import run_preflight
 from fleetops.console.transcript import SessionTranscript
 from fleetops.security.redaction import SecretRedactor
 
@@ -34,40 +36,18 @@ def _parser() -> argparse.ArgumentParser:
         description="Start the FleetOps Operator Console.",
     )
     parser.add_argument("--environment", default="demo")
+    parser.add_argument("--debug", action="store_true")
     parser.add_argument(
         "--transcript-dir",
         type=Path,
         default=Path("conversation_history"),
         help="Directory for one detailed JSONL transcript per Console Session.",
     )
+    commands = parser.add_subparsers(dest="command")
+    doctor = commands.add_parser("doctor", help="Validate configuration and capabilities.")
+    doctor.add_argument("--online", action="store_true")
+    doctor.add_argument("--environment", dest="doctor_environment")
     return parser
-
-
-def _startup_menu(
-    *,
-    debug: bool = False,
-    stream: TextIO = sys.stdout,
-    input_fn: Callable[[str], str] | None = None,
-) -> bool | None:
-    """Return the selected debug mode, or None when the user exits."""
-
-    read = input if input_fn is None else input_fn
-    while True:
-        print("\nFleetOps Operator Console", file=stream)
-        print("1：开始对话", file=stream)
-        print(f"2：调试模式：{str(debug).lower()}", file=stream)
-        print("3：退出", file=stream, flush=True)
-        try:
-            choice = read("请选择> ").strip()
-        except EOFError:
-            return None
-        if choice == "1":
-            return debug
-        if choice == "2":
-            debug = not debug
-            continue
-        if choice == "3":
-            return None
 
 
 async def _interactive(
@@ -79,13 +59,26 @@ async def _interactive(
 ) -> ConsoleExit:
     settings = LLMSettings()
     redactor = SecretRedactor((settings.api_key.get_secret_value(),))
+    terminal = None
+    if input_fn is None:
+        from fleetops.console.terminal import AsyncConsoleTerminal
+
+        terminal = AsyncConsoleTerminal()
     transcript = SessionTranscript(
         args.transcript_dir,
         environment_id=args.environment,
         debug=debug,
         redactor=redactor,
     )
-    io = ConsoleIO(stream, input_fn=input_fn, transcript=transcript)
+    io = ConsoleIO(
+        stream,
+        input_fn=input_fn,
+        transcript=transcript,
+        async_input_fn=terminal.prompt if terminal is not None else None,
+        cancel_handler_setter=(
+            terminal.set_cancel_handler if terminal is not None else None
+        ),
+    )
     trace = ConsoleTracePrinter(io, debug=debug, transcript=transcript)
     io.line(f"FleetOps> 本次完整会话记录：{transcript.path}")
     application = None
@@ -121,11 +114,14 @@ async def _interactive(
                 "请勿在共享终端中暴露敏感信息。"
             )
         trace.show_tool_specs(application)
-        result = await OperatorSession(
+        operator = OperatorSession(
             application,
             io,
             environment_id=args.environment,
-        ).run()
+        )
+        if terminal is not None:
+            terminal.set_status_provider(operator.toolbar_status)
+        result = await operator.run()
         finish_status = result.value
         return result
     except asyncio.CancelledError:
@@ -163,16 +159,32 @@ async def _interactive(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    debug = False
     try:
-        while True:
-            selected = _startup_menu(debug=debug)
-            if selected is None:
-                return 0
-            debug = selected
-            result = asyncio.run(_interactive(args, debug=debug))
-            if result is ConsoleExit.PROGRAM:
-                return 0
+        if args.command == "doctor":
+            environment = args.doctor_environment or args.environment
+            report = asyncio.run(run_doctor(environment, online=args.online))
+            render_doctor(report, sys.stdout)
+            return 0 if report.ok else 2
+        report = run_preflight(args.environment)
+        if not report.ok:
+            render_doctor(report, sys.stderr)
+            return 2
+        print(
+            "FleetOps preflight | "
+            f"environment={args.environment} | model={report.model} | "
+            f"workspace={report.workspace_root} | mode=approval_required | "
+            "ssh_host_identity=unverified",
+            file=sys.stdout,
+        )
+        if not sys.stdin.isatty():
+            print(
+                "FleetOps Operator Console requires an interactive terminal. "
+                "Use scripts/smoke_phase55_real_provider.ps1 for scripted smoke.",
+                file=sys.stderr,
+            )
+            return 2
+        asyncio.run(_interactive(args, debug=args.debug))
+        return 0
     except KeyboardInterrupt:
         print("\nFleetOps Operator Console interrupted by user.", file=sys.stderr)
         return 130
