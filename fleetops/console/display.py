@@ -88,12 +88,22 @@ class ConsoleIO:
         return self._latest_llm_text.get(run_id, "")
 
     def line(self, value: str = "") -> None:
-        print(value, file=self.stream, flush=True)
+        print(self._display_text(value), file=self.stream, flush=True)
         self.event("console_output", {"value": value})
 
     def write(self, value: str) -> None:
-        print(value, file=self.stream, end="", flush=True)
+        print(self._display_text(value), file=self.stream, end="", flush=True)
         self.event("console_output_delta", {"value": value})
+
+    def _display_text(self, value: str) -> str:
+        encoding = getattr(self.stream, "encoding", None)
+        if not encoding:
+            return value
+        try:
+            value.encode(encoding)
+        except UnicodeEncodeError:
+            return value.encode(encoding, errors="replace").decode(encoding)
+        return value
 
     def event(self, event: str, data: dict[str, object]) -> None:
         if self._transcript is not None:

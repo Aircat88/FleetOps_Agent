@@ -80,13 +80,11 @@ async def test_full_auto_coding_executes_only_the_frozen_workspace_plan(tmp_path
             {
                 "goal": "create result.txt",
                 "revision": 1,
-                "workspace_root": str(workspace),
-                "machine_scope": [],
                 "steps": [
                     {
                         "step_id": "create-result",
                         "title": "Create result",
-                        "operation_family": "workspace.create",
+                        "operation_family": "create_file",
                         "files": ["result.txt"],
                         "machine_ids": [],
                         "effect_class": "write",
@@ -125,11 +123,15 @@ async def test_full_auto_coding_executes_only_the_frozen_workspace_plan(tmp_path
             mode=SessionMode.FULL_AUTO,
         )
         calls = await application.session_store.list_tool_calls(turn.session_id)
+        plan = await application.session_store.get_task_plan(turn.session_id)
     finally:
         await application.close()
 
     assert turn.response.status is FleetOpsResponseStatus.ANSWERED
     assert (workspace / "result.txt").read_text(encoding="utf-8") == "phase5\n"
     assert [item.status.value for item in calls] == ["completed", "completed"]
+    assert plan is not None
+    assert plan.workspace_root == str(workspace)
+    assert plan.machine_scope == ()
     assert turn.response.change_ledger.files == ("result.txt",)
     assert turn.response.change_ledger.lines_added == 1

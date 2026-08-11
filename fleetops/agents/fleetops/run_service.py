@@ -25,6 +25,14 @@ from fleetops.application.services.action_plan_service import (
 )
 
 
+_CANCELLED_ASSISTANT_CONTENT = (
+    "[This request was cancelled by the user and must not be continued.]"
+)
+_CANCELLED_ASSISTANT_PROTOCOL = {
+    "error": {"code": "run_cancelled", "name": "RunCancelledError"}
+}
+
+
 class PersistentRunCoordinator:
     def __init__(
         self,
@@ -120,17 +128,23 @@ class PersistentRunCoordinator:
                 raise RuntimeError("Run terminal state could not be committed")
             self._active_runs.unregister(session.session_id, run_id)
         except BaseException:
+            cancelled = context.cancellation.is_cancelled
             await self._store.finish_run(
                 replace(
                     run,
                     status=(
                         RunStatus.CANCELLED
-                        if context.cancellation.is_cancelled
+                        if cancelled
                         else RunStatus.INTERRUPTED
                     ),
                     completed_at=datetime.now(timezone.utc),
+                    cancel_reason="user_requested" if cancelled else None,
                 )
             )
+            if cancelled:
+                await self._append_cancelled_assistant_message(
+                    session.session_id, run_id
+                )
             self._active_runs.unregister(session.session_id, run_id)
             await self._restore_open_session(session.session_id)
             raise
@@ -224,17 +238,23 @@ class PersistentRunCoordinator:
                 raise RuntimeError("Run terminal state could not be committed")
             self._active_runs.unregister(session.session_id, run_id)
         except BaseException:
+            cancelled = context.cancellation.is_cancelled
             await self._store.finish_run(
                 replace(
                     run,
                     status=(
                         RunStatus.CANCELLED
-                        if context.cancellation.is_cancelled
+                        if cancelled
                         else RunStatus.INTERRUPTED
                     ),
                     completed_at=datetime.now(timezone.utc),
+                    cancel_reason="user_requested" if cancelled else None,
                 )
             )
+            if cancelled:
+                await self._append_cancelled_assistant_message(
+                    session.session_id, run_id
+                )
             self._active_runs.unregister(session.session_id, run_id)
             await self._restore_open_session(session.session_id)
             raise
@@ -271,6 +291,27 @@ class PersistentRunCoordinator:
                 kind=MessageKind.TEXT,
                 content=content,
                 protocol={},
+                coverage_start_message_id=None,
+                coverage_end_message_id=None,
+                tail_start_message_id=None,
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+
+    async def _append_cancelled_assistant_message(
+        self, session_id: str, run_id: str
+    ) -> None:
+        sequence = len(await self._store.list_messages(session_id)) + 1
+        await self._store.append_message(
+            MessageRecord(
+                message_id=f"m-{uuid4().hex}",
+                session_id=session_id,
+                run_id=run_id,
+                sequence=sequence,
+                role=MessageRole.ASSISTANT,
+                kind=MessageKind.TEXT,
+                content=_CANCELLED_ASSISTANT_CONTENT,
+                protocol=_CANCELLED_ASSISTANT_PROTOCOL,
                 coverage_start_message_id=None,
                 coverage_end_message_id=None,
                 tail_start_message_id=None,

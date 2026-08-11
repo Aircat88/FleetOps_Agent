@@ -115,8 +115,6 @@ async def test_default_mode_resumes_the_persisted_action_plan_after_approval(tmp
             {
                 "goal": "create answer.txt",
                 "revision": 1,
-                "workspace_root": str(workspace),
-                "machine_scope": [],
                 "steps": [
                     {
                         "step_id": "create-answer",

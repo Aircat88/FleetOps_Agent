@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timedelta, timezone
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -375,6 +375,18 @@ async def test_debug_observer_prints_real_llm_boundary():
     assert "LLM REQUEST #1" in output
     assert '"content": "hello"' in output
     assert "LLM RESPONSE #1" in output
+
+
+def test_console_replaces_unencodable_terminal_text_without_failing_the_run():
+    target = BytesIO()
+    stream = TextIOWrapper(target, encoding="ascii", errors="strict")
+    io = ConsoleIO(stream)
+
+    io.write("done ✅")
+    io.line(" verified")
+    stream.flush()
+
+    assert target.getvalue().decode("ascii").splitlines() == ["done ? verified"]
 
 
 @pytest.mark.asyncio

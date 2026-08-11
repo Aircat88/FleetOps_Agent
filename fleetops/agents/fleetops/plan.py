@@ -28,7 +28,11 @@ class TaskPlanStep(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     step_id: str = Field(min_length=1, max_length=128)
     title: str = Field(min_length=1, max_length=500)
-    operation_family: str = Field(min_length=1, max_length=128)
+    operation_family: str = Field(
+        min_length=1,
+        max_length=128,
+        description="Target tool name or its documented operation family.",
+    )
     files: tuple[str, ...] = ()
     machine_ids: tuple[str, ...] = ()
     known_command: str | None = Field(default=None, max_length=4096)
@@ -80,6 +84,7 @@ def compare_plan_materials(
     machine_ids: tuple[str, ...],
     files: tuple[str, ...],
     operation_family: str,
+    operation_aliases: tuple[str, ...] = (),
 ) -> PlanDeviation:
     reasons = []
     if workspace_root != plan.workspace_root:
@@ -90,7 +95,7 @@ def compare_plan_materials(
     if not set(files).issubset(allowed_files):
         reasons.append("file_scope_expanded")
     allowed_families = {step.operation_family for step in plan.steps}
-    if operation_family not in allowed_families:
+    if not ({operation_family, *operation_aliases} & allowed_families):
         reasons.append("operation_family_changed")
     return PlanDeviation(material=bool(reasons), reasons=tuple(reasons))
 

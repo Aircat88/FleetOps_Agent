@@ -45,12 +45,16 @@ class FleetOpsSessionToolAuthorizer:
             machine_ids=target_ids,
             files=paths,
             operation_family=definition.operation_family,
+            operation_aliases=(definition.name,),
         )
         if deviation.material:
             return SessionAuthorizationDecision.REPLAN
         matching = tuple(
             step for step in plan.steps
-            if step.operation_family == definition.operation_family
+            if step.operation_family in {
+                definition.operation_family,
+                definition.name,
+            }
             and set(paths).issubset(step.files)
             and set(target_ids).issubset(step.machine_ids or plan.machine_scope)
         )

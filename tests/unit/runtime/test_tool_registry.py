@@ -68,6 +68,12 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
         assert registration.definition.name == registration.tool.name == name
         assert registration.definition.input_model.model_json_schema()["type"] == "object"
 
+    present_plan_schema = registry.resolve(
+        "fleetops_present_plan"
+    ).definition.input_model.model_json_schema()
+    assert "workspace_root" not in present_plan_schema["properties"]
+    assert "machine_scope" not in present_plan_schema["properties"]
+
 
 def test_registry_rejects_duplicate_and_mutation_after_freeze():
     registry = ToolRegistry()

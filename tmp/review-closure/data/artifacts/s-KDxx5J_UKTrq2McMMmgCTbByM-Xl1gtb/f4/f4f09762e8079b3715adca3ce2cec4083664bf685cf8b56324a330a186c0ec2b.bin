@@ -1,0 +1,1 @@
+{"data":{"content_hash":"25e3525cf16b2f3d82683caf2d51ddae823e938049ac2af3649ebaafbbe1ecea","encoding":"utf-8","newline":"\n","next_offset":null,"path":"fixture.txt","text":"FleetOps closure probe\n","total_lines":1,"truncated":false},"raw_output":"FleetOps closure probe\n","schema_version":1,"target_ids":[],"target_results":[],"tool_name":"read_file"}

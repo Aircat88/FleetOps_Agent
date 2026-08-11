@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from dataclasses import dataclass
+import json
 from pathlib import Path
 
 from fleetops.bootstrap.application import build_fleetops_application
@@ -44,11 +46,17 @@ class ScriptedInput:
         raise TimeoutError("scripted smoke did not return to idle within 120 seconds")
 
 
+@dataclass(frozen=True, slots=True)
+class ScenarioResult:
+    transcript_path: Path
+    state: dict[str, object]
+
+
 async def run_scenario(
     environment: str,
     transcript_root: Path,
     steps: tuple[str | float, ...],
-) -> None:
+) -> ScenarioResult:
     settings = LLMSettings()
     redactor = SecretRedactor((settings.api_key.get_secret_value(),))
     transcript = SessionTranscript(
@@ -72,33 +80,183 @@ async def run_scenario(
     )
     status = "failed"
     error = None
+    scenario: ScenarioResult | None = None
     try:
         await application.start()
+        previous_sessions = {
+            item.session_id
+            for item in await application.session_store.list_sessions(
+                actor_id="fleetops-console"
+            )
+        }
         operator = OperatorSession(application, io, environment_id=environment)
         scripted.operator = operator
         result = await operator.run()
         status = result.value
+        sessions = tuple(
+            item
+            for item in await application.session_store.list_sessions(
+                actor_id="fleetops-console"
+            )
+            if item.session_id not in previous_sessions
+        )
+        if len(sessions) != 1:
+            raise AssertionError(
+                f"scenario created {len(sessions)} Sessions instead of one"
+            )
+        session = sessions[0]
+        runs = await application.session_store.list_runs(session.session_id)
+        messages = await application.session_store.list_messages(session.session_id)
+        calls = await application.session_store.list_tool_calls(session.session_id)
+        plan = await application.session_store.get_task_plan(session.session_id)
+        scenario = ScenarioResult(
+            transcript_path=transcript.path,
+            state={
+                "session": {
+                    "session_id": session.session_id,
+                    "status": session.status.value,
+                    "phase": session.phase.value,
+                    "mode": session.mode.value,
+                    "revision": session.revision,
+                    "workspace_root": session.workspace_root,
+                },
+                "runs": [
+                    {
+                        "run_id": item.run_id,
+                        "status": item.status.value,
+                        "cancel_reason": item.cancel_reason,
+                        "llm_calls": item.llm_calls,
+                        "tool_calls": item.tool_calls,
+                    }
+                    for item in runs
+                ],
+                "messages": [
+                    {
+                        "sequence": item.sequence,
+                        "run_id": item.run_id,
+                        "role": item.role.value,
+                        "content": item.content,
+                        "protocol": dict(item.protocol),
+                    }
+                    for item in messages
+                ],
+                "tool_calls": [
+                    {
+                        "tool_name": item.tool_name,
+                        "status": item.status.value,
+                        "task_plan_id": item.task_plan_id,
+                        "task_plan_revision": item.task_plan_revision,
+                        "error": dict(item.error) if item.error else None,
+                    }
+                    for item in calls
+                ],
+                "task_plan": plan.model_dump(mode="json") if plan else None,
+            },
+        )
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         raise
     finally:
         await application.close()
         transcript.finish(status, error=error)
+    assert scenario is not None
+    return scenario
 
 
-async def async_main(environment: str, transcript_root: Path) -> None:
-    await run_scenario(
+def _events(path: Path) -> list[dict[str, object]]:
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def _turn_results(events: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [
+        event["data"]
+        for event in events
+        if event.get("event") == "session_turn_result"
+    ]
+
+
+def _assert_primary(result: ScenarioResult, workspace: Path) -> None:
+    turns = _turn_results(_events(result.transcript_path))
+    assert turns, "primary scenario produced no Session turn results"
+    statuses = [turn["response"]["status"] for turn in turns]
+    assert "unable_to_complete" not in statuses, statuses
+
+    expected = "FleetOps phase 5.5 smoke\nVERIFIED\n"
+    actual = (workspace / "result.txt").read_text(encoding="utf-8")
+    assert actual.replace("\r\n", "\n") == expected, repr(actual)
+
+    calls = result.state["tool_calls"]
+    completed = [
+        call["tool_name"] for call in calls if call["status"] == "completed"
+    ]
+    for required in ("read_file", "fleetops_present_plan", "create_file"):
+        assert required in completed, (required, completed)
+    assert completed.count("read_file") >= 2, completed
+    assert completed.index("read_file") < completed.index("create_file"), completed
+    assert completed.index("create_file") < len(completed) - 1, completed
+    assert "read_file" in completed[completed.index("create_file") + 1 :], completed
+
+    plan = result.state["task_plan"]
+    assert plan is not None, "full-auto task did not persist a TaskPlan"
+    assert plan["status"] == "approved", plan
+    assert plan["workspace_root"] == str(workspace.resolve()), plan
+
+
+def _assert_cancellation(result: ScenarioResult) -> None:
+    events = _events(result.transcript_path)
+    runtime_types = [
+        event["data"]["event"].get("type")
+        for event in events
+        if event.get("event") == "runtime_event"
+    ]
+    assert "run_cancelled" in runtime_types, runtime_types
+    turns = _turn_results(events)
+    assert turns, "cancellation scenario produced no follow-up result"
+    assert turns[-1]["response"]["status"] == "answered", turns[-1]
+    assert turns[-1]["response"]["answer"] == "SESSION_CONTINUES", turns[-1]
+
+    runs = result.state["runs"]
+    assert any(
+        run["status"] == "cancelled"
+        and run["cancel_reason"] == "user_requested"
+        for run in runs
+    ), runs
+    assert runs[-1]["status"] == "completed", runs
+    messages = result.state["messages"]
+    cancelled = [
+        message
+        for message in messages
+        if message["protocol"].get("error", {}).get("code") == "run_cancelled"
+    ]
+    assert len(cancelled) == 1, messages
+
+
+async def async_main(
+    environment: str,
+    transcript_root: Path,
+    workspace: Path,
+    state_output: Path,
+) -> None:
+    primary = await run_scenario(
         environment,
         transcript_root,
         (
             "/mode full-auto",
             "用两段简短文字解释 FleetOps Session 如何恢复。",
-            "读取 fixture.txt，在 result.txt 写入其内容和 VERIFIED，并检查 result.txt。",
+            (
+                "读取 fixture.txt；然后必须调用 fleetops_present_plan 提交计划；"
+                "计划批准后创建 result.txt，写入原文和 VERIFIED；"
+                "最后再次读取 result.txt 核验。"
+            ),
             "总结前两轮结果。",
             "<wait-idle>",
         ),
     )
-    await run_scenario(
+    cancellation = await run_scenario(
         environment,
         transcript_root,
         (
@@ -109,14 +267,38 @@ async def async_main(environment: str, transcript_root: Path) -> None:
             "<wait-idle>",
         ),
     )
+    _assert_primary(primary, workspace)
+    _assert_cancellation(cancellation)
+    state = {
+        "primary": primary.state,
+        "cancellation": cancellation.state,
+        "transcripts": [
+            str(primary.transcript_path),
+            str(cancellation.transcript_path),
+        ],
+    }
+    state_output.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    print(f"Smoke semantic assertions passed; state: {state_output}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--environment", default="demo")
     parser.add_argument("--transcript-dir", type=Path, required=True)
+    parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--state-output", type=Path, required=True)
     args = parser.parse_args()
-    asyncio.run(async_main(args.environment, args.transcript_dir))
+    asyncio.run(
+        async_main(
+            args.environment,
+            args.transcript_dir,
+            args.workspace,
+            args.state_output,
+        )
+    )
     return 0
 
 

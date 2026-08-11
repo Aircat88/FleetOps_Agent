@@ -21,8 +21,6 @@ class PresentPlanInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     goal: str = Field(min_length=1, max_length=4000)
     revision: int = Field(ge=1)
-    workspace_root: str = Field(min_length=1, max_length=4096)
-    machine_scope: tuple[str, ...] = ()
     steps: tuple[TaskPlanStep, ...] = Field(min_length=1, max_length=100)
 
 
@@ -58,10 +56,17 @@ class PresentPlanTool(FleetOpsTool):
         assert isinstance(request, PresentPlanInput)
         if context.session_id is None:
             raise ValueError("TaskPlan requires a Session")
+        if context.workspace_root is None:
+            raise ValueError("TaskPlan requires a trusted workspace root")
+        machine_scope = tuple(sorted({
+            machine_id
+            for step in request.steps
+            for machine_id in step.machine_ids
+        }))
         plan = TaskPlan(
             plan_id=uuid4().hex, session_id=context.session_id, revision=request.revision,
-            goal=request.goal, workspace_root=request.workspace_root,
-            machine_scope=tuple(sorted(set(request.machine_scope))), steps=request.steps,
+            goal=request.goal, workspace_root=context.workspace_root,
+            machine_scope=machine_scope, steps=request.steps,
             created_at=datetime.now(timezone.utc),
         )
         stored = await self._presenter.present_task_plan(plan)
