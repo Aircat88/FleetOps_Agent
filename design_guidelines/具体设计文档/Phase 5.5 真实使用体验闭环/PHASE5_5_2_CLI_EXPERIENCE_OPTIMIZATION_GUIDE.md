@@ -1,8 +1,8 @@
 # Phase 5.5.2 CLI 体验优化实施规格
 
-> 文档状态：开发实施规格 / 可进入开发
+> 文档状态：已完成 / 作为 Phase 6 前置基线维护
 >
-> 版本：v1.0
+> 版本：v1.1
 >
 > 编制日期：2026-08-11 / Asia/Shanghai
 >
@@ -817,12 +817,27 @@ SMOKE_RESULT PASS
 
 ```powershell
 python -m pytest -m "not integration"
-python -m importlinter
+lint-imports
 python -m compileall fleetops tests
 .scriptssmoke_phase55_real_provider.ps1
 ```
 
 真实 Provider 未配置时，前三项仍必须通过；第四项应明确 skip/fail 原因，不得记录为完整验收通过。
+
+### 13.6 2026-08-11 实际使用问题闭环
+
+本次针对“创建 `test01.md`”失败、审批重复提交、长消息显示不完整和运行中输入丢失完成以下加固：
+
+- 非只读 Tool 在缺少匹配 TaskPlan 时返回可恢复的 `task_plan_revision_required`，不得因错误对象合同不合法退化为 `policy_evaluation_failed`；Reason 层随后只允许调用 `fleetops_present_plan`。
+- TaskPlan 批准后写入强类型 `approved_plan` 执行状态；下一次模型请求只暴露与冻结步骤匹配的非只读 Tool。普通 Agent 循环保持 Provider 兼容的 `tool_choice=auto`，由 FleetOps 对返回结果强制校验必须包含 Tool Call；模型文字不得覆盖可信审批状态，也不得以“计划仍是 proposed”等文字提前结束执行。
+- TaskPlan/ActionPlan 提交后立即关闭决定页并锁定重复输入；服务失败时恢复原决定页。界面明确显示 `←/→`、`Tab`、`Enter` 和鼠标点击操作提示。
+- Assistant 长文本不再套用 Tool 输出截断；滚动位置与跟随尾部状态分离。运行中连续输入进入进程内 Queue，可在输入框上方查看，并可用 `/edit <n>`、`/drop <n>` 修改或取消。
+- Tool 产品事件的 `completed`、`success`、`partial` 统一显示成功标记，`failed`、`denied`、`cancelled` 显示失败标记。
+- 回归测试必须覆盖真实 `ToolRuntime + Session authorizer` 的缺计划路径、批准后 Tool 约束、Provider 违反 required Tool 响应、审批提交锁/失败恢复、鼠标选择、连续输入缓冲和长消息完整渲染。
+
+OpenCode 的参考原则是：审批动作应挂起或锁定确定的执行状态，批准后继续执行，不能重新让模型从历史文案猜测授权状态。FleetOps 当前 TaskPlan 不包含完整 Tool 参数，因此本阶段采用一次性的强类型执行门，而不引入“恢复原 Tool 调用”的大规模重构；后续仅在 TaskPlan 合同能够冻结完整调用时再评估同调用挂起/恢复。
+
+Provider 兼容性遵循 OpenCode 的另一条边界：普通 Agent Tool 循环不使用 `required` 强制模式，只有 Provider 明确支持的结构化输出场景才可启用；HTTP 400/422 等非瞬态拒绝不得重放，并以 `model_request_rejected` 暴露，而不是误报 `model_retry_exhausted`。
 
 ## 14. 完成定义与 Go/No-Go
 
@@ -884,3 +899,22 @@ Phase 5.5.2 只有同时满足以下条件才完成：
 完成本阶段后，对外可以准确描述为：
 
 > FleetOps 提供一个可交付的单用户 Agent CLI：启动即可看到当前环境并开始对话；用户、模型和 Tool 输出清晰分层；模型和 Tool 进度实时可见；计划、写操作和补充问题使用明确决定页；输入支持历史、补全、队列和取消；持久 Session 可以完整恢复；退出、失败和继续方式都有确定结果。所有体验改造复用现有 Agent、Runtime、Session 和安全治理事实，不建立第二套业务状态机。
+
+## 17. 2026-08-11 TaskPlan 冻结调用恢复
+
+本次修改以 OpenCode 的“挂起具体 ToolCall，批准后恢复同一调用”为准，取代 13.6 中审批后再次请求模型生成执行调用的临时设计：
+
+- 写 Tool 缺少 TaskPlan 时保持权威 ToolCall 为 `pending`；`fleetops_present_plan` 在同一 SQLite 事务内将计划绑定到该调用的 `task_plan_id/revision`。
+- 默认模式批准后由工作流入口直接把绑定调用送入 Tool 节点；全自动模式在计划记录后立即走同一路径。`call_id`、Tool 名和参数不重新生成。
+- 删除审批后专用 Prompt、可信审批文字注入、Tool 筛选和 `approved_plan_execution_tool_required` 分支；模型只在执行完成后总结真实 Tool 结果。
+- TaskPlan 退回讨论或拒绝时将绑定调用终结为 `interrupted`，防止 pending 孤儿；历史投影折叠已被最终结果替代的计划中间消息。
+- ActionPlan 继续绑定同一个 Session-owned ToolCall，支持 TaskPlan Run、审批 Run 和副作用审批 Run 跨 Run 迁移。
+- Agent/Workflow 版本升级为 `4.1.0`，Prompt 升级为 `fleetops-main-v7`；普通工作区文件变更在 TaskPlan 已展示精确范围时不要求模型额外申请副作用审批，治理策略仍可强制审批。
+
+验证结果：全量测试 `302 passed, 5 skipped`，Import Linter `2 contracts kept`，`compileall` 通过；真实 `deepseek-v4-pro` smoke 中冻结调用跨两个 Run 保持同一 `call_id`，审批 Run 仅有一次用于最终总结的 LLM 调用，最终输出 `SMOKE_RESULT PASS`。
+
+## 18. 阶段收口
+
+截至 2026-08-11，本规格定义的 CLI 体验、决定页、输入队列、长内容渲染、Session 回放和 TaskPlan 冻结调用恢复已经完成，Phase 5.5.2 与 Phase 5.5 整体标记为已完成。
+
+后续真实任务暴露出的 TaskPlan revision 所有权、结构化错误修复和复杂任务完成判定问题，不属于 CLI 局部体验缺陷，已转入 [Phase 6 通用智能工作流与复杂任务执行开发指南](../Phase%206%20通用智能工作流与复杂任务能力/PHASE6_GENERAL_AGENT_REASONING_AND_EXECUTION_GUIDE.md)。Phase 5.5.2 不再继续追加按场景修复。

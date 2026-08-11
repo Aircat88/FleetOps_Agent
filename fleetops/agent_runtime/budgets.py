@@ -52,6 +52,14 @@ class ModelRetryExhausted(Exception):
     """Raised when provider retries end without a model response."""
 
 
+class ModelRequestRejected(Exception):
+    """Raised when a non-retryable model request is rejected by the provider."""
+
+    def __init__(self, safe_message: str) -> None:
+        self.safe_message = safe_message
+        super().__init__(safe_message)
+
+
 class BudgetTracker:
     def __init__(
         self,

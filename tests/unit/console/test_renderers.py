@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from prompt_toolkit.utils import get_cwidth
 
 from fleetops.agents.fleetops.plan import TaskPlan, TaskPlanStep
-from fleetops.console.renderers import render_task_plan, render_welcome
+from fleetops.console.renderers import render_entry, render_task_plan, render_welcome
+from fleetops.console.view_model import ScrollbackEntry, ScrollbackEntryKind
 
 
 def _task_plan() -> TaskPlan:
@@ -57,3 +58,38 @@ def test_task_plan_is_a_checklist_and_hides_technical_ids_by_default():
     assert plan.plan_id not in rendered
     assert plan.content_hash not in rendered
     assert plan.plan_id in render_task_plan(plan, details=True)
+
+
+def test_assistant_message_is_never_truncated_by_tool_output_limits():
+    tail = "final-tail-marker"
+    content = "\n".join(f"assistant line {index}" for index in range(250)) + "\n" + tail
+    rendered = render_entry(ScrollbackEntry(
+        entry_id="assistant-long",
+        kind=ScrollbackEntryKind.ASSISTANT,
+        content=content,
+    ), width=100)
+
+    assert tail in rendered
+    assert "output truncated" not in rendered
+
+
+def test_tool_product_statuses_use_truthful_terminal_marks():
+    for status in ("completed", "success", "partial"):
+        rendered = render_entry(ScrollbackEntry(
+            entry_id=f"tool-{status}",
+            kind=ScrollbackEntryKind.TOOL,
+            content="done",
+            title="create_file",
+            details={"status": status},
+        ))
+        assert rendered.startswith("✓")
+
+    for status in ("failed", "denied", "cancelled"):
+        rendered = render_entry(ScrollbackEntry(
+            entry_id=f"tool-{status}",
+            kind=ScrollbackEntryKind.TOOL,
+            content="not done",
+            title="create_file",
+            details={"status": status},
+        ))
+        assert rendered.startswith("×")

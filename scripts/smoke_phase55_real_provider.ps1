@@ -53,7 +53,7 @@ if ($smokeExitCode -ne 0) { throw "Real scripted Console smoke failed" }
 $markerNames = @(
     "SMOKE_PROVIDER_REQUEST", "SMOKE_STREAM", "SMOKE_TOOL_CALL",
     "SMOKE_TOOL_TERMINAL", "SMOKE_RUN_TERMINAL", "SMOKE_SESSION",
-    "SMOKE_VERIFICATION", "SMOKE_RESULT"
+    "SMOKE_VERIFICATION", "SMOKE_PLAN_RESUME", "SMOKE_RESULT"
 )
 $markers = @{}
 foreach ($name in $markerNames) {
@@ -93,6 +93,12 @@ if (-not (Test-Path -LiteralPath $verificationPath -PathType Leaf)) {
 }
 $actualHash = (Get-FileHash -LiteralPath $verificationPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actualHash -ne $expectedHash) { throw "Verification content hash does not match" }
+if ($markers.SMOKE_PLAN_RESUME -notmatch '^SMOKE_PLAN_RESUME call_id=(\S+) source_run=(\S+) operation_run=(\S+) llm_calls=1$') {
+    throw "TaskPlan resume marker is invalid"
+}
+if ($Matches[2] -eq $Matches[3]) {
+    throw "TaskPlan resume did not cross the approval Run boundary"
+}
 if ($markers.SMOKE_RESULT -ne 'SMOKE_RESULT PASS') { throw "Smoke did not pass" }
 
 Write-Host "Smoke artifacts retained at $smokeRoot"

@@ -231,6 +231,9 @@ class SessionStore(Protocol):
     async def get_task_plan(
         self, session_id: str, revision: int | None = None
     ) -> TaskPlan | None: ...
+    async def get_task_plan_tool_call(
+        self, session_id: str, plan_id: str, revision: int
+    ) -> ToolCallRecord | None: ...
     async def transition_tool_call(
         self,
         part_id: str,

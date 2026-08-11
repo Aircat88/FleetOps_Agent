@@ -1,0 +1,24 @@
+{"sequence": 1, "occurred_at": "2026-08-11T12:53:10.888893+00:00", "event": "transcript_started", "data": {"schema_version": 1, "environment_id": "demo", "debug": false, "reasoning_scope": "provider-exposed reasoning only; hidden reasoning is unavailable"}}
+{"sequence": 2, "occurred_at": "2026-08-11T12:53:12.647507+00:00", "event": "console_ui_action", "data": {"action": "ConsoleStarted"}}
+{"sequence": 3, "occurred_at": "2026-08-11T12:53:12.651287+00:00", "event": "console_ui_action", "data": {"action": "CommandSucceeded"}}
+{"sequence": 4, "occurred_at": "2026-08-11T12:53:12.651575+00:00", "event": "console_output", "data": {"value": " _____ _     _____ _____ _____\n|  ___| |   | ____| ____|_   _|\n| |_  | |   |  _| |  _|   | |\n|  _| | |___| |___| |___  | |\n|_|   |_____|_____|_____| |_|\n\nFleetOps Agent Console\nD:\\CodexWorkSpace\\FleetOps_Agent\\tmp\\phase55-real-20260811-205257\\workspace\n\nModel        deepseek-v4-pro\nEnvironment  demo\nMode         approval required\n\n /help       Commands and shortcuts\n /sessions   Resume a previous session\n /workspace  View or change workspace\n /mode       View or change execution mode\n\nAsk a question or describe a task."}}
+{"sequence": 5, "occurred_at": "2026-08-11T12:53:12.652110+00:00", "event": "console_input", "data": {"prompt": "> ", "value": "/mode full-auto"}}
+{"sequence": 6, "occurred_at": "2026-08-11T12:53:12.652417+00:00", "event": "console_ui_action", "data": {"action": "CommandSucceeded"}}
+{"sequence": 7, "occurred_at": "2026-08-11T12:53:12.652523+00:00", "event": "console_output", "data": {"value": "Mode set to full_auto"}}
+{"sequence": 8, "occurred_at": "2026-08-11T12:53:12.652650+00:00", "event": "console_input", "data": {"prompt": "> ", "value": "用两段简短文字解释 FleetOps Session 如何恢复。"}}
+{"sequence": 9, "occurred_at": "2026-08-11T12:53:12.652891+00:00", "event": "console_input", "data": {"prompt": "> ", "value": "读取 fixture.txt；然后必须调用 fleetops_present_plan 提交计划；计划批准后创建 result.txt，写入原文和 VERIFIED；最后再次读取 result.txt 核验。"}}
+{"sequence": 10, "occurred_at": "2026-08-11T12:53:12.653114+00:00", "event": "console_ui_action", "data": {"action": "UserPromptAccepted"}}
+{"sequence": 11, "occurred_at": "2026-08-11T12:53:12.653221+00:00", "event": "console_output", "data": {"value": "YOU\n  用两段简短文字解释 FleetOps Session 如何恢复。"}}
+{"sequence": 12, "occurred_at": "2026-08-11T12:53:12.654236+00:00", "event": "console_ui_action", "data": {"action": "QueueChanged"}}
+{"sequence": 13, "occurred_at": "2026-08-11T12:53:12.654485+00:00", "event": "console_ui_action", "data": {"action": "CommandSucceeded"}}
+{"sequence": 14, "occurred_at": "2026-08-11T12:53:12.654595+00:00", "event": "console_output", "data": {"value": "Queued: 1"}}
+{"sequence": 15, "occurred_at": "2026-08-11T12:53:12.654816+00:00", "event": "console_input", "data": {"prompt": "> ", "value": "总结前两轮结果。"}}
+{"sequence": 16, "occurred_at": "2026-08-11T12:53:12.655033+00:00", "event": "console_ui_action", "data": {"action": "QueueChanged"}}
+{"sequence": 17, "occurred_at": "2026-08-11T12:53:12.655140+00:00", "event": "console_ui_action", "data": {"action": "CommandSucceeded"}}
+{"sequence": 18, "occurred_at": "2026-08-11T12:53:12.655264+00:00", "event": "console_output", "data": {"value": "Queued: 2"}}
+{"sequence": 19, "occurred_at": "2026-08-11T12:53:12.655413+00:00", "event": "console_input", "data": {"prompt": "> ", "value": "/quit"}}
+{"sequence": 20, "occurred_at": "2026-08-11T12:53:12.655645+00:00", "event": "console_ui_action", "data": {"action": "CommandSucceeded"}}
+{"sequence": 21, "occurred_at": "2026-08-11T12:53:12.655770+00:00", "event": "console_output", "data": {"value": "A Run is active. Enter /quit again to cancel it and exit."}}
+{"sequence": 22, "occurred_at": "2026-08-11T12:53:12.656057+00:00", "event": "console_ui_action", "data": {"action": "CommandSucceeded"}}
+{"sequence": 23, "occurred_at": "2026-08-11T12:53:12.656149+00:00", "event": "console_output", "data": {"value": "Discarded 2 queued prompt(s) on exit"}}
+{"sequence": 24, "occurred_at": "2026-08-11T12:53:12.664652+00:00", "event": "transcript_finished", "data": {"status": "failed", "error": "RuntimeError: coroutine raised StopIteration"}}

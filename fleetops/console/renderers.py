@@ -113,26 +113,30 @@ def render_exit(
 
 
 def render_entry(entry: ScrollbackEntry, *, width: int = 100) -> str:
-    content = _bounded(entry.content, width=width)
     if entry.entry_id == "console-welcome":
-        return content
+        return _bounded(entry.content, width=width)
     if entry.kind is ScrollbackEntryKind.USER:
-        return _indent_body("YOU", content)
+        return _indent_body("YOU", entry.content)
     if entry.kind is ScrollbackEntryKind.ASSISTANT:
-        return _indent_body("FLEET", render_markdown_plain(content, width=width - 2))
+        return _indent_body(
+            "FLEET", render_markdown_plain(entry.content, width=width - 2)
+        )
     if entry.kind is ScrollbackEntryKind.TOOL:
+        content = _bounded(entry.content, width=width)
         status = str(entry.details.get("status", "completed"))
-        mark = "✓" if status == "completed" else "×"
+        mark = "✓" if status in {"completed", "success", "partial"} else "×"
         title = tool_display_name(entry.title or "Tool")
         suffix = f"  {content}" if content else ""
         return _truncate(f"{mark} {title}{suffix}", width)
     if entry.kind is ScrollbackEntryKind.SUMMARY:
-        return _truncate(f"▣ {content}", width)
+        return _truncate(f"▣ {entry.content}", width)
     if entry.kind is ScrollbackEntryKind.WARNING:
-        return _indent_body("WARNING", content)
+        return _indent_body("WARNING", _bounded(entry.content, width=width))
     if entry.kind is ScrollbackEntryKind.ERROR:
-        return _indent_body("ERROR", content)
-    return _indent_body(entry.title or "SYSTEM", content)
+        return _indent_body("ERROR", _bounded(entry.content, width=width))
+    return _indent_body(
+        entry.title or "SYSTEM", _bounded(entry.content, width=width)
+    )
 
 
 def render_active(active: ActiveEntry, *, width: int = 100) -> str:

@@ -82,6 +82,8 @@ def _answer(
         reason = "本次运行因预算不足而安全停止，未继续启动新的模型调用。"
     elif error_code == "model_retry_exhausted":
         reason = "模型服务重试已耗尽，本次运行已安全停止。"
+    elif error_code == "model_request_rejected":
+        reason = "模型服务拒绝了本次请求；该错误不可重试，系统未重复发送相同请求。"
     elif error_code == "write_command_not_allowed":
         reason = "受控写计划被策略拒绝，系统已停止且未尝试替代写命令。"
     else:

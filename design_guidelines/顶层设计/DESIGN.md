@@ -19,21 +19,21 @@
 5. **少建框架层。** 只有真实复杂度、第二个使用者或重要安全边界出现后才增加抽象，不为未来想象创建空基类和空目录。
 6. **允许有限局部重复。** 宁可保留几行清晰重复，也不为消除表面重复引入难懂的继承树、通用工厂或元编程。
 7. **显式优于自动猜测。** Provider、插件、权限、环境和策略由配置与 bootstrap 明确装配；冲突和不兼容应尽早失败，不静默覆盖或自动纠正。
-8. **组合优于继承。** Agent 通过构造器注入 LLM、Workflow、ToolRuntime、Context 和服务；基类不承载 History、Memory、Tool、Trace 或 Session。
+8. **组合优于继承。** Agent 通过构造器注入 LLM、ToolRuntime、Context 和服务；独立的确定性 Workflow 也通过组合接入，基类不承载 History、Memory、Tool、Trace 或 Session。
 9. **运行状态按请求隔离。** 消息、预算、取消、审批、迭代次数和工具结果属于 RunContext/Agent State，不写入共享 Agent、Catalog 或全局变量。
-10. **单一控制流。** 同步、异步和流式入口复用同一 Agent/Workflow 循环；流式只是 RuntimeEvent 的消费方式。
+10. **单一控制流。** 同步、异步和流式入口复用同一 Agent Loop；流式只是 RuntimeEvent 的消费方式，不能形成第二套执行语义。
 11. **事实与模型投影分离。** Evidence、审计和领域状态是事实源；截断、摘要、协议修复只作用于发给模型的副本。
-12. **语义决策与治理分离。** LLM 理解目标、调查环境、选择操作方式，并在通用能力通道中生成具体调查与执行内容；受信任 ToolDirective 决定继续推理或暂停。代码负责环境、身份、目标、权限、风险、预算、执行范围、审批、证据和审计。通用 Runtime 不得以具体 Tool 名称替代协议语义；产品层可以保留有明确 owner、理由和行为测试的能力策略，但不得借此分叉主流程。
+12. **语义决策与治理分离。** LLM 理解目标、调查环境、选择操作方式，并在通用能力通道中生成具体调查与执行内容；Runtime 根据权威 ToolCall 与 Interaction 状态决定继续、暂停或终止。代码负责环境、身份、目标、权限、风险、预算、执行范围、审批、证据和审计。通用 Runtime 不得以具体 Tool 名称或业务错误码替代协议语义；产品层可以保留有明确 owner、理由和行为测试的能力策略，但不得借此分叉主流程。
 13. **安全边界不可旁路。** 模型只能提出调用意图；所有 Tool 必须经过 ToolRuntime 的可见性、Schema、Preflight、Outcome 与审计管线，外部 Tool 再按声明经过目标、策略、执行、脱敏和证据中间件。
 14. **渐进建设，触发式升级。** 先交付最小垂直切片；熔断、缓存、多 Agent、热加载等能力只有在真实需求或测量证据出现后加入。
 15. **替换必须可验证。** 可插拔不是“定义了接口”，而是 Fake 与真实实现通过同一契约测试，上层调用方无需改动。
 16. **认知结构优先。** 目录、类名和门面应让维护者自然找到“模型在哪、Agent 在哪、工具如何执行、数据由谁保存”。
 17. **单次运行先冻结再执行。** 模型、工具集、策略和环境版本在运行准入时形成不可变快照，运行中的配置变化只影响后续请求。
 18. **持久化按重要性保证原子性。** Checkpoint、审批、写操作和审计失败不能留下似是而非的半状态；普通 Trace 可以采用更轻的批量写入。
-19. **工作流描述允许空间，不是强制清单。** 程序定义可达状态、合法迁移和完成条件，LLM 可以在允许集合内选择下一条 Edge；单次请求只经过实现其目标所必需的路径，不因存在某个阶段就强迫所有请求执行该阶段。
+19. **状态机描述允许空间，不是强制清单。** 程序定义通用可达状态、合法迁移和程序性完成条件，LLM 可以在可见能力集合内选择下一项语义动作；单次请求只经过实现其目标所必需的路径，不因存在某个阶段就强迫所有请求执行该阶段。
 20. **重要控制流必须显式。** 会改变运行状态、预算、外部效果、恢复位置或完成判断的分支与迭代，必须进入 Runtime 可观察、可取消、可审计的状态迁移；组件内部只保留不改变这些运行语义的局部实现细节。
 21. **按语义边界拆分工作单元。** 一个工作单元应产生一个可命名、可独立测试的业务结果；当一段逻辑具有独立的完成、失败、策略、恢复或替换边界时应拆分，反之使用函数或 Application Service 保持局部内聚。
-22. **变化通过稳定合同组合。** Agent 组装工作流，工作流组合节点，节点协调模型与确定性服务；可替换性由状态、路由、外部效果和错误语义的合同保证，而不是由类名相同或实现可被动态加载来保证。
+22. **变化通过稳定合同组合。** 产品 Agent Loop 协调模型、ToolRuntime 与确定性服务；额外的确定性工作流只能作为独立应用能力组合。可替换性由 ToolCall、PreparedAction、Interaction、Result/Failure 和状态迁移合同保证，而不是由类名相同或实现可被动态加载来保证。
 23. **Tool 表达通用能力面，不表达预制业务按钮。** Shell、SQL、HTTP/API 等 Tool 可以按协议和信任边界拆分；不得为“重启某服务”“删除某文件”“修改某配置”逐项开发专用 Tool 或业务 `if/else`。阶段范围可以限制当前允许的目标和副作用，但不能把一种实现命令写死成能力本身。
 24. **审批对象就是执行对象。** 路径、目标、参数、副作用分类和配置快照只规范化一次并冻结；Policy、审批、审计与 executor 消费同一事实，任何摘要或对象不一致都必须拒绝执行。
 25. **软件治理不冒充系统隔离。** 工作区路径、命令模式和应用层 Policy 只能约束正常产品路径；涉及主机、账户、服务、网络和持久进程时仍需最小权限与 OS 级隔离，对外叙事必须说明边界。
@@ -131,7 +131,7 @@ class AgentABC(ABC):
 12. 影响运行语义的分支或迭代是否对 Runtime、预算、取消和事件可见？
 13. 工作单元的边界是否对应一个可独立验收的语义结果？
 14. 新增变化应扩展现有分支、拆出新工作流，还是形成新的 Agent；判断依据是否来自完成定义而非表面差异？
-15. LLM 是否可以在合法范围内自主选择回答或 Tool 调用，暂停是否仅由受信任 Directive 触发，而不是被固定诊断步骤提前替代？
+15. LLM 是否可以在合法范围内自主选择回答或 Tool 调用，暂停是否由 Runtime 的权威 ToolCall/Interaction 状态触发，而不是被固定诊断步骤或 Tool Handler 路由提前替代？
 16. 用户补充和能力结果是否先进入 State，再由 Context 投影回模型？
 17. Policy 审查、用户批准和 executor 接收的是否为同一个冻结对象？
 18. 工作区内命令是否仍可能产生主机、账户、服务、网络或持久进程副作用？
@@ -153,3 +153,22 @@ class AgentABC(ABC):
 10. Context compaction 使用专门提示词驱动 LLM 生成结构化摘要。Overflow 基于完整请求、模型 context limit 和 buffer；最近 token 预算动态计算，保留最近两轮与受保护 Tool。摘要以 coverage/tail Message 追加到 SQLite，原始 Message 不修改，治理事实从 Store 确定性注入。
 
 该基线由 unit、contract、e2e 与 Import Linter 门禁共同约束；最终证据为 `263 passed, 5 skipped` 和 `2 kept, 0 broken`。新增能力必须扩展这些权威对象或窄端口，不得重新引入内存 Session、Tool attempt、Evidence 双写或具体 Tool 名称路由。
+
+## 7. Phase 6 当前开发约束
+
+截至 2026-08-11，Phase 5.5 已完成，当前进入 Phase 6“通用智能工作流与复杂任务能力”。具体方案见 [Phase 6 通用智能工作流与复杂任务执行开发指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_GENERAL_AGENT_REASONING_AND_EXECUTION_GUIDE.md)。Phase 6 对第 6 章部分已实现对象进行替换，不以兼容旧控制流为目标：
+
+1. **主产品只有一个 Agent Loop。** 模型每轮选择最终文本或 ToolCalls；Runtime 只根据通用生命周期产生 `CONTINUE`、`SUSPEND`、`STOP`，不得按 Tool 名称、业务场景或 recovery error set 分支。
+2. **ToolCall 是统一动作中间表示。** 文件、Shell、Web、SFTP、SSH 与未来能力通过 Registry、Schema、prepare/execute 接入；新增 Tool 不得修改 Agent Loop 或全局 Prompt。
+3. **模型拥有语义，Runtime 拥有协议。** 目标理解、调查策略、语义参数、修复策略和语义完成判断属于模型；ID、revision、CAS、状态迁移、冻结、授权、重试时钟和程序性完成门禁属于 Runtime。
+4. **Runtime 可确定的值不得进入模型必填 Schema。** 模型不生成 plan/action/session revision、内部 ID、hash、批准状态或 authorization ID。
+5. **PreparedAction 是唯一审批与执行对象。** Phase 5 的 ActionPlan 原位演进为 PreparedAction；Policy、审批、Audit 和 executor 消费同一冻结对象，禁止再建立平行计划事实。
+6. **TaskPlan 只表达语义任务状态。** 它可以记录目标、步骤、状态和验证意图，但不得授权副作用、绑定写调用或决定 Session permission；简单任务不强制创建 TaskPlan。
+7. **Tool Handler 不拥有产品控制流。** 计划专用 ToolDirective、AwaitPlanApprovalNode 和按错误码筛选 Tool 的 ReasonNode 逻辑必须删除；用户输入和审批统一为持久化 InteractionRequest。
+8. **错误按 Provider、Tool、Runtime 分域。** ToolFailure 必须给出 failed precondition、repair owner、required change 和 fact version；已知冲突不得折叠为 `handler_internal_error`，Provider retry 不创建重复 ToolCall。
+9. **收敛依据前提变化。** 参数 JSON 外观变化不代表进展；固定只读调查次数不得替代通用 token、时间、调用预算和失败前提判断。
+10. **语义完成与程序性完成分离。** 模型判断证据是否满足用户目标；Runtime 只阻止存在未决 Interaction、未终结/unknown ToolCall 或必要验证未收口时输出成功终态。
+11. **Store 是恢复事实，Agent State 是投影。** unresolved call、PreparedAction、Interaction、authorization 和验证事实从持久 Store 确定性投影，不在 Node 或 LLM 摘要中维护第二份权威状态。
+12. **替换批次必须同步删除旧路径。** 只新增 adapter、Prompt 或兼容分支不算完成；每批必须有删除清单、迁移门禁和动态合成 Tool 的零核心改动测试。
+
+Phase 6 的首要案例仍是同一 Session 中先创建文件、再编辑文件时发生 TaskPlan revision 冲突，但验收标准已经提升：不仅模型无需猜 revision，强制 TaskPlan 恢复链本身也必须退出安全授权路径。最终系统应能接入从未见过的新 Tool 和任务组合，而无需修改主循环。

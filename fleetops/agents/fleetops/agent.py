@@ -13,6 +13,8 @@ from fleetops.agent_runtime.runtime import AgentRuntime
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
 from fleetops.agent_runtime.workflow.types import RunOutcome, RuntimeConfigurationError
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
+from fleetops.agents.fleetops.message_history import collapse_suspended_call_history
+from fleetops.agents.fleetops.plan import TaskPlanStatus
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.state import FleetOpsAgentState
@@ -46,7 +48,7 @@ from fleetops.tools.core.types import (
 )
 
 AGENT_ID = "fleetops"
-AGENT_VERSION = "4.0.0"
+AGENT_VERSION = "4.1.0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,21 +305,53 @@ class FleetOpsAgent:
         plan_revision: int,
         context: RunContext,
     ) -> RunOutcome[FleetOpsAgentState]:
-        """Resume after a trusted TaskPlan decision without forging user input."""
+        """Resume the exact ToolCall frozen before TaskPlan approval."""
 
         self._validate_admission(state.environment_id, context)
+        if self.session_store is None or context.session_id is None:
+            raise ValueError("TaskPlan resume requires a persistent Session")
+        plan = await self.session_store.get_task_plan(
+            context.session_id, plan_revision
+        )
+        if (
+            plan is None
+            or plan.plan_id != plan_id
+            or plan.revision != plan_revision
+            or plan.status is not TaskPlanStatus.APPROVED
+        ):
+            raise ValueError("approved TaskPlan could not be resolved")
+        record = await self.session_store.get_task_plan_tool_call(
+            context.session_id, plan_id, plan_revision
+        )
+        if record is None:
+            raise ValueError("approved TaskPlan has no pending ToolCall")
+        definition = self.tools.get_definition(record.tool_name)
+        if definition is None or definition.read_only:
+            raise ValueError("approved TaskPlan ToolCall is unavailable")
+        frozen_call = LLMToolCall(
+            id=record.source_call_id,
+            name=record.tool_name,
+            arguments_json=json.dumps(
+                dict(record.arguments),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ),
+        )
         resumed = state.model_copy(
             update={
-                "messages": state.messages
-                + (
-                    LLMMessage(
-                        role=LLMRole.SYSTEM,
-                        content=(
-                            task_plan_approved_message(plan_id, plan_revision)
-                        ),
-                    ),
+                "messages": collapse_suspended_call_history(
+                    state.messages, frozen_call.id
                 ),
+                "pending_tool_calls": (frozen_call,),
                 "awaiting_plan": None,
+                "approved_plan": plan,
+                "capability_observations": tuple(
+                    observation
+                    for observation in state.capability_observations
+                    if observation.error is None
+                    or observation.error.code != "task_plan_revision_required"
+                ),
                 "final_answer": None,
                 "response": None,
                 "error_code": None,
@@ -335,6 +369,7 @@ class FleetOpsAgent:
                 "budget_exceeded",
                 "deadline_insufficient",
                 "model_retry_exhausted",
+                "model_request_rejected",
             }
         ):
             response = project_run_termination(
@@ -372,12 +407,3 @@ class FleetOpsAgent:
                 or (response.error_code if response else None),
             )
         return outcome
-
-
-def task_plan_approved_message(plan_id: str, plan_revision: int) -> str:
-    return (
-        "Trusted Session event: TaskPlan "
-        f"{plan_id} revision {plan_revision} was approved. "
-        "Continue only within its frozen materials and request a revision "
-        "for any material deviation."
-    )

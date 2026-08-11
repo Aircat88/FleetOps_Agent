@@ -8,6 +8,7 @@ from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.budgets import (
     BudgetLimits,
     DeadlineInsufficient,
+    ModelRequestRejected,
     ModelRetryExhausted,
 )
 from fleetops.llm.errors import LLMCallError, LLMErrorCategory, LLMErrorInfo
@@ -76,7 +77,7 @@ async def test_non_retryable_failure_fails_immediately():
     run, _ = make_context()
     node = NodeContext(run=run, _llm=llm)
 
-    with pytest.raises(ModelRetryExhausted):
+    with pytest.raises(ModelRequestRejected, match="safe model failure"):
         await node.call_llm(request())
 
     assert len(llm.requests) == 1

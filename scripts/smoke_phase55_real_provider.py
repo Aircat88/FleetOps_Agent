@@ -40,7 +40,11 @@ class ScriptedInput:
         for _ in range(1_200):
             assert self.operator is not None
             status = self.operator.toolbar_status()
-            if status.startswith("READY"):
+            if (
+                not self.operator._active_turn
+                and self.operator._turn_queue.size == 0
+                and status.startswith("READY")
+            ):
                 return "/quit"
             if status.startswith("WAITING"):
                 raise RuntimeError(f"scripted smoke blocked: {status}")
@@ -171,6 +175,97 @@ async def run_scenario(
         transcript.finish(status, error=error)
     assert scenario is not None
     return scenario
+
+
+async def run_task_plan_resume_probe(
+    environment: str, workspace: Path
+) -> dict[str, object]:
+    settings = LLMSettings()
+    application = build_fleetops_application(
+        build_llm_client(settings),
+        environment_id=environment,
+        redaction_secrets=(settings.api_key.get_secret_value(),),
+    )
+    await application.start()
+    try:
+        proposed = await application.sessions.start_session(
+            query=(
+                "在工作区创建 approval_resume.txt，文件内容必须严格为 "
+                "APPROVAL_RESUME_OK 加一个换行。"
+            ),
+            environment_id=environment,
+            actor_id="fleetops-console",
+        )
+        if proposed.response.status.value != "needs_plan_approval":
+            raise AssertionError(
+                "default-mode probe did not request TaskPlan approval: "
+                f"{proposed.response.status.value}"
+            )
+        plan = proposed.response.task_plan
+        assert plan is not None
+        before = await application.session_store.list_tool_calls(
+            proposed.session_id
+        )
+        frozen = tuple(
+            item for item in before if item.tool_name == "create_file"
+        )
+        if len(frozen) != 1 or frozen[0].status.value != "pending":
+            raise AssertionError(f"unexpected frozen create_file calls: {frozen}")
+
+        completed = await application.sessions.approve_task_plan(
+            session_id=proposed.session_id,
+            plan_revision=plan.revision,
+            actor_id="fleetops-console",
+            expected_revision=proposed.revision,
+        )
+        if completed.response.status.value != "answered":
+            raise AssertionError(
+                "approved TaskPlan did not complete directly: "
+                f"{completed.response.status.value}"
+            )
+        approval_run = await application.session_store.get_run(completed.run_id)
+        assert approval_run is not None
+        if approval_run.llm_calls != 1:
+            raise AssertionError(
+                "approval Run must execute first and call the model only for the "
+                f"final answer; observed {approval_run.llm_calls} LLM calls"
+            )
+        after = await application.session_store.list_tool_calls(
+            proposed.session_id
+        )
+        creates = tuple(
+            item for item in after if item.tool_name == "create_file"
+        )
+        if len(creates) != 1 or creates[0].status.value != "completed":
+            raise AssertionError(f"create_file was regenerated or not completed: {creates}")
+        call = creates[0]
+        if (
+            call.source_call_id != frozen[0].source_call_id
+            or call.source_run_id != proposed.run_id
+            or call.operation_run_id != completed.run_id
+            or call.task_plan_id != plan.plan_id
+        ):
+            raise AssertionError("approved execution did not resume the frozen ToolCall")
+        target = workspace / "approval_resume.txt"
+        if target.read_text(encoding="utf-8").replace("\r\n", "\n") != (
+            "APPROVAL_RESUME_OK\n"
+        ):
+            raise AssertionError("approval_resume.txt content mismatch")
+        print(
+            "SMOKE_PLAN_RESUME "
+            f"call_id={call.source_call_id} source_run={call.source_run_id} "
+            f"operation_run={call.operation_run_id} llm_calls={approval_run.llm_calls}"
+        )
+        return {
+            "session_id": proposed.session_id,
+            "plan_id": plan.plan_id,
+            "call_id": call.source_call_id,
+            "source_run_id": call.source_run_id,
+            "operation_run_id": call.operation_run_id,
+            "approval_run_llm_calls": approval_run.llm_calls,
+        }
+    finally:
+        await application.close()
 
 
 def _events(path: Path) -> list[dict[str, object]]:
@@ -307,8 +402,7 @@ async def async_main(
             "/mode full-auto",
             "用两段简短文字解释 FleetOps Session 如何恢复。",
             (
-                "读取 fixture.txt；然后必须调用 fleetops_present_plan 提交计划；"
-                "计划批准后创建 result.txt，写入原文和 VERIFIED；"
+                "读取 fixture.txt；然后创建 result.txt，写入原文和 VERIFIED；"
                 "最后再次读取 result.txt 核验。"
             ),
             "总结前两轮结果。",
@@ -326,11 +420,13 @@ async def async_main(
             "<wait-idle>",
         ),
     )
+    task_plan_resume = await run_task_plan_resume_probe(environment, workspace)
     _assert_primary(primary, workspace)
     _assert_cancellation(cancellation)
     state = {
         "primary": primary.state,
         "cancellation": cancellation.state,
+        "task_plan_resume": task_plan_resume,
         "transcripts": [
             str(primary.transcript_path),
             str(cancellation.transcript_path),

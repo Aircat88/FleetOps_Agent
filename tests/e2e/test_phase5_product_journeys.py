@@ -105,8 +105,8 @@ async def test_full_auto_coding_executes_only_the_frozen_workspace_plan(tmp_path
     application = build_fleetops_application(
         FakeLLM(
             (
-                _response(calls=(present,)),
                 _response(calls=(create,)),
+                _response(calls=(present,)),
                 _response(text="Created and verified result.txt."),
             ),
             model_id="fake-model",
@@ -130,7 +130,10 @@ async def test_full_auto_coding_executes_only_the_frozen_workspace_plan(tmp_path
     assert turn.response.status is FleetOpsResponseStatus.ANSWERED
     assert (workspace / "result.txt").read_text(encoding="utf-8") == "phase5\n"
     assert [item.status.value for item in calls] == ["completed", "completed"]
+    frozen = next(item for item in calls if item.source_call_id == create.id)
     assert plan is not None
+    assert frozen.task_plan_id == plan.plan_id
+    assert frozen.task_plan_revision == plan.revision
     assert plan.workspace_root == str(workspace)
     assert plan.machine_scope == ()
     assert turn.response.change_ledger.files == ("result.txt",)

@@ -10,6 +10,7 @@ from fleetops.agent_runtime.budgets import (
     BudgetExceeded,
     DeadlineInsufficient,
     ModelRetryExhausted,
+    ModelRequestRejected,
 )
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
@@ -142,6 +143,19 @@ class WorkflowRunner:
                 last_node=last_node,
                 error_code="deadline_insufficient",
                 error_message="Insufficient time to start another model call",
+                budget=run.budget.snapshot(),
+            )
+        except ModelRequestRejected as exc:
+            await run.events.emit(
+                RuntimeEventType.MODEL_REQUEST_REJECTED,
+                {"error_code": "model_request_rejected", "last_node": last_node},
+            )
+            return RunOutcome(
+                status=RunStatus.MODEL_REQUEST_REJECTED,
+                state=state,
+                last_node=last_node,
+                error_code="model_request_rejected",
+                error_message=exc.safe_message,
                 budget=run.budget.snapshot(),
             )
         except ModelRetryExhausted:

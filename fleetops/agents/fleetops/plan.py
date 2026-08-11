@@ -101,4 +101,6 @@ def compare_plan_materials(
 
 
 class TaskPlanPresenter(Protocol):
-    async def present_task_plan(self, plan: TaskPlan) -> TaskPlan: ...
+    async def present_task_plan(
+        self, plan: TaskPlan, *, source_run_id: str
+    ) -> TaskPlan: ...

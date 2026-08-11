@@ -109,6 +109,7 @@ async def test_runtime_projection_produces_typed_safe_correlated_events():
     [
         (RuntimeEventType.DEADLINE_INSUFFICIENT, "deadline_insufficient"),
         (RuntimeEventType.MODEL_RETRY_EXHAUSTED, "model_retry_exhausted"),
+        (RuntimeEventType.MODEL_REQUEST_REJECTED, "model_request_rejected"),
     ],
 )
 @pytest.mark.asyncio

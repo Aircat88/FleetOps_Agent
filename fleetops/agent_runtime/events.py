@@ -28,6 +28,7 @@ class RuntimeEventType(StrEnum):
     BUDGET_EXCEEDED = "budget_exceeded"
     DEADLINE_INSUFFICIENT = "deadline_insufficient"
     MODEL_RETRY_EXHAUSTED = "model_retry_exhausted"
+    MODEL_REQUEST_REJECTED = "model_request_rejected"
     USER_INPUT_REQUESTED = "user_input_requested"
     APPROVAL_REQUESTED = "approval_requested"
     ACTION_EXECUTION_STARTED = "action_execution_started"

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agent_runtime.workflow.types import RunOutcome
-from fleetops.agents.fleetops.agent import FleetOpsAgent, task_plan_approved_message
+from fleetops.agents.fleetops.agent import FleetOpsAgent
 from fleetops.agents.fleetops.active_runs import ActiveRunRegistry
 from fleetops.agents.fleetops.session_store import (
     MessageKind, MessageRecord, MessageRole, RunRecord, RunStatus,
@@ -81,14 +81,7 @@ class PersistentRunCoordinator:
         )
         existing = await self._store.list_messages(session.session_id)
         history = _llm_messages(existing)
-        if approved_plan is not None:
-            await self._append_trigger_message(
-                session.session_id,
-                run_id,
-                MessageRole.SYSTEM,
-                task_plan_approved_message(approved_plan[0], approved_plan[1]),
-            )
-        else:
+        if approved_plan is None:
             await self._append_trigger_message(
                 session.session_id, run_id, MessageRole.USER, query
             )
@@ -335,11 +328,43 @@ class PersistentRunCoordinator:
 
 
 def _llm_messages(records: tuple[MessageRecord, ...]) -> tuple[LLMMessage, ...]:
+    tool_results: dict[str, list[int]] = {}
+    plan_call_ids: set[str] = set()
+    for index, record in enumerate(records):
+        tool_call_id = record.protocol.get("tool_call_id")
+        if isinstance(tool_call_id, str):
+            tool_results.setdefault(tool_call_id, []).append(index)
+        calls = tuple(record.protocol.get("tool_calls", ()))
+        for call in calls:
+            if isinstance(call, dict) and call.get("name") == "fleetops_present_plan":
+                call_id = call.get("id")
+                if isinstance(call_id, str):
+                    plan_call_ids.add(call_id)
+    resumed_results = {
+        call_id: positions[-1]
+        for call_id, positions in tool_results.items()
+        if len(positions) > 1
+    }
     result = []
-    for record in records:
+    for index, record in enumerate(records):
         if record.kind is MessageKind.COMPACTION:
             continue
         calls = tuple(record.protocol.get("tool_calls", ()))
+        tool_call_id = record.protocol.get("tool_call_id")
+        if (
+            isinstance(tool_call_id, str)
+            and tool_call_id in resumed_results
+            and index != resumed_results[tool_call_id]
+        ):
+            continue
+        if isinstance(tool_call_id, str) and tool_call_id in plan_call_ids:
+            continue
+        if calls and all(
+            isinstance(call, dict)
+            and call.get("name") == "fleetops_present_plan"
+            for call in calls
+        ):
+            continue
         result.append(
             LLMMessage(
                 role=LLMRole(record.role.value),

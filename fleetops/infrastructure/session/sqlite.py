@@ -714,11 +714,17 @@ class SQLiteSessionStore:
                 """SELECT tc.* FROM tool_calls AS tc
                 JOIN sessions AS s ON s.session_id=tc.session_id
                 LEFT JOIN action_plans AS ap ON ap.action_plan_id=tc.action_plan_id
+                LEFT JOIN task_plans AS tp ON tp.plan_id=tc.task_plan_id
                 WHERE tc.status IN ('pending', 'running')
                 AND NOT (
                     tc.status='pending'
                     AND s.phase='awaiting_effect_approval'
                     AND ap.status IN ('pending', 'approved', 'executing')
+                )
+                AND NOT (
+                    tc.status='pending'
+                    AND s.phase='awaiting_plan_approval'
+                    AND tp.status='proposed'
                 )"""
             ).fetchall()
             for row in rows:
@@ -743,10 +749,16 @@ class SQLiteSessionStore:
                 recovered.append(replacement)
         return tuple(recovered)
 
-    async def present_task_plan(self, plan: TaskPlan) -> TaskPlan:
-        return await self._write(self._present_task_plan_sync, plan)
+    async def present_task_plan(
+        self, plan: TaskPlan, *, source_run_id: str
+    ) -> TaskPlan:
+        return await self._write(
+            self._present_task_plan_sync, plan, source_run_id
+        )
 
-    def _present_task_plan_sync(self, plan: TaskPlan) -> TaskPlan:
+    def _present_task_plan_sync(
+        self, plan: TaskPlan, source_run_id: str
+    ) -> TaskPlan:
         now = datetime.now(timezone.utc)
         with self._transaction() as connection:
             session = connection.execute(
@@ -754,6 +766,18 @@ class SQLiteSessionStore:
             ).fetchone()
             if session is None:
                 raise KeyError(plan.session_id)
+            pending = connection.execute(
+                """SELECT * FROM tool_calls
+                WHERE session_id=? AND source_run_id=? AND status='pending'
+                AND dispatch_started=0 AND effect_kind NOT IN ('none','read')
+                AND task_plan_id IS NULL AND action_plan_id IS NULL
+                ORDER BY created_at, part_id""",
+                (plan.session_id, source_run_id),
+            ).fetchall()
+            if len(pending) != 1:
+                raise RuntimeError(
+                    "TaskPlan must bind exactly one suspended write ToolCall"
+                )
             mode = SessionMode(session["mode"])
             status = TaskPlanStatus.APPROVED if mode is SessionMode.FULL_AUTO else TaskPlanStatus.PROPOSED
             stored = plan.model_copy(
@@ -777,6 +801,17 @@ class SQLiteSessionStore:
                     _dump_optional_datetime(stored.decided_at),
                 ),
             )
+            linked = connection.execute(
+                """UPDATE tool_calls SET task_plan_id=?, task_plan_revision=?,
+                record_revision=record_revision+1
+                WHERE part_id=? AND status='pending' AND dispatch_started=0
+                AND task_plan_id IS NULL AND action_plan_id IS NULL""",
+                (stored.plan_id, stored.revision, pending[0]["part_id"]),
+            )
+            if linked.rowcount != 1:
+                raise RuntimeError(
+                    "TaskPlan failed to bind its suspended write ToolCall"
+                )
             phase = (
                 SessionPhase.EXECUTING
                 if mode is SessionMode.FULL_AUTO
@@ -812,13 +847,15 @@ class SQLiteSessionStore:
             linked = connection.execute(
                 """UPDATE tool_calls SET action_plan_id=?, action_plan_hash=?,
                 record_revision=record_revision+1
-                WHERE session_id=? AND source_run_id=? AND source_call_id=?
-                AND status='pending' AND action_plan_id IS NULL""",
+                WHERE part_id=(
+                    SELECT part_id FROM tool_calls
+                    WHERE session_id=? AND source_call_id=? AND status='pending'
+                    ORDER BY created_at DESC, part_id DESC LIMIT 1
+                ) AND status='pending' AND action_plan_id IS NULL""",
                 (
                     plan.plan_id,
                     plan.action_plan_hash,
                     plan.session_id,
-                    plan.source_run_id,
                     plan.source_call_id,
                 ),
             )
@@ -1274,6 +1311,31 @@ class SQLiteSessionStore:
             row = connection.execute(query, values).fetchone()
         return TaskPlan.model_validate_json(row["plan_json"]) if row else None
 
+    async def get_task_plan_tool_call(
+        self, session_id: str, plan_id: str, revision: int
+    ) -> ToolCallRecord | None:
+        return await self._read(
+            self._get_task_plan_tool_call_sync,
+            session_id,
+            plan_id,
+            revision,
+        )
+
+    def _get_task_plan_tool_call_sync(
+        self, session_id: str, plan_id: str, revision: int
+    ) -> ToolCallRecord | None:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT * FROM tool_calls
+                WHERE session_id=? AND task_plan_id=? AND task_plan_revision=?
+                AND status='pending' AND dispatch_started=0
+                ORDER BY created_at, part_id""",
+                (session_id, plan_id, revision),
+            ).fetchall()
+        if len(rows) > 1:
+            raise RuntimeError("TaskPlan is linked to multiple pending ToolCalls")
+        return _tool_call_from_row(rows[0]) if rows else None
+
     async def decide_task_plan(
         self,
         session_id: str,
@@ -1314,6 +1376,14 @@ class SQLiteSessionStore:
             ).fetchone()
             if row is None:
                 return None
+            linked = connection.execute(
+                """SELECT * FROM tool_calls
+                WHERE session_id=? AND task_plan_id=? AND task_plan_revision=?
+                AND status='pending' AND dispatch_started=0""",
+                (session_id, row["plan_id"], revision),
+            ).fetchall()
+            if len(linked) != 1:
+                return None
             status, phase, session_status = {
                 TaskPlanDecision.APPROVE: (TaskPlanStatus.APPROVED, SessionPhase.EXECUTING, SessionStatus.OPEN),
                 TaskPlanDecision.DISCUSS: (TaskPlanStatus.SUPERSEDED, SessionPhase.PLANNING, SessionStatus.OPEN),
@@ -1336,6 +1406,31 @@ class SQLiteSessionStore:
                     expected_session_revision,
                 ),
             )
+            if decision is not TaskPlanDecision.APPROVE:
+                current = _tool_call_from_row(linked[0])
+                replacement = current.transition(
+                    ToolCallStatus.INTERRUPTED,
+                    now=now,
+                    error={
+                        "code": "task_plan_not_approved",
+                        "category": "permission",
+                        "safe_message": "TaskPlan was not approved",
+                        "retryable": decision is TaskPlanDecision.DISCUSS,
+                    },
+                )
+                connection.execute(
+                    """UPDATE tool_calls SET status=?, error_json=?, completed_at=?,
+                    record_revision=? WHERE part_id=? AND status='pending'
+                    AND record_revision=?""",
+                    (
+                        replacement.status.value,
+                        _dump_optional_json(replacement.error),
+                        _dump_datetime(now),
+                        replacement.record_revision,
+                        current.part_id,
+                        current.record_revision,
+                    ),
+                )
         return TaskPlan.model_validate(payload)
 
     async def _read(self, function, *args):

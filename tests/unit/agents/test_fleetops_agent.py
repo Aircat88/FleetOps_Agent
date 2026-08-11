@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 
 import pytest
@@ -11,22 +12,33 @@ from fleetops.agent_runtime.workflow.runner import WorkflowRunner
 from fleetops.agent_runtime.workflow.types import RunStatus, RuntimeConfigurationError
 from fleetops.agents.fleetops.agent import AGENT_ID, AGENT_VERSION, FleetOpsAgent
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
+from fleetops.agents.fleetops.plan import TaskPlan, TaskPlanStatus, TaskPlanStep
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
-from fleetops.agents.fleetops.schemas import FleetOpsRequest, FleetOpsResponseStatus
+from fleetops.agents.fleetops.schemas import (
+    CapabilityObservation,
+    FleetOpsRequest,
+    FleetOpsResponseStatus,
+    ToolErrorPayload,
+)
+from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
 from fleetops.config.context import ContextSettings
 from fleetops.llm.types import (
     FinishReason,
     LLMResponse,
+    LLMMessage,
+    LLMRole,
     LLMToolCall,
     ModelCapabilities,
     TokenUsage,
 )
+from fleetops.llm.errors import LLMCallError, LLMErrorCategory, LLMErrorInfo
 from fleetops.testing.fake_llm import FakeLLM
 from fleetops.testing.fake_tool import FakeToolRuntime
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.types import (
+    ToolCallIntent,
     ToolDefinition,
     ToolDirective,
     ToolErrorCategory,
@@ -36,6 +48,7 @@ from fleetops.tools.core.types import (
     ToolOutcome,
     ToolResult,
     ToolRisk,
+    ToolStatus,
     ToolTargetKind,
     ToolValidationIssue,
     UserInputRequest,
@@ -107,6 +120,11 @@ class ChangeTool(LookupTool):
         )
 
 
+class PresentPlanTool(LookupTool):
+    name = "fleetops_present_plan"
+    description = "Present a governed TaskPlan for approval."
+
+
 class ReadOnlyCommandsTool(LookupTool):
     name = "linux_execute_readonly_commands"
     progress_kind = ToolProgressKind.INVESTIGATION
@@ -116,6 +134,13 @@ class ReadOnlyCommandsTool(LookupTool):
 def registry(tool: FleetOpsTool | None = None) -> ToolRegistry:
     value = ToolRegistry()
     value.register(tool or LookupTool())
+    return value.freeze()
+
+
+def registry_with(*tools: FleetOpsTool) -> ToolRegistry:
+    value = ToolRegistry()
+    for tool in tools:
+        value.register(tool)
     return value.freeze()
 
 
@@ -179,6 +204,29 @@ async def test_direct_answer_exposes_only_registry_specs():
     assert outcome.status is RunStatus.COMPLETED
     assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
     assert tuple(tool.name for tool in llm.requests[0].tools) == ("test_lookup",)
+
+
+@pytest.mark.asyncio
+async def test_non_retryable_model_rejection_is_not_reported_as_retry_exhaustion():
+    failure = LLMCallError(LLMErrorInfo(
+        category=LLMErrorCategory.INVALID_REQUEST,
+        safe_message="Model provider rejected the request",
+        retryable=False,
+        status_code=400,
+    ))
+    llm = FakeLLM([failure], capabilities=capabilities())
+    agent = make_agent(llm, FakeToolRuntime([]))
+    context, _ = make_context(spec=spec(agent.tool_names), run_id="model-rejected")
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="question", environment_id="demo"), context
+    )
+
+    assert outcome.status is RunStatus.MODEL_REQUEST_REJECTED
+    assert outcome.state.response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+    assert outcome.state.response.error_code == "model_request_rejected"
+    assert "不可重试" in outcome.state.response.answer
+    assert len(llm.requests) == 1
 
 
 @pytest.mark.asyncio
@@ -348,6 +396,156 @@ async def test_write_policy_denial_stops_before_another_model_call():
     assert len(tools.calls) == 1
     assert outcome.state.response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
     assert outcome.state.response.error_code == "write_command_not_allowed"
+
+
+@pytest.mark.asyncio
+async def test_missing_task_plan_returns_control_to_model_for_plan_submission():
+    write = LLMToolCall(id="write-first", name="test_change", arguments_json="{}")
+    present = LLMToolCall(
+        id="present-plan", name="fleetops_present_plan", arguments_json="{}"
+    )
+    plan = TaskPlan(
+        plan_id="plan-create-file",
+        session_id="session-1",
+        revision=1,
+        goal="Create test01.md",
+        workspace_root="D:/workspace",
+        steps=(TaskPlanStep(
+            step_id="create",
+            title="Create test01.md",
+            operation_family="test_change",
+            files=("test01.md",),
+            verification="Confirm test01.md exists",
+        ),),
+        created_at=datetime.now(timezone.utc),
+    )
+    missing_plan = ToolResult.denied(ToolErrorInfo(
+        code="task_plan_revision_required",
+        category=ToolErrorCategory.PERMISSION,
+        safe_message="A TaskPlan must be proposed first",
+        retryable=True,
+    ))
+    llm = FakeLLM(
+        [llm_response(tool_calls=(write,)), llm_response(tool_calls=(present,))],
+        capabilities=capabilities(),
+    )
+    tools = FakeToolRuntime([
+        missing_plan,
+        ToolOutcome(
+            ToolResult.success("TaskPlan proposed"),
+            ToolDirective.AWAIT_PLAN_APPROVAL,
+            plan,
+        ),
+    ])
+    agent = make_agent(
+        llm,
+        tools,
+        tool_registry=registry_with(ChangeTool(), PresentPlanTool()),
+    )
+    context, _ = make_context(spec=spec(agent.tool_names), run_id="replan")
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="Create test01.md", environment_id="demo"), context
+    )
+
+    assert len(llm.requests) == 2
+    assert llm.requests[1].tool_choice == "auto"
+    assert [tool.name for tool in llm.requests[1].tools] == [
+        "fleetops_present_plan"
+    ]
+    assert [call[0].tool_name for call in tools.calls] == [
+        "test_change", "fleetops_present_plan"
+    ]
+    assert outcome.state.response.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL
+    assert outcome.state.response.task_plan == plan
+
+
+@pytest.mark.asyncio
+async def test_replan_gate_rejects_text_without_plan_tool_call():
+    write = LLMToolCall(id="write-first", name="test_change", arguments_json="{}")
+    missing_plan = ToolResult.denied(ToolErrorInfo(
+        code="task_plan_revision_required",
+        category=ToolErrorCategory.PERMISSION,
+        safe_message="A TaskPlan must be proposed first",
+        retryable=True,
+    ))
+    llm = FakeLLM(
+        [
+            llm_response(tool_calls=(write,)),
+            llm_response(text="I will create a plan later."),
+        ],
+        capabilities=capabilities(),
+    )
+    agent = make_agent(
+        llm,
+        FakeToolRuntime([missing_plan]),
+        tool_registry=registry_with(ChangeTool(), PresentPlanTool()),
+    )
+    context, _ = make_context(spec=spec(agent.tool_names), run_id="replan-text")
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="Create test01.md", environment_id="demo"), context
+    )
+
+    assert llm.requests[1].tool_choice == "auto"
+    assert [tool.name for tool in llm.requests[1].tools] == [
+        "fleetops_present_plan"
+    ]
+    assert outcome.state.response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+    assert outcome.state.response.error_code == "task_plan_tool_required"
+
+
+@pytest.mark.asyncio
+async def test_approved_plan_dispatches_frozen_call_before_reasoning():
+    plan = TaskPlan(
+        plan_id="plan-create-file",
+        session_id="session-1",
+        revision=1,
+        goal="Create test01.md",
+        workspace_root="D:/workspace",
+        steps=(TaskPlanStep(
+            step_id="create",
+            title="Create test01.md",
+            operation_family="test_change",
+            files=("test01.md",),
+            verification="Confirm test01.md exists",
+        ),),
+        created_at=datetime.now(timezone.utc),
+    )
+    call = LLMToolCall(
+        id="write-before-plan", name="test_change", arguments_json="{}"
+    )
+    llm = FakeLLM(
+        [llm_response(text="Created test01.md")], capabilities=capabilities()
+    )
+    tools = FakeToolRuntime([ToolResult.success("created")])
+    agent = make_agent(
+        llm,
+        tools,
+        tool_registry=registry_with(ChangeTool(), PresentPlanTool()),
+    )
+    context, _ = make_context(spec=spec(agent.tool_names), run_id="approved-plan")
+    state = FleetOpsAgentState(
+        query="Create test01.md",
+        environment_id="demo",
+        workspace_root="D:/workspace",
+        messages=(
+            LLMMessage(role=LLMRole.USER, content="Create test01.md"),
+            LLMMessage(role=LLMRole.ASSISTANT, tool_calls=(call,)),
+        ),
+        pending_tool_calls=(call,),
+        approved_plan=plan.model_copy(
+            update={"status": TaskPlanStatus.APPROVED}
+        ),
+    )
+
+    outcome = await agent._run_state(state, context)
+
+    assert len(llm.requests) == 1
+    assert tools.calls[0][0] == ToolCallIntent(
+        "write-before-plan", "test_change", "{}"
+    )
+    assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,701 @@
+{"occurred_at": "2026-08-11T14:06:14.834676+00:00", "payload": {"workflow_id": "fleetops.main", "workflow_version": "4.1.0"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 1, "type": "run_started"}
+{"occurred_at": "2026-08-11T14:06:14.836135+00:00", "payload": {"node": "dispatch"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 2, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:14.837448+00:00", "payload": {"metadata": {}, "node": "dispatch", "route": "reason"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 3, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:14.838209+00:00", "payload": {"node": "reason"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 4, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:14.857375+00:00", "payload": {"attempt": 1, "message_count": 3, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 5, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:20.005058+00:00", "payload": {"block_id": "text-0", "text": "##"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 6, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.044914+00:00", "payload": {"block_id": "text-0", "text": " Fleet"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 7, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.046358+00:00", "payload": {"block_id": "text-0", "text": "Ops"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 8, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.047772+00:00", "payload": {"block_id": "text-0", "text": " Session"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 9, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.049451+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 10, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.051516+00:00", "payload": {"block_id": "text-0", "text": "恢复"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 11, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.086492+00:00", "payload": {"block_id": "text-0", "text": "\n\n"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 12, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.088393+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 13, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.090201+00:00", "payload": {"block_id": "text-0", "text": "第一"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 14, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.129416+00:00", "payload": {"block_id": "text-0", "text": "段"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 15, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.131176+00:00", "payload": {"block_id": "text-0", "text": "："}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 16, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.133081+00:00", "payload": {"block_id": "text-0", "text": "会话"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 17, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.172843+00:00", "payload": {"block_id": "text-0", "text": "状态"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 18, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.174640+00:00", "payload": {"block_id": "text-0", "text": "与"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 19, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.212214+00:00", "payload": {"block_id": "text-0", "text": "进程"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 20, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.254567+00:00", "payload": {"block_id": "text-0", "text": "保留"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 21, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.292740+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 22, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.294559+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 23, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.295880+00:00", "payload": {"block_id": "text-0", "text": " Fleet"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 24, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.332481+00:00", "payload": {"block_id": "text-0", "text": "Ops"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 25, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.334647+00:00", "payload": {"block_id": "text-0", "text": " Session"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 26, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.336333+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 27, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.337587+00:00", "payload": {"block_id": "text-0", "text": "是有"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 28, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.374293+00:00", "payload": {"block_id": "text-0", "text": "状态的"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 29, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.376409+00:00", "payload": {"block_id": "text-0", "text": "交互"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 30, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.416209+00:00", "payload": {"block_id": "text-0", "text": "上下文"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 31, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.452758+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 32, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.455152+00:00", "payload": {"block_id": "text-0", "text": "跨"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 33, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.496267+00:00", "payload": {"block_id": "text-0", "text": "越多"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 34, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.538834+00:00", "payload": {"block_id": "text-0", "text": "轮"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 35, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.540460+00:00", "payload": {"block_id": "text-0", "text": "对话"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 36, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.575554+00:00", "payload": {"block_id": "text-0", "text": "保持"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 37, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.619748+00:00", "payload": {"block_id": "text-0", "text": "环境"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 38, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.659921+00:00", "payload": {"block_id": "text-0", "text": "身份"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 39, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.662457+00:00", "payload": {"block_id": "text-0", "text": "、"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 40, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.710021+00:00", "payload": {"block_id": "text-0", "text": "已"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 41, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.762884+00:00", "payload": {"block_id": "text-0", "text": "注册"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 42, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.793831+00:00", "payload": {"block_id": "text-0", "text": "主机"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 43, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.830980+00:00", "payload": {"block_id": "text-0", "text": "清单"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 44, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.865196+00:00", "payload": {"block_id": "text-0", "text": "、"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 45, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.867051+00:00", "payload": {"block_id": "text-0", "text": "服务"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 46, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.903997+00:00", "payload": {"block_id": "text-0", "text": "依赖"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 47, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.945266+00:00", "payload": {"block_id": "text-0", "text": "关系和"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 48, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.947186+00:00", "payload": {"block_id": "text-0", "text": "历史"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 49, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:20.992376+00:00", "payload": {"block_id": "text-0", "text": " Tool"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 50, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.044157+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 51, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.046229+00:00", "payload": {"block_id": "text-0", "text": "调用"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 52, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.048105+00:00", "payload": {"block_id": "text-0", "text": "结果"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 53, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.080885+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 54, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.082907+00:00", "payload": {"block_id": "text-0", "text": "当"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 55, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.084651+00:00", "payload": {"block_id": "text-0", "text": "一轮"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 56, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.114732+00:00", "payload": {"block_id": "text-0", "text": "对话"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 57, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.156480+00:00", "payload": {"block_id": "text-0", "text": "结束时"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 58, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.194260+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 59, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.196268+00:00", "payload": {"block_id": "text-0", "text": "标记"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 60, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.235914+00:00", "payload": {"block_id": "text-0", "text": "为"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 61, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.237997+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 62, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.239675+00:00", "payload": {"block_id": "text-0", "text": "ret"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 63, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.278704+00:00", "payload": {"block_id": "text-0", "text": "ention"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 64, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.280575+00:00", "payload": {"block_id": "text-0", "text": "_"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 65, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.282387+00:00", "payload": {"block_id": "text-0", "text": "scope"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 66, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.283788+00:00", "payload": {"block_id": "text-0", "text": "="}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 67, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.285336+00:00", "payload": {"block_id": "text-0", "text": "session"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 68, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.287255+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 69, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.344789+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 70, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.346406+00:00", "payload": {"block_id": "text-0", "text": "的"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 71, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.347838+00:00", "payload": {"block_id": "text-0", "text": "本地"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 72, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.349208+00:00", "payload": {"block_id": "text-0", "text": "进程"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 73, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.350634+00:00", "payload": {"block_id": "text-0", "text": "不会被"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 74, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.358587+00:00", "payload": {"block_id": "text-0", "text": "销毁"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 75, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.401813+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 76, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.403624+00:00", "payload": {"block_id": "text-0", "text": "下一"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 77, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.440245+00:00", "payload": {"block_id": "text-0", "text": "轮"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 78, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.442318+00:00", "payload": {"block_id": "text-0", "text": "可通过"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 79, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.491031+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 80, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.492797+00:00", "payload": {"block_id": "text-0", "text": "process"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 81, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.669981+00:00", "payload": {"block_id": "text-0", "text": "_id"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 82, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.671943+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 83, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.673388+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 84, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.674560+00:00", "payload": {"block_id": "text-0", "text": "继续"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 85, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.676812+00:00", "payload": {"block_id": "text-0", "text": "观察"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 86, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.678579+00:00", "payload": {"block_id": "text-0", "text": "或"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 87, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.680467+00:00", "payload": {"block_id": "text-0", "text": "终止"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 88, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.682087+00:00", "payload": {"block_id": "text-0", "text": "该"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 89, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.684202+00:00", "payload": {"block_id": "text-0", "text": "进程"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 90, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.685979+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 91, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.687316+00:00", "payload": {"block_id": "text-0", "text": "默认"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 92, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.690290+00:00", "payload": {"block_id": "text-0", "text": "的"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 93, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.691839+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 94, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.736915+00:00", "payload": {"block_id": "text-0", "text": "ret"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 95, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.765246+00:00", "payload": {"block_id": "text-0", "text": "ention"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 96, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.767416+00:00", "payload": {"block_id": "text-0", "text": "_"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 97, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.769419+00:00", "payload": {"block_id": "text-0", "text": "scope"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 98, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.770958+00:00", "payload": {"block_id": "text-0", "text": "="}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 99, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.772484+00:00", "payload": {"block_id": "text-0", "text": "run"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 100, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.774049+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 101, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.805836+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 102, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.807873+00:00", "payload": {"block_id": "text-0", "text": "则在"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 103, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.844596+00:00", "payload": {"block_id": "text-0", "text": "当"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 104, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.887557+00:00", "payload": {"block_id": "text-0", "text": "轮"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 105, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.889053+00:00", "payload": {"block_id": "text-0", "text": "结束后"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 106, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.929168+00:00", "payload": {"block_id": "text-0", "text": "自动"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 107, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.930944+00:00", "payload": {"block_id": "text-0", "text": "清理"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 108, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.973627+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 109, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:21.975787+00:00", "payload": {"block_id": "text-0", "text": "确保"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 110, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.009143+00:00", "payload": {"block_id": "text-0", "text": "临时"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 111, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.051760+00:00", "payload": {"block_id": "text-0", "text": "副作用"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 112, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.092255+00:00", "payload": {"block_id": "text-0", "text": "不会"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 113, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.136507+00:00", "payload": {"block_id": "text-0", "text": "泄漏"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 114, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.173191+00:00", "payload": {"block_id": "text-0", "text": "到"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 115, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.175021+00:00", "payload": {"block_id": "text-0", "text": "后续"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 116, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.213584+00:00", "payload": {"block_id": "text-0", "text": "回合"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 117, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.254554+00:00", "payload": {"block_id": "text-0", "text": "。\n\n"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 118, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.256359+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 119, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.258040+00:00", "payload": {"block_id": "text-0", "text": "第二"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 120, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.259823+00:00", "payload": {"block_id": "text-0", "text": "段"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 121, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.261553+00:00", "payload": {"block_id": "text-0", "text": "："}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 122, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.263502+00:00", "payload": {"block_id": "text-0", "text": "暂停"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 123, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.296708+00:00", "payload": {"block_id": "text-0", "text": "写"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 124, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.338719+00:00", "payload": {"block_id": "text-0", "text": "调"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 125, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.340677+00:00", "payload": {"block_id": "text-0", "text": "用的"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 126, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.342252+00:00", "payload": {"block_id": "text-0", "text": "冻结"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 127, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.389821+00:00", "payload": {"block_id": "text-0", "text": "与"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 128, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.391600+00:00", "payload": {"block_id": "text-0", "text": "恢复"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 129, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.393389+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 130, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.394978+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 131, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.396767+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 132, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.427141+00:00", "payload": {"block_id": "text-0", "text": "当"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 133, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.429182+00:00", "payload": {"block_id": "text-0", "text": "写"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 134, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.471710+00:00", "payload": {"block_id": "text-0", "text": "操作"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 135, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.473573+00:00", "payload": {"block_id": "text-0", "text": "（"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 136, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.503679+00:00", "payload": {"block_id": "text-0", "text": "如"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 137, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.505857+00:00", "payload": {"block_id": "text-0", "text": "受"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 138, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.547475+00:00", "payload": {"block_id": "text-0", "text": "控"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 139, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.549255+00:00", "payload": {"block_id": "text-0", "text": "命令"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 140, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.588096+00:00", "payload": {"block_id": "text-0", "text": "执行"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 141, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.590151+00:00", "payload": {"block_id": "text-0", "text": "或"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 142, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.634469+00:00", "payload": {"block_id": "text-0", "text": "文件"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 143, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.636572+00:00", "payload": {"block_id": "text-0", "text": "上传"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 144, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.638437+00:00", "payload": {"block_id": "text-0", "text": "）"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 145, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.673690+00:00", "payload": {"block_id": "text-0", "text": "因"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 146, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.675349+00:00", "payload": {"block_id": "text-0", "text": "缺少"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 147, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.708631+00:00", "payload": {"block_id": "text-0", "text": " Task"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 148, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.710361+00:00", "payload": {"block_id": "text-0", "text": "Plan"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 149, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.752147+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 150, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.754228+00:00", "payload": {"block_id": "text-0", "text": "而被"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 151, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.812298+00:00", "payload": {"block_id": "text-0", "text": "治理"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 152, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.829477+00:00", "payload": {"block_id": "text-0", "text": "层"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 153, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.831294+00:00", "payload": {"block_id": "text-0", "text": "暂停"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 154, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.833188+00:00", "payload": {"block_id": "text-0", "text": "时"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 155, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.834728+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 156, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.836230+00:00", "payload": {"block_id": "text-0", "text": "被"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 157, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.869623+00:00", "payload": {"block_id": "text-0", "text": "冻结"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 158, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.871506+00:00", "payload": {"block_id": "text-0", "text": "的"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 159, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.908204+00:00", "payload": {"block_id": "text-0", "text": " Tool"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 160, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.909894+00:00", "payload": {"block_id": "text-0", "text": "Call"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 161, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.911157+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 162, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.912335+00:00", "payload": {"block_id": "text-0", "text": "及其"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 163, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.953807+00:00", "payload": {"block_id": "text-0", "text": "精确"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 164, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.990707+00:00", "payload": {"block_id": "text-0", "text": "参数"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 165, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:22.992921+00:00", "payload": {"block_id": "text-0", "text": "会"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 166, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.032418+00:00", "payload": {"block_id": "text-0", "text": "持久"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 167, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.083364+00:00", "payload": {"block_id": "text-0", "text": "保存在"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 168, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.085281+00:00", "payload": {"block_id": "text-0", "text": " Session"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 169, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.120400+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 170, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.122423+00:00", "payload": {"block_id": "text-0", "text": "中"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 171, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.124341+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 172, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.125812+00:00", "payload": {"block_id": "text-0", "text": "Agent"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 173, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.166318+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 174, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.168266+00:00", "payload": {"block_id": "text-0", "text": "在同一"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 175, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.193666+00:00", "payload": {"block_id": "text-0", "text": "轮"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 176, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.195639+00:00", "payload": {"block_id": "text-0", "text": "提交"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 177, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.233253+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 178, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.235431+00:00", "payload": {"block_id": "text-0", "text": "f"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 179, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.272810+00:00", "payload": {"block_id": "text-0", "text": "leet"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 180, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.274540+00:00", "payload": {"block_id": "text-0", "text": "ops"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 181, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.276389+00:00", "payload": {"block_id": "text-0", "text": "_p"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 182, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.278245+00:00", "payload": {"block_id": "text-0", "text": "resent"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 183, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.280047+00:00", "payload": {"block_id": "text-0", "text": "_"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 184, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.281668+00:00", "payload": {"block_id": "text-0", "text": "plan"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 185, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.321830+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 186, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.323912+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 187, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.325829+00:00", "payload": {"block_id": "text-0", "text": "后"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 188, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.354093+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 189, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.356168+00:00", "payload": {"block_id": "text-0", "text": "治理"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 190, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.393661+00:00", "payload": {"block_id": "text-0", "text": "层"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 191, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.396009+00:00", "payload": {"block_id": "text-0", "text": "评估"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 192, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.438993+00:00", "payload": {"block_id": "text-0", "text": "并"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 193, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.477293+00:00", "payload": {"block_id": "text-0", "text": "等待"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 194, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.516118+00:00", "payload": {"block_id": "text-0", "text": "审批"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 195, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.557451+00:00", "payload": {"block_id": "text-0", "text": "；"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 196, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.598674+00:00", "payload": {"block_id": "text-0", "text": "一旦"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 197, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.635180+00:00", "payload": {"block_id": "text-0", "text": "批准"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 198, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.637382+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 199, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.639546+00:00", "payload": {"block_id": "text-0", "text": "运行时"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 200, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.675216+00:00", "payload": {"block_id": "text-0", "text": "直接"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 201, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.677065+00:00", "payload": {"block_id": "text-0", "text": "恢复"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 202, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.717383+00:00", "payload": {"block_id": "text-0", "text": "原来"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 203, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.763480+00:00", "payload": {"block_id": "text-0", "text": "冻结"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 204, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.765217+00:00", "payload": {"block_id": "text-0", "text": "的"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 205, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.766751+00:00", "payload": {"block_id": "text-0", "text": " Tool"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 206, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.848060+00:00", "payload": {"block_id": "text-0", "text": "Call"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 207, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.849774+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 208, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.851030+00:00", "payload": {"block_id": "text-0", "text": "不允许"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 209, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.853269+00:00", "payload": {"block_id": "text-0", "text": "也不可能"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 210, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.886548+00:00", "payload": {"block_id": "text-0", "text": "修改"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 211, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.888608+00:00", "payload": {"block_id": "text-0", "text": "原始"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 212, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.918229+00:00", "payload": {"block_id": "text-0", "text": "参数"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 213, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.919969+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 214, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.921265+00:00", "payload": {"block_id": "text-0", "text": "这意味着"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 215, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:23.967390+00:00", "payload": {"block_id": "text-0", "text": " Session"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 216, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.000082+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 217, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.002052+00:00", "payload": {"block_id": "text-0", "text": "恢复"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 218, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.039734+00:00", "payload": {"block_id": "text-0", "text": "的不是"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 219, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.096779+00:00", "payload": {"block_id": "text-0", "text": "\""}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 220, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.118091+00:00", "payload": {"block_id": "text-0", "text": "重"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 221, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.158892+00:00", "payload": {"block_id": "text-0", "text": "试"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 222, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.201580+00:00", "payload": {"block_id": "text-0", "text": "\"，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 223, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.203590+00:00", "payload": {"block_id": "text-0", "text": "而是"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 224, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.205039+00:00", "payload": {"block_id": "text-0", "text": "精确"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 225, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.240380+00:00", "payload": {"block_id": "text-0", "text": "延续"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 226, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.242374+00:00", "payload": {"block_id": "text-0", "text": "——"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 227, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.280899+00:00", "payload": {"block_id": "text-0", "text": "执行"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 228, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.324738+00:00", "payload": {"block_id": "text-0", "text": "上下文"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 229, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.364652+00:00", "payload": {"block_id": "text-0", "text": "、"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 230, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.366543+00:00", "payload": {"block_id": "text-0", "text": "目标"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 231, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.432571+00:00", "payload": {"block_id": "text-0", "text": "主机"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 232, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.442497+00:00", "payload": {"block_id": "text-0", "text": "、"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 233, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.444600+00:00", "payload": {"block_id": "text-0", "text": "命令"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 234, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.482893+00:00", "payload": {"block_id": "text-0", "text": "参数"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 235, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.524149+00:00", "payload": {"block_id": "text-0", "text": "和"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 236, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.526096+00:00", "payload": {"block_id": "text-0", "text": "验证"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 237, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.575432+00:00", "payload": {"block_id": "text-0", "text": "条件"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 238, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.619257+00:00", "payload": {"block_id": "text-0", "text": "在"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 239, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.620982+00:00", "payload": {"block_id": "text-0", "text": "暂停"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 240, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.674910+00:00", "payload": {"block_id": "text-0", "text": "前"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 241, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.699586+00:00", "payload": {"block_id": "text-0", "text": "就已"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 242, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.701533+00:00", "payload": {"block_id": "text-0", "text": "确定"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 243, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.744623+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 244, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.746412+00:00", "payload": {"block_id": "text-0", "text": "审批"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 245, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.782155+00:00", "payload": {"block_id": "text-0", "text": "只"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 246, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.821985+00:00", "payload": {"block_id": "text-0", "text": "决定"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 247, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.857480+00:00", "payload": {"block_id": "text-0", "text": "是否"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 248, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.859014+00:00", "payload": {"block_id": "text-0", "text": "放"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 249, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.890437+00:00", "payload": {"block_id": "text-0", "text": "行"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 250, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.892404+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 251, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:24.897188+00:00", "payload": {"finish_reason": "stop", "input_tokens": 7142, "latency_ms": 10033, "model_id": "deepseek-v4-pro", "output_tokens": 440, "over_budget": false, "total_tokens": 7582}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 252, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:24.918927+00:00", "payload": {"metadata": {}, "node": "reason", "route": "final_answer"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 253, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:24.920146+00:00", "payload": {"node": "respond"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 254, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:24.925012+00:00", "payload": {"metadata": {}, "node": "respond", "route": "done"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 255, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:24.926069+00:00", "payload": {"last_node": "respond"}, "run_id": "r-29153b10fd744c5aa86f4014259f8c5f", "sequence": 256, "type": "run_completed"}
+{"occurred_at": "2026-08-11T14:06:25.002729+00:00", "payload": {"workflow_id": "fleetops.main", "workflow_version": "4.1.0"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 1, "type": "run_started"}
+{"occurred_at": "2026-08-11T14:06:25.004007+00:00", "payload": {"node": "dispatch"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 2, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:25.004860+00:00", "payload": {"metadata": {}, "node": "dispatch", "route": "reason"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 3, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:25.005723+00:00", "payload": {"node": "reason"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 4, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:25.032298+00:00", "payload": {"attempt": 1, "message_count": 5, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 5, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:26.450960+00:00", "payload": {"call_id": "call_00_HiS9NBzqDuIXWwfZi8aS9520", "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 6, "type": "llm_tool_input_started"}
+{"occurred_at": "2026-08-11T14:06:26.622366+00:00", "payload": {"call_id": "call_00_HiS9NBzqDuIXWwfZi8aS9520", "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 7, "type": "llm_tool_input_completed"}
+{"occurred_at": "2026-08-11T14:06:26.624083+00:00", "payload": {"finish_reason": "tool_calls", "input_tokens": 7416, "latency_ms": 1586, "model_id": "deepseek-v4-pro", "output_tokens": 91, "over_budget": false, "total_tokens": 7507}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 8, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:26.641770+00:00", "payload": {"metadata": {"tool_call_count": 1}, "node": "reason", "route": "tool_calls"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 9, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:26.642997+00:00", "payload": {"node": "invoke_tool"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 10, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:26.644083+00:00", "payload": {"call_id": "call_00_HiS9NBzqDuIXWwfZi8aS9520", "requested_by_model": true, "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 11, "type": "tool_proposed"}
+{"occurred_at": "2026-08-11T14:06:26.666499+00:00", "payload": {"attempt": 1, "target_ids": [], "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 12, "type": "tool_started"}
+{"occurred_at": "2026-08-11T14:06:26.698603+00:00", "payload": {"call_id": "call_00_HiS9NBzqDuIXWwfZi8aS9520", "error_code": null, "evidence_refs": ["artifact://e5149b431ba13fca04b26218f416c6e23a7739fa8685c1bad2021c13aaface93"], "status": "success", "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 13, "type": "tool_completed"}
+{"occurred_at": "2026-08-11T14:06:26.734524+00:00", "payload": {"metadata": {}, "node": "invoke_tool", "route": "observed"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 14, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:26.735695+00:00", "payload": {"node": "reason"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 15, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:26.751958+00:00", "payload": {"attempt": 1, "message_count": 7, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 16, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:28.615710+00:00", "payload": {"call_id": "call_00_Dr3dsU7w7zAovNypIIeb3313", "tool_name": "create_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 17, "type": "llm_tool_input_started"}
+{"occurred_at": "2026-08-11T14:06:29.022670+00:00", "payload": {"call_id": "call_00_Dr3dsU7w7zAovNypIIeb3313", "tool_name": "create_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 18, "type": "llm_tool_input_completed"}
+{"occurred_at": "2026-08-11T14:06:29.024088+00:00", "payload": {"finish_reason": "tool_calls", "input_tokens": 7686, "latency_ms": 2267, "model_id": "deepseek-v4-pro", "output_tokens": 183, "over_budget": false, "total_tokens": 7869}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 19, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:29.045755+00:00", "payload": {"metadata": {"tool_call_count": 1}, "node": "reason", "route": "tool_calls"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 20, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:29.046848+00:00", "payload": {"node": "invoke_tool"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 21, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:29.047945+00:00", "payload": {"call_id": "call_00_Dr3dsU7w7zAovNypIIeb3313", "requested_by_model": true, "tool_name": "create_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 22, "type": "tool_proposed"}
+{"occurred_at": "2026-08-11T14:06:29.062680+00:00", "payload": {"call_id": "call_00_Dr3dsU7w7zAovNypIIeb3313", "error_code": "task_plan_revision_required", "status": "denied", "tool_name": "create_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 23, "type": "tool_denied"}
+{"occurred_at": "2026-08-11T14:06:29.080554+00:00", "payload": {"metadata": {}, "node": "invoke_tool", "route": "observed"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 24, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:29.081776+00:00", "payload": {"node": "reason"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 25, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:29.100302+00:00", "payload": {"attempt": 1, "message_count": 10, "model_id": "deepseek-v4-pro", "tool_count": 1}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 26, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:33.642551+00:00", "payload": {"call_id": "call_00_gzbtXqEXtECk7KohLPld4729", "tool_name": "fleetops_present_plan"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 27, "type": "llm_tool_input_started"}
+{"occurred_at": "2026-08-11T14:06:35.553940+00:00", "payload": {"call_id": "call_00_gzbtXqEXtECk7KohLPld4729", "tool_name": "fleetops_present_plan"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 28, "type": "llm_tool_input_completed"}
+{"occurred_at": "2026-08-11T14:06:35.555698+00:00", "payload": {"finish_reason": "tool_calls", "input_tokens": 2468, "latency_ms": 6452, "model_id": "deepseek-v4-pro", "output_tokens": 462, "over_budget": false, "total_tokens": 2930}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 29, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:35.578764+00:00", "payload": {"metadata": {"tool_call_count": 1}, "node": "reason", "route": "tool_calls"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 30, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:35.579970+00:00", "payload": {"node": "invoke_tool"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 31, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:35.581188+00:00", "payload": {"call_id": "call_00_gzbtXqEXtECk7KohLPld4729", "requested_by_model": true, "tool_name": "fleetops_present_plan"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 32, "type": "tool_proposed"}
+{"occurred_at": "2026-08-11T14:06:35.605218+00:00", "payload": {"attempt": 1, "target_ids": [], "tool_name": "fleetops_present_plan"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 33, "type": "tool_started"}
+{"occurred_at": "2026-08-11T14:06:35.625689+00:00", "payload": {"call_id": "call_00_gzbtXqEXtECk7KohLPld4729", "error_code": null, "evidence_refs": [], "status": "success", "tool_name": "fleetops_present_plan"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 34, "type": "tool_completed"}
+{"occurred_at": "2026-08-11T14:06:35.661275+00:00", "payload": {"metadata": {}, "node": "invoke_tool", "route": "resume_task_plan"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 35, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:35.662454+00:00", "payload": {"node": "invoke_tool"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 36, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:35.663562+00:00", "payload": {"call_id": "call_00_Dr3dsU7w7zAovNypIIeb3313", "requested_by_model": true, "tool_name": "create_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 37, "type": "tool_proposed"}
+{"occurred_at": "2026-08-11T14:06:35.690465+00:00", "payload": {"attempt": 1, "target_ids": [], "tool_name": "create_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 38, "type": "tool_started"}
+{"occurred_at": "2026-08-11T14:06:35.725631+00:00", "payload": {"call_id": "call_00_Dr3dsU7w7zAovNypIIeb3313", "error_code": null, "evidence_refs": ["artifact://d9aa5dc05e60467141d4f3304fbe89751b4d84e7b97634c3f10a149cacf76ddc"], "status": "success", "tool_name": "create_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 39, "type": "tool_completed"}
+{"occurred_at": "2026-08-11T14:06:35.758627+00:00", "payload": {"metadata": {}, "node": "invoke_tool", "route": "observed"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 40, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:35.760059+00:00", "payload": {"node": "reason"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 41, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:35.780030+00:00", "payload": {"attempt": 1, "message_count": 9, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 42, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:37.270958+00:00", "payload": {"call_id": "call_00_8Pcf11aiYwlHkFLxwoDj1729", "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 43, "type": "llm_tool_input_started"}
+{"occurred_at": "2026-08-11T14:06:37.463734+00:00", "payload": {"call_id": "call_00_8Pcf11aiYwlHkFLxwoDj1729", "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 44, "type": "llm_tool_input_completed"}
+{"occurred_at": "2026-08-11T14:06:37.465421+00:00", "payload": {"finish_reason": "tool_calls", "input_tokens": 8088, "latency_ms": 1680, "model_id": "deepseek-v4-pro", "output_tokens": 59, "over_budget": false, "total_tokens": 8147}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 45, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:37.483707+00:00", "payload": {"metadata": {"tool_call_count": 1}, "node": "reason", "route": "tool_calls"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 46, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:37.485018+00:00", "payload": {"node": "invoke_tool"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 47, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:37.486452+00:00", "payload": {"call_id": "call_00_8Pcf11aiYwlHkFLxwoDj1729", "requested_by_model": true, "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 48, "type": "tool_proposed"}
+{"occurred_at": "2026-08-11T14:06:37.509223+00:00", "payload": {"attempt": 1, "target_ids": [], "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 49, "type": "tool_started"}
+{"occurred_at": "2026-08-11T14:06:37.539637+00:00", "payload": {"call_id": "call_00_8Pcf11aiYwlHkFLxwoDj1729", "error_code": null, "evidence_refs": ["artifact://e9b205304f682c1e3086916dd9b92c0555ec8d6653873ec67292f5ce259adb6b"], "status": "success", "tool_name": "read_file"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 50, "type": "tool_completed"}
+{"occurred_at": "2026-08-11T14:06:37.573884+00:00", "payload": {"metadata": {}, "node": "invoke_tool", "route": "observed"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 51, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:37.575106+00:00", "payload": {"node": "reason"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 52, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:37.593352+00:00", "payload": {"attempt": 1, "message_count": 11, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 53, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:39.727589+00:00", "payload": {"block_id": "text-0", "text": "三步"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 54, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.764119+00:00", "payload": {"block_id": "text-0", "text": "全部"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 55, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.765788+00:00", "payload": {"block_id": "text-0", "text": "完成"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 56, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.767635+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 57, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.806274+00:00", "payload": {"block_id": "text-0", "text": "核"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 58, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.808145+00:00", "payload": {"block_id": "text-0", "text": "验"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 59, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.809930+00:00", "payload": {"block_id": "text-0", "text": "通过"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 60, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.844076+00:00", "payload": {"block_id": "text-0", "text": "：\n\n"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 61, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.846240+00:00", "payload": {"block_id": "text-0", "text": "-"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 62, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.847965+00:00", "payload": {"block_id": "text-0", "text": " **"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 63, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.886075+00:00", "payload": {"block_id": "text-0", "text": "fi"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 64, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.887849+00:00", "payload": {"block_id": "text-0", "text": "xture"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 65, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.889336+00:00", "payload": {"block_id": "text-0", "text": ".txt"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 66, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.891137+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 67, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.893145+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 68, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.922949+00:00", "payload": {"block_id": "text-0", "text": "原文"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 69, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.924598+00:00", "payload": {"block_id": "text-0", "text": "为"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 70, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.970751+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 71, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.972441+00:00", "payload": {"block_id": "text-0", "text": "F"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 72, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.974037+00:00", "payload": {"block_id": "text-0", "text": "leet"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 73, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:39.975852+00:00", "payload": {"block_id": "text-0", "text": "Ops"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 74, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.024618+00:00", "payload": {"block_id": "text-0", "text": " phase"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 75, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.026456+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 76, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.027869+00:00", "payload": {"block_id": "text-0", "text": "5"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 77, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.029416+00:00", "payload": {"block_id": "text-0", "text": "."}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 78, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.031051+00:00", "payload": {"block_id": "text-0", "text": "5"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 79, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.032539+00:00", "payload": {"block_id": "text-0", "text": " smoke"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 80, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.059600+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 81, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.061436+00:00", "payload": {"block_id": "text-0", "text": "。\n"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 82, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.063111+00:00", "payload": {"block_id": "text-0", "text": "-"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 83, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.064725+00:00", "payload": {"block_id": "text-0", "text": " **"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 84, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.066586+00:00", "payload": {"block_id": "text-0", "text": "result"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 85, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.093782+00:00", "payload": {"block_id": "text-0", "text": ".txt"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 86, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.095520+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 87, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.096958+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 88, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.098261+00:00", "payload": {"block_id": "text-0", "text": "已"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 89, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.100310+00:00", "payload": {"block_id": "text-0", "text": "创建"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 90, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.129503+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 91, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.131300+00:00", "payload": {"block_id": "text-0", "text": "写入"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 92, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.132699+00:00", "payload": {"block_id": "text-0", "text": "原文"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 93, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.177299+00:00", "payload": {"block_id": "text-0", "text": "并"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 94, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.201059+00:00", "payload": {"block_id": "text-0", "text": "追加"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 95, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.202719+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 96, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.204095+00:00", "payload": {"block_id": "text-0", "text": "VER"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 97, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.205797+00:00", "payload": {"block_id": "text-0", "text": "IFIED"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 98, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.207386+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 99, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.243535+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 100, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.245585+00:00", "payload": {"block_id": "text-0", "text": "内容"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 101, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.247442+00:00", "payload": {"block_id": "text-0", "text": "为"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 102, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.292024+00:00", "payload": {"block_id": "text-0", "text": "两"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 103, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.293927+00:00", "payload": {"block_id": "text-0", "text": "行"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 104, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.295543+00:00", "payload": {"block_id": "text-0", "text": "："}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 105, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.332639+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 106, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.334726+00:00", "payload": {"block_id": "text-0", "text": "F"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 107, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.336191+00:00", "payload": {"block_id": "text-0", "text": "leet"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 108, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.337816+00:00", "payload": {"block_id": "text-0", "text": "Ops"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 109, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.339427+00:00", "payload": {"block_id": "text-0", "text": " phase"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 110, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.340681+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 111, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.365400+00:00", "payload": {"block_id": "text-0", "text": "5"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 112, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.367032+00:00", "payload": {"block_id": "text-0", "text": "."}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 113, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.368512+00:00", "payload": {"block_id": "text-0", "text": "5"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 114, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.370071+00:00", "payload": {"block_id": "text-0", "text": " smoke"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 115, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.372210+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 116, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.373581+00:00", "payload": {"block_id": "text-0", "text": " +"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 117, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.402782+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 118, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.404416+00:00", "payload": {"block_id": "text-0", "text": "VER"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 119, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.406562+00:00", "payload": {"block_id": "text-0", "text": "IFIED"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 120, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.408546+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 121, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.410120+00:00", "payload": {"block_id": "text-0", "text": "。\n"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 122, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.411340+00:00", "payload": {"block_id": "text-0", "text": "-"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 123, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.489552+00:00", "payload": {"block_id": "text-0", "text": " **"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 124, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.491278+00:00", "payload": {"block_id": "text-0", "text": "再次"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 125, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.504309+00:00", "payload": {"block_id": "text-0", "text": "读取"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 126, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.506151+00:00", "payload": {"block_id": "text-0", "text": "核"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 127, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.542470+00:00", "payload": {"block_id": "text-0", "text": "验"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 128, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.544421+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 129, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.546004+00:00", "payload": {"block_id": "text-0", "text": "："}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 130, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.547651+00:00", "payload": {"block_id": "text-0", "text": "创建"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 131, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.603527+00:00", "payload": {"block_id": "text-0", "text": "时的"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 132, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.605498+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 133, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.647342+00:00", "payload": {"block_id": "text-0", "text": "after"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 134, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.649162+00:00", "payload": {"block_id": "text-0", "text": "_hash"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 135, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.650986+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 136, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.652463+00:00", "payload": {"block_id": "text-0", "text": "（"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 137, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.653744+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 138, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.655249+00:00", "payload": {"block_id": "text-0", "text": "91"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 139, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.657206+00:00", "payload": {"block_id": "text-0", "text": "d"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 140, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.658763+00:00", "payload": {"block_id": "text-0", "text": "877"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 141, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.660749+00:00", "payload": {"block_id": "text-0", "text": "f"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 142, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.695386+00:00", "payload": {"block_id": "text-0", "text": "…"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 143, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.697191+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 144, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.725954+00:00", "payload": {"block_id": "text-0", "text": "）"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 145, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.728045+00:00", "payload": {"block_id": "text-0", "text": "与"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 146, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.729571+00:00", "payload": {"block_id": "text-0", "text": "再次"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 147, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.731214+00:00", "payload": {"block_id": "text-0", "text": "读取"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 148, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.732816+00:00", "payload": {"block_id": "text-0", "text": "的"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 149, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.752495+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 150, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.754594+00:00", "payload": {"block_id": "text-0", "text": "content"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 151, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.756187+00:00", "payload": {"block_id": "text-0", "text": "_hash"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 152, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.757757+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 153, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.759420+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 154, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.761277+00:00", "payload": {"block_id": "text-0", "text": "一致"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 155, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.798735+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 156, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.800349+00:00", "payload": {"block_id": "text-0", "text": "文件"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 157, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.801914+00:00", "payload": {"block_id": "text-0", "text": "内容"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 158, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.833551+00:00", "payload": {"block_id": "text-0", "text": "确认"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 159, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.874569+00:00", "payload": {"block_id": "text-0", "text": "正确"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 160, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.876550+00:00", "payload": {"block_id": "text-0", "text": "无误"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 161, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.914967+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 162, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:40.918318+00:00", "payload": {"finish_reason": "stop", "input_tokens": 8329, "latency_ms": 3316, "model_id": "deepseek-v4-pro", "output_tokens": 237, "over_budget": false, "total_tokens": 8566}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 163, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:40.940478+00:00", "payload": {"metadata": {}, "node": "reason", "route": "final_answer"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 164, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:40.941773+00:00", "payload": {"node": "respond"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 165, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:40.942805+00:00", "payload": {"metadata": {}, "node": "respond", "route": "done"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 166, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:40.943717+00:00", "payload": {"last_node": "respond"}, "run_id": "r-f757740af107413d848934470f8fa92c", "sequence": 167, "type": "run_completed"}
+{"occurred_at": "2026-08-11T14:06:41.022531+00:00", "payload": {"workflow_id": "fleetops.main", "workflow_version": "4.1.0"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 1, "type": "run_started"}
+{"occurred_at": "2026-08-11T14:06:41.023932+00:00", "payload": {"node": "dispatch"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 2, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:41.025147+00:00", "payload": {"metadata": {}, "node": "dispatch", "route": "reason"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 3, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:41.026205+00:00", "payload": {"node": "reason"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 4, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:41.046182+00:00", "payload": {"attempt": 1, "message_count": 13, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 5, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:43.508350+00:00", "payload": {"block_id": "text-0", "text": "##"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 6, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.552660+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 7, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.554254+00:00", "payload": {"block_id": "text-0", "text": "前"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 8, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.555811+00:00", "payload": {"block_id": "text-0", "text": "两"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 9, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.557380+00:00", "payload": {"block_id": "text-0", "text": "轮"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 10, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.559478+00:00", "payload": {"block_id": "text-0", "text": "结果"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 11, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.579108+00:00", "payload": {"block_id": "text-0", "text": "总结"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 12, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.580748+00:00", "payload": {"block_id": "text-0", "text": "\n\n"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 13, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.582079+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 14, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.583301+00:00", "payload": {"block_id": "text-0", "text": "第一"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 15, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.585305+00:00", "payload": {"block_id": "text-0", "text": "轮"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 16, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.587043+00:00", "payload": {"block_id": "text-0", "text": "："}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 17, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.619214+00:00", "payload": {"block_id": "text-0", "text": "F"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 18, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.621063+00:00", "payload": {"block_id": "text-0", "text": "leet"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 19, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.622696+00:00", "payload": {"block_id": "text-0", "text": "Ops"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 20, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.663130+00:00", "payload": {"block_id": "text-0", "text": " Session"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 21, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.664820+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 22, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.666360+00:00", "payload": {"block_id": "text-0", "text": "恢复"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 23, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.667962+00:00", "payload": {"block_id": "text-0", "text": "机制"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 24, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.669658+00:00", "payload": {"block_id": "text-0", "text": "解释"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 25, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.719095+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 26, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.720811+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 27, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.722148+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 28, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.723737+00:00", "payload": {"block_id": "text-0", "text": "用"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 29, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.763597+00:00", "payload": {"block_id": "text-0", "text": "两"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 30, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.765680+00:00", "payload": {"block_id": "text-0", "text": "段"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 31, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.767310+00:00", "payload": {"block_id": "text-0", "text": "文字"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 32, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.768788+00:00", "payload": {"block_id": "text-0", "text": "分别"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 33, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.810543+00:00", "payload": {"block_id": "text-0", "text": "说明了"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 34, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.812238+00:00", "payload": {"block_id": "text-0", "text": "会话"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 35, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.841180+00:00", "payload": {"block_id": "text-0", "text": "状态"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 36, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.843354+00:00", "payload": {"block_id": "text-0", "text": "保留"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 37, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.873970+00:00", "payload": {"block_id": "text-0", "text": "（"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 38, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.920209+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 39, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.921716+00:00", "payload": {"block_id": "text-0", "text": "ret"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 40, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.923131+00:00", "payload": {"block_id": "text-0", "text": "ention"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 41, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.959149+00:00", "payload": {"block_id": "text-0", "text": "_"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 42, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.961223+00:00", "payload": {"block_id": "text-0", "text": "scope"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 43, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.963049+00:00", "payload": {"block_id": "text-0", "text": "="}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 44, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.964443+00:00", "payload": {"block_id": "text-0", "text": "session"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 45, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.966396+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 46, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:43.968120+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 47, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.003574+00:00", "payload": {"block_id": "text-0", "text": "跨"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 48, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.005466+00:00", "payload": {"block_id": "text-0", "text": "轮"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 49, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.018622+00:00", "payload": {"block_id": "text-0", "text": "保持"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 50, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.047202+00:00", "payload": {"block_id": "text-0", "text": "进程"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 51, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.087152+00:00", "payload": {"block_id": "text-0", "text": "、"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 52, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.088909+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 53, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.090129+00:00", "payload": {"block_id": "text-0", "text": "run"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 54, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.126020+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 55, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.127965+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 56, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.129541+00:00", "payload": {"block_id": "text-0", "text": "则"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 57, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.164038+00:00", "payload": {"block_id": "text-0", "text": "当"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 58, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.165882+00:00", "payload": {"block_id": "text-0", "text": "轮"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 59, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.205910+00:00", "payload": {"block_id": "text-0", "text": "清理"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 60, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.207770+00:00", "payload": {"block_id": "text-0", "text": "）"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 61, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.209153+00:00", "payload": {"block_id": "text-0", "text": "和"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 62, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.210799+00:00", "payload": {"block_id": "text-0", "text": "写"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 63, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.280749+00:00", "payload": {"block_id": "text-0", "text": "调用"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 64, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.282545+00:00", "payload": {"block_id": "text-0", "text": "冻结"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 65, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.284129+00:00", "payload": {"block_id": "text-0", "text": "-"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 66, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.323843+00:00", "payload": {"block_id": "text-0", "text": "恢复"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 67, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.325538+00:00", "payload": {"block_id": "text-0", "text": "流程"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 68, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.327305+00:00", "payload": {"block_id": "text-0", "text": "（"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 69, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.328893+00:00", "payload": {"block_id": "text-0", "text": "被"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 70, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.367677+00:00", "payload": {"block_id": "text-0", "text": "暂停"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 71, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.369742+00:00", "payload": {"block_id": "text-0", "text": "的"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 72, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.399388+00:00", "payload": {"block_id": "text-0", "text": " Tool"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 73, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.401375+00:00", "payload": {"block_id": "text-0", "text": "Call"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 74, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.403172+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 75, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.404781+00:00", "payload": {"block_id": "text-0", "text": "参数"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 76, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.441168+00:00", "payload": {"block_id": "text-0", "text": "持久"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 77, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.442921+00:00", "payload": {"block_id": "text-0", "text": "保存"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 78, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.479939+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 79, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.482099+00:00", "payload": {"block_id": "text-0", "text": "审批"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 80, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.518592+00:00", "payload": {"block_id": "text-0", "text": "后"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 81, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.520294+00:00", "payload": {"block_id": "text-0", "text": "由"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 82, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.563455+00:00", "payload": {"block_id": "text-0", "text": "运行时"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 83, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.565369+00:00", "payload": {"block_id": "text-0", "text": "精确"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 84, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.567022+00:00", "payload": {"block_id": "text-0", "text": "恢复"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 85, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.630669+00:00", "payload": {"block_id": "text-0", "text": "原"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 86, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.632797+00:00", "payload": {"block_id": "text-0", "text": "调用"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 87, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.643953+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 88, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.645645+00:00", "payload": {"block_id": "text-0", "text": "不可"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 89, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.647475+00:00", "payload": {"block_id": "text-0", "text": "修改"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 90, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.673282+00:00", "payload": {"block_id": "text-0", "text": "参数"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 91, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.675175+00:00", "payload": {"block_id": "text-0", "text": "）。\n\n"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 92, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.677355+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 93, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.679066+00:00", "payload": {"block_id": "text-0", "text": "第二轮"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 94, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.713025+00:00", "payload": {"block_id": "text-0", "text": "："}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 95, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.714885+00:00", "payload": {"block_id": "text-0", "text": "fi"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 96, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.716184+00:00", "payload": {"block_id": "text-0", "text": "xture"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 97, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.755276+00:00", "payload": {"block_id": "text-0", "text": ".txt"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 98, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.757182+00:00", "payload": {"block_id": "text-0", "text": " →"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 99, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.758827+00:00", "payload": {"block_id": "text-0", "text": " result"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 100, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.760401+00:00", "payload": {"block_id": "text-0", "text": ".txt"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 101, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.792375+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 102, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.794442+00:00", "payload": {"block_id": "text-0", "text": "文件"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 103, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.796287+00:00", "payload": {"block_id": "text-0", "text": "流水"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 104, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.831931+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 105, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.867818+00:00", "payload": {"block_id": "text-0", "text": "**"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 106, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.869699+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 107, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.871328+00:00", "payload": {"block_id": "text-0", "text": "先"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 108, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.922757+00:00", "payload": {"block_id": "text-0", "text": "读取"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 109, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.924597+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 110, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.926446+00:00", "payload": {"block_id": "text-0", "text": "fi"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 111, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.927925+00:00", "payload": {"block_id": "text-0", "text": "xture"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 112, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.929484+00:00", "payload": {"block_id": "text-0", "text": ".txt"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 113, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.930997+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 114, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.948096+00:00", "payload": {"block_id": "text-0", "text": "（"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 115, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.950147+00:00", "payload": {"block_id": "text-0", "text": "内容"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 116, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.988081+00:00", "payload": {"block_id": "text-0", "text": "为"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 117, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.990136+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 118, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:44.991786+00:00", "payload": {"block_id": "text-0", "text": "F"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 119, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.028187+00:00", "payload": {"block_id": "text-0", "text": "leet"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 120, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.030071+00:00", "payload": {"block_id": "text-0", "text": "Ops"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 121, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.031730+00:00", "payload": {"block_id": "text-0", "text": " phase"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 122, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.033247+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 123, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.035312+00:00", "payload": {"block_id": "text-0", "text": "5"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 124, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.036738+00:00", "payload": {"block_id": "text-0", "text": "."}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 125, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.066147+00:00", "payload": {"block_id": "text-0", "text": "5"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 126, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.068099+00:00", "payload": {"block_id": "text-0", "text": " smoke"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 127, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.069564+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 128, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.070780+00:00", "payload": {"block_id": "text-0", "text": "），"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 129, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.072773+00:00", "payload": {"block_id": "text-0", "text": "再"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 130, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.104431+00:00", "payload": {"block_id": "text-0", "text": "创建"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 131, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.106264+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 132, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.108154+00:00", "payload": {"block_id": "text-0", "text": "result"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 133, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.109645+00:00", "payload": {"block_id": "text-0", "text": ".txt"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 134, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.111350+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 135, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.112857+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 136, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.152942+00:00", "payload": {"block_id": "text-0", "text": "写入"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 137, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.154660+00:00", "payload": {"block_id": "text-0", "text": "原文"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 138, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.156172+00:00", "payload": {"block_id": "text-0", "text": "加"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 139, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.191388+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 140, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.193327+00:00", "payload": {"block_id": "text-0", "text": "VER"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 141, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.194667+00:00", "payload": {"block_id": "text-0", "text": "IFIED"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 142, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.196068+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 143, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.239493+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 144, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.241638+00:00", "payload": {"block_id": "text-0", "text": "最后"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 145, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.277314+00:00", "payload": {"block_id": "text-0", "text": "再次"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 146, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.279101+00:00", "payload": {"block_id": "text-0", "text": "读取"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 147, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.280694+00:00", "payload": {"block_id": "text-0", "text": "核"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 148, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.311849+00:00", "payload": {"block_id": "text-0", "text": "验"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 149, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.313496+00:00", "payload": {"block_id": "text-0", "text": "——"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 150, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.315259+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 151, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.348350+00:00", "payload": {"block_id": "text-0", "text": "content"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 152, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.350235+00:00", "payload": {"block_id": "text-0", "text": "_hash"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 153, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.351741+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 154, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.353441+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 155, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.355311+00:00", "payload": {"block_id": "text-0", "text": "前后"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 156, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.381718+00:00", "payload": {"block_id": "text-0", "text": "一致"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 157, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.383520+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 158, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.385426+00:00", "payload": {"block_id": "text-0", "text": "确认"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 159, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.387628+00:00", "payload": {"block_id": "text-0", "text": "文件"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 160, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.418464+00:00", "payload": {"block_id": "text-0", "text": "内容"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 161, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.420287+00:00", "payload": {"block_id": "text-0", "text": "正确"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 162, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.462640+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 163, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.528043+00:00", "payload": {"block_id": "text-0", "text": "三步"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 164, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.535927+00:00", "payload": {"block_id": "text-0", "text": "均"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 165, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.575018+00:00", "payload": {"block_id": "text-0", "text": "成功"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 166, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.576716+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 167, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:45.578943+00:00", "payload": {"finish_reason": "stop", "input_tokens": 8280, "latency_ms": 4524, "model_id": "deepseek-v4-pro", "output_tokens": 295, "over_budget": false, "total_tokens": 8575}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 168, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:45.601837+00:00", "payload": {"metadata": {}, "node": "reason", "route": "final_answer"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 169, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:45.602894+00:00", "payload": {"node": "respond"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 170, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:45.603749+00:00", "payload": {"metadata": {}, "node": "respond", "route": "done"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 171, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:45.604684+00:00", "payload": {"last_node": "respond"}, "run_id": "r-d341e99755664902a0cca402bcdc5819", "sequence": 172, "type": "run_completed"}
+{"occurred_at": "2026-08-11T14:06:46.515378+00:00", "payload": {"workflow_id": "fleetops.main", "workflow_version": "4.1.0"}, "run_id": "r-8859e131a61748c6ba1b15d14cd43dcd", "sequence": 1, "type": "run_started"}
+{"occurred_at": "2026-08-11T14:06:46.516560+00:00", "payload": {"node": "dispatch"}, "run_id": "r-8859e131a61748c6ba1b15d14cd43dcd", "sequence": 2, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:46.517646+00:00", "payload": {"metadata": {}, "node": "dispatch", "route": "reason"}, "run_id": "r-8859e131a61748c6ba1b15d14cd43dcd", "sequence": 3, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:46.518600+00:00", "payload": {"node": "reason"}, "run_id": "r-8859e131a61748c6ba1b15d14cd43dcd", "sequence": 4, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:46.537145+00:00", "payload": {"attempt": 1, "message_count": 3, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-8859e131a61748c6ba1b15d14cd43dcd", "sequence": 5, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:46.975586+00:00", "payload": {"last_node": "reason"}, "run_id": "r-8859e131a61748c6ba1b15d14cd43dcd", "sequence": 6, "type": "run_cancelled"}
+{"occurred_at": "2026-08-11T14:06:47.078895+00:00", "payload": {"workflow_id": "fleetops.main", "workflow_version": "4.1.0"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 1, "type": "run_started"}
+{"occurred_at": "2026-08-11T14:06:47.080112+00:00", "payload": {"node": "dispatch"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 2, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:47.081078+00:00", "payload": {"metadata": {}, "node": "dispatch", "route": "reason"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 3, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:47.082149+00:00", "payload": {"node": "reason"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 4, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:47.104932+00:00", "payload": {"attempt": 1, "message_count": 5, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 5, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:48.570981+00:00", "payload": {"block_id": "text-0", "text": "SESSION"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 6, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:48.573076+00:00", "payload": {"block_id": "text-0", "text": "_CONT"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 7, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:48.574894+00:00", "payload": {"block_id": "text-0", "text": "IN"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 8, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:48.616316+00:00", "payload": {"block_id": "text-0", "text": "U"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 9, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:48.617929+00:00", "payload": {"block_id": "text-0", "text": "ES"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 10, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:06:48.620787+00:00", "payload": {"finish_reason": "stop", "input_tokens": 7172, "latency_ms": 1511, "model_id": "deepseek-v4-pro", "output_tokens": 25, "over_budget": false, "total_tokens": 7197}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 11, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:48.638677+00:00", "payload": {"metadata": {}, "node": "reason", "route": "final_answer"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 12, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:48.639753+00:00", "payload": {"node": "respond"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 13, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:48.640868+00:00", "payload": {"metadata": {}, "node": "respond", "route": "done"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 14, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:48.641798+00:00", "payload": {"last_node": "respond"}, "run_id": "r-7f0d2fa5485f42f4b32a6d856f3afb84", "sequence": 15, "type": "run_completed"}
+{"occurred_at": "2026-08-11T14:06:49.464514+00:00", "payload": {"workflow_id": "fleetops.main", "workflow_version": "4.1.0"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 1, "type": "run_started"}
+{"occurred_at": "2026-08-11T14:06:49.465596+00:00", "payload": {"node": "dispatch"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 2, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:49.466530+00:00", "payload": {"metadata": {}, "node": "dispatch", "route": "reason"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 3, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:49.467262+00:00", "payload": {"node": "reason"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 4, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:49.485832+00:00", "payload": {"attempt": 1, "message_count": 3, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 5, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:51.820518+00:00", "payload": {"call_id": "call_00_996WNTktQLd8MKj4Vh2K5085", "tool_name": "create_file"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 6, "type": "llm_tool_input_started"}
+{"occurred_at": "2026-08-11T14:06:52.116933+00:00", "payload": {"call_id": "call_00_996WNTktQLd8MKj4Vh2K5085", "tool_name": "create_file"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 7, "type": "llm_tool_input_completed"}
+{"occurred_at": "2026-08-11T14:06:52.118122+00:00", "payload": {"finish_reason": "tool_calls", "input_tokens": 7153, "latency_ms": 2630, "model_id": "deepseek-v4-pro", "output_tokens": 119, "over_budget": false, "total_tokens": 7272}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 8, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:52.139746+00:00", "payload": {"metadata": {"tool_call_count": 1}, "node": "reason", "route": "tool_calls"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 9, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:52.140784+00:00", "payload": {"node": "invoke_tool"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 10, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:52.141835+00:00", "payload": {"call_id": "call_00_996WNTktQLd8MKj4Vh2K5085", "requested_by_model": true, "tool_name": "create_file"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 11, "type": "tool_proposed"}
+{"occurred_at": "2026-08-11T14:06:52.155633+00:00", "payload": {"call_id": "call_00_996WNTktQLd8MKj4Vh2K5085", "error_code": "task_plan_revision_required", "status": "denied", "tool_name": "create_file"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 12, "type": "tool_denied"}
+{"occurred_at": "2026-08-11T14:06:52.173534+00:00", "payload": {"metadata": {}, "node": "invoke_tool", "route": "observed"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 13, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:52.174422+00:00", "payload": {"node": "reason"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 14, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:52.192053+00:00", "payload": {"attempt": 1, "message_count": 6, "model_id": "deepseek-v4-pro", "tool_count": 1}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 15, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:06:56.150257+00:00", "payload": {"call_id": "call_00_fYiMcM0is3qE9YSz0uRF0542", "tool_name": "fleetops_present_plan"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 16, "type": "llm_tool_input_started"}
+{"occurred_at": "2026-08-11T14:06:57.522254+00:00", "payload": {"call_id": "call_00_fYiMcM0is3qE9YSz0uRF0542", "tool_name": "fleetops_present_plan"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 17, "type": "llm_tool_input_completed"}
+{"occurred_at": "2026-08-11T14:06:57.523658+00:00", "payload": {"finish_reason": "tool_calls", "input_tokens": 1871, "latency_ms": 5330, "model_id": "deepseek-v4-pro", "output_tokens": 385, "over_budget": false, "total_tokens": 2256}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 18, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:06:57.545843+00:00", "payload": {"metadata": {"tool_call_count": 1}, "node": "reason", "route": "tool_calls"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 19, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:57.547008+00:00", "payload": {"node": "invoke_tool"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 20, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:57.547896+00:00", "payload": {"call_id": "call_00_fYiMcM0is3qE9YSz0uRF0542", "requested_by_model": true, "tool_name": "fleetops_present_plan"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 21, "type": "tool_proposed"}
+{"occurred_at": "2026-08-11T14:06:57.573407+00:00", "payload": {"attempt": 1, "target_ids": [], "tool_name": "fleetops_present_plan"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 22, "type": "tool_started"}
+{"occurred_at": "2026-08-11T14:06:57.592710+00:00", "payload": {"call_id": "call_00_fYiMcM0is3qE9YSz0uRF0542", "error_code": null, "evidence_refs": [], "status": "success", "tool_name": "fleetops_present_plan"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 23, "type": "tool_completed"}
+{"occurred_at": "2026-08-11T14:06:57.625776+00:00", "payload": {"metadata": {}, "node": "invoke_tool", "route": "await_plan_approval"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 24, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:57.626793+00:00", "payload": {"node": "await_plan_approval"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 25, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:57.627724+00:00", "payload": {"metadata": {}, "node": "await_plan_approval", "route": "done"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 26, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:57.628548+00:00", "payload": {"last_node": "await_plan_approval"}, "run_id": "r-4991116495a841a89f0d7f19d6702e09", "sequence": 27, "type": "run_completed"}
+{"occurred_at": "2026-08-11T14:06:57.711586+00:00", "payload": {"workflow_id": "fleetops.main", "workflow_version": "4.1.0"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 1, "type": "run_started"}
+{"occurred_at": "2026-08-11T14:06:57.712663+00:00", "payload": {"node": "dispatch"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 2, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:57.713481+00:00", "payload": {"metadata": {}, "node": "dispatch", "route": "invoke_tool"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 3, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:57.714181+00:00", "payload": {"node": "invoke_tool"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 4, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:57.715009+00:00", "payload": {"call_id": "call_00_996WNTktQLd8MKj4Vh2K5085", "requested_by_model": true, "tool_name": "create_file"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 5, "type": "tool_proposed"}
+{"occurred_at": "2026-08-11T14:06:57.747198+00:00", "payload": {"attempt": 1, "target_ids": [], "tool_name": "create_file"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 6, "type": "tool_started"}
+{"occurred_at": "2026-08-11T14:06:57.784607+00:00", "payload": {"call_id": "call_00_996WNTktQLd8MKj4Vh2K5085", "error_code": null, "evidence_refs": ["artifact://2a9d1f687883c3793ab91b578eeb64c4c5e9eef34b015266947f52b99c5dbcc4"], "status": "success", "tool_name": "create_file"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 7, "type": "tool_completed"}
+{"occurred_at": "2026-08-11T14:06:57.816734+00:00", "payload": {"metadata": {}, "node": "invoke_tool", "route": "observed"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 8, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:06:57.817671+00:00", "payload": {"node": "reason"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 9, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:06:57.835865+00:00", "payload": {"attempt": 1, "message_count": 5, "model_id": "deepseek-v4-pro", "tool_count": 16}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 10, "type": "llm_started"}
+{"occurred_at": "2026-08-11T14:07:00.020718+00:00", "payload": {"block_id": "text-0", "text": "文件"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 11, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.022392+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 12, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.093502+00:00", "payload": {"block_id": "text-0", "text": "appro"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 13, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.095211+00:00", "payload": {"block_id": "text-0", "text": "val"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 14, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.097329+00:00", "payload": {"block_id": "text-0", "text": "_res"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 15, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.098717+00:00", "payload": {"block_id": "text-0", "text": "ume"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 16, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.100410+00:00", "payload": {"block_id": "text-0", "text": ".txt"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 17, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.101567+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 18, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.153757+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 19, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.155125+00:00", "payload": {"block_id": "text-0", "text": "已"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 20, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.156244+00:00", "payload": {"block_id": "text-0", "text": "创建"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 21, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.208473+00:00", "payload": {"block_id": "text-0", "text": "完成"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 22, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.270630+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 23, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.272162+00:00", "payload": {"block_id": "text-0", "text": "内容"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 24, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.273395+00:00", "payload": {"block_id": "text-0", "text": "严格"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 25, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.337153+00:00", "payload": {"block_id": "text-0", "text": "为"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 26, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.338714+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 27, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.340225+00:00", "payload": {"block_id": "text-0", "text": "APP"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 28, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.341510+00:00", "payload": {"block_id": "text-0", "text": "RO"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 29, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.342961+00:00", "payload": {"block_id": "text-0", "text": "VAL"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 30, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.343999+00:00", "payload": {"block_id": "text-0", "text": "_RES"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 31, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.412147+00:00", "payload": {"block_id": "text-0", "text": "UME"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 32, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.413772+00:00", "payload": {"block_id": "text-0", "text": "_OK"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 33, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.415168+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 34, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.416411+00:00", "payload": {"block_id": "text-0", "text": " +"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 35, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.481827+00:00", "payload": {"block_id": "text-0", "text": " "}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 36, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.483197+00:00", "payload": {"block_id": "text-0", "text": "换"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 37, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.484455+00:00", "payload": {"block_id": "text-0", "text": "行"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 38, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.485644+00:00", "payload": {"block_id": "text-0", "text": "符"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 39, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.487668+00:00", "payload": {"block_id": "text-0", "text": "，"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 40, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.549909+00:00", "payload": {"block_id": "text-0", "text": "散"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 41, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.621074+00:00", "payload": {"block_id": "text-0", "text": "列"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 42, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.622381+00:00", "payload": {"block_id": "text-0", "text": "值为"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 43, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.688669+00:00", "payload": {"block_id": "text-0", "text": " `"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 44, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.690081+00:00", "payload": {"block_id": "text-0", "text": "697"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 45, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.770249+00:00", "payload": {"block_id": "text-0", "text": "a"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 46, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.771826+00:00", "payload": {"block_id": "text-0", "text": "2"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 47, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.773126+00:00", "payload": {"block_id": "text-0", "text": "ad"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 48, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.840161+00:00", "payload": {"block_id": "text-0", "text": "ba"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 49, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.841587+00:00", "payload": {"block_id": "text-0", "text": "1"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 50, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.950419+00:00", "payload": {"block_id": "text-0", "text": "..."}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 51, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.952008+00:00", "payload": {"block_id": "text-0", "text": "`"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 52, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.953376+00:00", "payload": {"block_id": "text-0", "text": "。"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 53, "type": "llm_text_delta"}
+{"occurred_at": "2026-08-11T14:07:00.955361+00:00", "payload": {"finish_reason": "stop", "input_tokens": 7492, "latency_ms": 3118, "model_id": "deepseek-v4-pro", "output_tokens": 91, "over_budget": false, "total_tokens": 7583}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 54, "type": "llm_completed"}
+{"occurred_at": "2026-08-11T14:07:00.977746+00:00", "payload": {"metadata": {}, "node": "reason", "route": "final_answer"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 55, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:07:00.978952+00:00", "payload": {"node": "respond"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 56, "type": "node_started"}
+{"occurred_at": "2026-08-11T14:07:00.980047+00:00", "payload": {"metadata": {}, "node": "respond", "route": "done"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 57, "type": "node_completed"}
+{"occurred_at": "2026-08-11T14:07:00.980761+00:00", "payload": {"last_node": "respond"}, "run_id": "r-7ab86b1941e8440cb24e8266e462faf9", "sequence": 58, "type": "run_completed"}

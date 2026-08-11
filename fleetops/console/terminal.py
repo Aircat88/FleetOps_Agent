@@ -10,6 +10,7 @@ import time
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.data_structures import Point
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import FormattedText
@@ -24,6 +25,7 @@ from prompt_toolkit.layout import (
     Window,
 )
 from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
 
 from fleetops.console.commands import CommandRegistry, DEFAULT_COMMAND_REGISTRY
@@ -86,6 +88,21 @@ class ConsoleCompleter(Completer):
             return
 
 
+class ConsoleBodyControl(FormattedTextControl):
+    def __init__(self, *args, scroll: Callable[[int], None], **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._scroll = scroll
+
+    def mouse_handler(self, mouse_event: MouseEvent):
+        if mouse_event.event_type is MouseEventType.SCROLL_UP:
+            self._scroll(-3)
+            return None
+        if mouse_event.event_type is MouseEventType.SCROLL_DOWN:
+            self._scroll(3)
+            return None
+        return super().mouse_handler(mouse_event)
+
+
 class AsyncConsoleTerminal:
     """Retained Console surface with a fixed composer and status line."""
 
@@ -112,11 +129,14 @@ class AsyncConsoleTerminal:
         self._state = ConsoleViewState()
         self._redactor = redactor or SecretRedactor()
         self._theme = theme or select_theme()
-        self._pending_prompt: asyncio.Future[str] | None = None
+        self._submitted: asyncio.Queue[str | BaseException] = asyncio.Queue()
         self._run_task: asyncio.Task[object] | None = None
         self._decision_index = 0
+        self._decision_submitting = False
         self._follow_tail = True
         self._new_output = False
+        self._body_line_count = 1
+        self._body_cursor_line = 0
 
         self._history = InMemoryHistory()
         self._buffer = Buffer(
@@ -126,7 +146,14 @@ class AsyncConsoleTerminal:
             complete_while_typing=True,
         )
         self._bindings = self._create_bindings()
-        self._body = FormattedTextControl(self._body_text, focusable=False)
+        self._body = ConsoleBodyControl(
+            self._body_text,
+            focusable=False,
+            show_cursor=False,
+            get_cursor_position=self._body_cursor_position,
+            scroll=self._scroll_body,
+        )
+        self._queue = FormattedTextControl(self._queue_text, focusable=False)
         self._status = FormattedTextControl(self._status_text, focusable=False)
         composer = Window(
             BufferControl(buffer=self._buffer),
@@ -140,6 +167,15 @@ class AsyncConsoleTerminal:
         root = HSplit(
             (
                 self._body_window,
+                ConditionalContainer(
+                    Window(
+                        self._queue,
+                        height=Dimension(min=1, max=4),
+                        wrap_lines=True,
+                        style="class:warning",
+                    ),
+                    filter=Condition(lambda: bool(self._state.queue)),
+                ),
                 Window(height=1, char="─"),
                 ConditionalContainer(
                     composer,
@@ -155,7 +191,7 @@ class AsyncConsoleTerminal:
             layout=Layout(root, focused_element=composer),
             key_bindings=self._bindings,
             full_screen=True,
-            mouse_support=False,
+            mouse_support=True,
             input=input,
             output=output,
             style=self._style(),
@@ -183,7 +219,10 @@ class AsyncConsoleTerminal:
         @bindings.add("enter")
         def submit(event) -> None:
             if self._state.decision is not None and self._state.decision.kind is not DecisionKind.USER_INPUT:
+                if self._decision_submitting:
+                    return
                 value = self._decision_command()
+                self._decision_submitting = True
             else:
                 value = self._buffer.text
             if not value.strip():
@@ -250,21 +289,15 @@ class AsyncConsoleTerminal:
 
         @bindings.add("pageup")
         def page_up(event) -> None:
-            self._follow_tail = False
-            self._body_window.vertical_scroll = max(0, self._body_window.vertical_scroll - 5)
-            self.application.invalidate()
+            self._scroll_body(-5)
 
         @bindings.add("pagedown")
         def page_down(event) -> None:
-            self._body_window.vertical_scroll += 5
-            self.application.invalidate()
+            self._scroll_body(5)
 
         @bindings.add("end")
         def end(event) -> None:
-            self._follow_tail = True
-            self._new_output = False
-            self._body_window.vertical_scroll = 10**9
-            self.application.invalidate()
+            self._scroll_body(10**9)
 
         @bindings.add("c-l")
         def redraw(event) -> None:
@@ -299,19 +332,54 @@ class AsyncConsoleTerminal:
 
     def _move_decision(self, amount: int) -> None:
         options = self._decision_options()
-        if options:
+        if options and not self._decision_submitting:
             self._decision_index = (self._decision_index + amount) % len(options)
             self.application.invalidate()
 
+    def _click_decision(self, index: int, mouse_event: MouseEvent) -> None:
+        if (
+            mouse_event.event_type is not MouseEventType.MOUSE_UP
+            or self._decision_submitting
+        ):
+            return
+        self._decision_index = index
+        command = self._decision_command()
+        self._decision_submitting = True
+        self._history.append_string(command)
+        self._finish_prompt(command)
+        self.application.invalidate()
+
     def _finish_prompt(self, value: str) -> None:
-        future = self._pending_prompt
-        if future is not None and not future.done():
-            future.set_result(value)
+        self._submitted.put_nowait(value)
 
     def _fail_prompt(self, error: BaseException) -> None:
-        future = self._pending_prompt
-        if future is not None and not future.done():
-            future.set_exception(error)
+        self._submitted.put_nowait(error)
+
+    def _body_cursor_position(self) -> Point:
+        tail = max(0, self._body_line_count - 1)
+        line = tail if self._follow_tail else min(self._body_cursor_line, tail)
+        return Point(x=0, y=line)
+
+    def _scroll_body(self, amount: int) -> None:
+        tail = max(0, self._body_line_count - 1)
+        current = tail if self._follow_tail else min(self._body_cursor_line, tail)
+        target = max(0, min(tail, current + amount))
+        self._body_cursor_line = target
+        self._follow_tail = target == tail
+        if self._follow_tail:
+            self._new_output = False
+        if hasattr(self, "application"):
+            self.application.invalidate()
+
+    def _queue_text(self) -> str:
+        lines = []
+        for index, item in enumerate(self._state.queue[:3], start=1):
+            preview = " ".join(item.text.split())
+            lines.append(f"QUEUED [{index}] {preview[:120]}  /edit {index}  /drop {index}")
+        remaining = len(self._state.queue) - len(lines)
+        if remaining > 0:
+            lines.append(f"... and {remaining} more; use /queue")
+        return "\n".join(lines)
 
     def _body_text(self) -> FormattedText:
         width = 100
@@ -330,11 +398,29 @@ class AsyncConsoleTerminal:
                 f"[{item}]" if index == self._decision_index else item
                 for index, item in enumerate(options)
             )
-            text = f"{text}\n\nChoose: {selected}"
+            text = (
+                f"{text}\n\nChoose: {selected}"
+                "\n←/→ or Tab select · Enter confirm · mouse click"
+            )
         text = self._redactor.redact(text)
-        fragments: list[tuple[str, str]] = []
+        self._body_line_count = max(1, len(text.splitlines()))
+        if self._follow_tail:
+            self._body_cursor_line = self._body_line_count - 1
+        fragments = []
         for line in text.splitlines(keepends=True):
             stripped = line.lstrip()
+            if stripped.startswith("Choose:") and options:
+                prefix = line[:len(line) - len(stripped)] + "Choose: "
+                fragments.append(("class:muted", prefix))
+                for index, item in enumerate(options):
+                    label = f"[{item}]" if index == self._decision_index else item
+                    suffix = "  " if index < len(options) - 1 else "\n"
+                    fragments.append((
+                        "class:accent" if index == self._decision_index else "",
+                        label + suffix,
+                        lambda event, choice=index: self._click_decision(choice, event),
+                    ))
+                continue
             if stripped.startswith(("YOU", "FLEET", "TOOL", "PLAN REVIEW", "PERMISSION REQUIRED", "INPUT REQUIRED")):
                 style = "class:accent"
             elif stripped.startswith("✓"):
@@ -388,8 +474,17 @@ class AsyncConsoleTerminal:
         ):
             self._new_output = True
         self._state = state
+        if (
+            state.composer.draft != previous.composer.draft
+            and state.composer.draft != self._buffer.text
+        ):
+            cursor = max(0, min(state.composer.cursor, len(state.composer.draft)))
+            self._buffer.set_document(Document(
+                state.composer.draft, cursor_position=cursor
+            ))
         if state.decision != previous.decision:
             self._decision_index = 0
+            self._decision_submitting = False
         self.application.invalidate()
 
     def set_cancel_handler(self, handler: Callable[[], Awaitable[None]]) -> None:
@@ -409,12 +504,10 @@ class AsyncConsoleTerminal:
         if self._run_task is None:
             self._run_task = asyncio.create_task(self.application.run_async())
             await asyncio.sleep(0)
-        loop = asyncio.get_running_loop()
-        self._pending_prompt = loop.create_future()
-        try:
-            return await self._pending_prompt
-        finally:
-            self._pending_prompt = None
+        value = await self._submitted.get()
+        if isinstance(value, BaseException):
+            raise value
+        return value
 
     async def close(self) -> None:
         if self._run_task is None:

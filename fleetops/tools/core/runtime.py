@@ -127,7 +127,10 @@ class ToolRuntime:
                 outcome = item
             else:
                 outcome = await self._execute_prepared(item, context)
-            if outcome.directive is not ToolDirective.AWAIT_APPROVAL:
+            if outcome.directive not in {
+                ToolDirective.AWAIT_APPROVAL,
+                ToolDirective.REQUEST_TASK_PLAN,
+            }:
                 await self._settle_tool_call(outcome, item.intent if isinstance(item, PreparedExecution) else intents[len(outcomes)], context)
             outcomes.append(outcome)
         return tuple(outcomes)
@@ -641,7 +644,19 @@ class ToolRuntime:
                 )
                 return await self._deny_prepared(
                     intent, run, target_ids, digest, code,
-                    "Operation is outside the approved Session scope or TaskPlan",
+                    (
+                        "A matching approved TaskPlan is required. Call "
+                        "fleetops_present_plan with a complete plan for the user's "
+                        "original requested change."
+                        if session_decision is SessionAuthorizationDecision.REPLAN
+                        else "Operation is outside the approved Session scope or TaskPlan"
+                    ),
+                    retryable=session_decision is SessionAuthorizationDecision.REPLAN,
+                    directive=(
+                        ToolDirective.REQUEST_TASK_PLAN
+                        if session_decision is SessionAuthorizationDecision.REPLAN
+                        else ToolDirective.CONTINUE_REASONING
+                    ),
                 )
             else:
                 decision = await self._policy.evaluate(permission)
@@ -1086,11 +1101,14 @@ class ToolRuntime:
         batch_id: str | None = None,
         step_id: str | None = None,
         target_id: str | None = None,
+        retryable: bool = False,
+        directive: ToolDirective = ToolDirective.CONTINUE_REASONING,
     ) -> ToolOutcome:
-        error = self._error(
-            code,
-            ToolErrorCategory.PERMISSION,
-            message,
+        error = ToolErrorInfo(
+            code=code,
+            category=ToolErrorCategory.PERMISSION,
+            safe_message=self._redactor.redact(message),
+            retryable=retryable,
             stage=stage,
             batch_id=batch_id,
             step_id=step_id,
@@ -1105,7 +1123,7 @@ class ToolRuntime:
             status=ToolStatus.DENIED.value,
             error_code=error.code,
         )
-        return await self._finish_early(intent, run, error)
+        return await self._finish_early(intent, run, error, directive=directive)
 
     async def _reject_batch(
         self,
@@ -1156,7 +1174,12 @@ class ToolRuntime:
         )
 
     async def _finish_early(
-        self, intent: ToolCallIntent, run: RunContext, error: ToolErrorInfo
+        self,
+        intent: ToolCallIntent,
+        run: RunContext,
+        error: ToolErrorInfo,
+        *,
+        directive: ToolDirective = ToolDirective.CONTINUE_REASONING,
     ) -> ToolOutcome:
         status = (
             ToolStatus.DENIED
@@ -1169,7 +1192,7 @@ class ToolRuntime:
             if status is ToolStatus.DENIED
             else ToolResult.failed(error)
         )
-        return ToolOutcome(result, ToolDirective.CONTINUE_REASONING)
+        return ToolOutcome(result, directive)
 
     async def _emit_early(
         self, intent: ToolCallIntent, run: RunContext, code: str, status: ToolStatus

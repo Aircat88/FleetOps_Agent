@@ -254,7 +254,10 @@ class OutputProcessor:
         elif outcome.directive is ToolDirective.AWAIT_APPROVAL:
             if not isinstance(outcome.directive_payload, ApprovalRequest):
                 return self._invalid_outcome(timing)
-        elif outcome.directive is ToolDirective.AWAIT_PLAN_APPROVAL:
+        elif outcome.directive in {
+            ToolDirective.AWAIT_PLAN_APPROVAL,
+            ToolDirective.RESUME_TASK_PLAN,
+        }:
             if not isinstance(outcome.directive_payload, TaskPlan):
                 return self._invalid_outcome(timing)
         elif outcome.directive_payload is not None:

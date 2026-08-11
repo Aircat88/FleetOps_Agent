@@ -25,6 +25,7 @@ from fleetops.llm.types import (
     LLMRole,
     TokenUsage,
 )
+from fleetops.llm.errors import LLMCallError, LLMErrorCategory, LLMErrorInfo
 from fleetops.testing.fake_llm import FakeLLM
 from tests.conftest import make_context, make_spec
 
@@ -48,6 +49,14 @@ class FailingNode:
     async def run(self, state, context):
         del state, context
         raise RuntimeError("sensitive failure text")
+
+
+class ModelNode:
+    async def run(self, state, context):
+        await context.call_llm(
+            LLMRequest(messages=(LLMMessage(role=LLMRole.USER, content="hi"),))
+        )
+        return NodeResult(state, "done")
 
 
 def llm(responses=()):
@@ -113,6 +122,32 @@ async def test_node_exception_is_safe_failed_outcome():
     assert outcome.status is RunStatus.FAILED
     assert outcome.error_message == "Workflow execution failed"
     assert "sensitive failure text" not in str(sink.events[-1].payload)
+
+
+@pytest.mark.asyncio
+async def test_non_retryable_model_rejection_has_distinct_terminal_status():
+    definition = WorkflowDefinition(
+        "test.workflow",
+        "v1",
+        "model",
+        {"model": ModelNode()},
+        {("model", "done"): END},
+    )
+    failure = LLMCallError(LLMErrorInfo(
+        category=LLMErrorCategory.INVALID_REQUEST,
+        safe_message="Model provider rejected the request",
+        retryable=False,
+        status_code=400,
+    ))
+    fake = llm([failure])
+    _, sink, node_context = context_for(definition, fake_llm=fake)
+
+    outcome = await WorkflowRunner().run(definition, State(), node_context)
+
+    assert outcome.status is RunStatus.MODEL_REQUEST_REJECTED
+    assert outcome.error_code == "model_request_rejected"
+    assert len(fake.requests) == 1
+    assert sink.events[-1].type is RuntimeEventType.MODEL_REQUEST_REJECTED
 
 
 @pytest.mark.asyncio

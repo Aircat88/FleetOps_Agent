@@ -7,6 +7,7 @@ from fleetops.agents.fleetops.nodes import (
     AwaitUserInputNode,
     AwaitApprovalNode,
     AwaitPlanApprovalNode,
+    DispatchNode,
     InvokeToolNode,
     ReasonNode,
     RespondNode,
@@ -17,7 +18,7 @@ from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.agents.fleetops.session_store import SessionStore
 
 WORKFLOW_ID = "fleetops.main"
-WORKFLOW_VERSION = "4.0.0"
+WORKFLOW_VERSION = "4.1.0"
 
 
 def build_fleetops_workflow(
@@ -30,8 +31,9 @@ def build_fleetops_workflow(
     return WorkflowDefinition(
         workflow_id=WORKFLOW_ID,
         version=WORKFLOW_VERSION,
-        entry_node="reason",
+        entry_node="dispatch",
         nodes={
+            "dispatch": DispatchNode(),
             "reason": ReasonNode(tool_registry, tool_names, assembler, session_store),
             "invoke_tool": InvokeToolNode(
                 tool_registry, assembler, tools, session_store
@@ -42,6 +44,8 @@ def build_fleetops_workflow(
             "respond": RespondNode(),
         },
         routes={
+            ("dispatch", "reason"): "reason",
+            ("dispatch", "invoke_tool"): "invoke_tool",
             ("reason", "final_answer"): "respond",
             ("reason", "tool_calls"): "invoke_tool",
             ("reason", "invalid_response"): "respond",
@@ -49,6 +53,7 @@ def build_fleetops_workflow(
             ("invoke_tool", "await_user_input"): "await_user_input",
             ("invoke_tool", "await_approval"): "await_approval",
             ("invoke_tool", "await_plan_approval"): "await_plan_approval",
+            ("invoke_tool", "resume_task_plan"): "invoke_tool",
             ("invoke_tool", "terminated"): "respond",
             ("invoke_tool", "stalled"): "respond",
             ("await_user_input", "done"): END,

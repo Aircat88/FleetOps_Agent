@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from datetime import datetime, timedelta, timezone
 from io import BytesIO, StringIO, TextIOWrapper
 import json
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponse, FleetOpsResponseStatus
+from fleetops.agents.fleetops.plan import TaskPlan, TaskPlanStep
 from fleetops.agents.fleetops.session_schemas import (
     SessionApprovalUpdate,
     SessionTurnResult,
@@ -26,6 +28,7 @@ from fleetops.console.cli import PROGRAM_NAME, _parser
 from fleetops.console.display import ConsoleIO, ConsoleTracePrinter, ObservedLLM, render_action_plan
 from fleetops.console.session import CONSOLE_ACTOR_ID, ConsoleExit, OperatorSession
 from fleetops.console.transcript import SessionTranscript
+from fleetops.console.view_model import TaskPlanRequested
 from fleetops.config.policy import load_policy_config
 from fleetops.security.redaction import SecretRedactor
 from fleetops.llm.types import (
@@ -119,6 +122,25 @@ def _turn(response: FleetOpsResponse, revision: int) -> SessionTurnResult:
         run_id=f"run-{revision}",
         session_status=SessionStatus.OPEN,
         response=response,
+    )
+
+
+def _task_plan() -> TaskPlan:
+    return TaskPlan(
+        plan_id="task-plan-1",
+        session_id="session-1",
+        revision=1,
+        goal="Create test01.md",
+        workspace_root="D:/workspace",
+        steps=(TaskPlanStep(
+            step_id="create-test01",
+            title="Create test01.md",
+            operation_family="workspace.create",
+            files=("test01.md",),
+            effect_class="write",
+            verification="Read test01.md",
+        ),),
+        created_at=datetime.now(timezone.utc),
     )
 
 
@@ -305,6 +327,83 @@ async def test_operator_session_denies_exact_plan_without_execution():
     assert len(sessions.denied) == 1
     assert sessions.approved == []
     assert sessions.closed == []
+
+
+@pytest.mark.asyncio
+async def test_active_run_queue_item_can_be_moved_back_to_composer():
+    session = OperatorSession(
+        SimpleNamespace(sessions=FakeSessions()),
+        ConsoleIO(StringIO(), input_fn=lambda _: "/quit"),
+        environment_id="demo",
+    )
+    assert await session._handle_active_input("follow-up request") is False
+    assert await session._handle_active_input("/edit 1") is False
+    assert session._io.state.queue == ()
+    assert session._io.state.composer.draft == "follow-up request"
+
+
+@pytest.mark.asyncio
+async def test_task_plan_decision_closes_while_approval_continues():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingSessions:
+        calls = 0
+
+        async def approve_task_plan(self, **kwargs):
+            del kwargs
+            self.calls += 1
+            entered.set()
+            await release.wait()
+            return _turn(FleetOpsResponse(
+                status=FleetOpsResponseStatus.ANSWERED,
+                answer="created test01.md",
+            ), 3)
+
+    services = BlockingSessions()
+    io = ConsoleIO(StringIO())
+    operator = OperatorSession(
+        SimpleNamespace(sessions=services), io, environment_id="demo"
+    )
+    plan = _task_plan()
+    operator._session_id = plan.session_id
+    operator._revision = 2
+    operator._pending_task_plan = plan
+    io.dispatch(TaskPlanRequested(plan))
+
+    approval = asyncio.create_task(operator._approve_task_plan())
+    await asyncio.wait_for(entered.wait(), 1)
+    assert io.state.decision is None
+    assert operator._pending_task_plan is None
+
+    release.set()
+    await approval
+    assert services.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_task_plan_approval_restores_decision():
+    class FailingSessions:
+        async def approve_task_plan(self, **kwargs):
+            del kwargs
+            raise RuntimeError("approval continuation failed")
+
+    io = ConsoleIO(StringIO())
+    operator = OperatorSession(
+        SimpleNamespace(sessions=FailingSessions()), io, environment_id="demo"
+    )
+    plan = _task_plan()
+    operator._session_id = plan.session_id
+    operator._revision = 2
+    operator._pending_task_plan = plan
+    io.dispatch(TaskPlanRequested(plan))
+
+    with pytest.raises(RuntimeError, match="approval continuation failed"):
+        await operator._approve_task_plan()
+
+    assert operator._pending_task_plan == plan
+    assert io.state.decision is not None
+    assert io.state.decision.value == plan
 
 
 @pytest.mark.asyncio

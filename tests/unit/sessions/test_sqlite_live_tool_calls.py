@@ -5,6 +5,7 @@ import json
 import pytest
 
 from fleetops.agents.fleetops.tool_calls import ToolCallStatus
+from fleetops.agents.fleetops.plan import TaskPlanDecision
 from fleetops.agents.fleetops.session_store import MessageKind
 from fleetops.agents.fleetops.schemas import FleetOpsResponseStatus
 from fleetops.agents.fleetops.permission import FleetOpsSessionToolAuthorizer
@@ -121,6 +122,106 @@ async def test_persistent_run_records_tool_call_before_dispatch_and_settles_it(t
 
 
 @pytest.mark.asyncio
+async def test_write_before_task_plan_returns_typed_replan_error(tmp_path):
+    workspace = (tmp_path / "workspace").resolve()
+    create_file = LLMToolCall(
+        id="create-before-plan",
+        name="create_file",
+        arguments_json=json.dumps(
+            {"path": "test01.md", "content": "", "overwrite": False}
+        ),
+    )
+    present_plan = LLMToolCall(
+        id="present-recovery-plan",
+        name="fleetops_present_plan",
+        arguments_json=json.dumps(
+            {
+                "goal": "create test01.md",
+                "revision": 1,
+                "steps": [
+                    {
+                        "step_id": "create-test01",
+                        "title": "Create test01.md",
+                        "operation_family": "workspace.create",
+                        "files": ["test01.md"],
+                        "machine_ids": [],
+                        "effect_class": "write",
+                        "verification": "read test01.md",
+                        "requires_effect_approval": False,
+                    }
+                ],
+            }
+        ),
+    )
+    llm = FakeLLM(
+        (
+            response(tool_calls=(create_file,)),
+            response(tool_calls=(present_plan,)),
+        ),
+        model_id="fake-model",
+        capabilities=ModelCapabilities(True, False, False, None),
+    )
+    settings = FleetOpsSettings(
+        workspace_root=workspace,
+        session_db_path=tmp_path / "sessions.sqlite3",
+        artifact_root=tmp_path / "artifacts",
+        credential_store_path=tmp_path / "credentials.json",
+        audit_path=tmp_path / "audit.jsonl",
+        trace_path=tmp_path / "trace.jsonl",
+        trace_enabled=False,
+        _env_file=None,
+    )
+    application = build_fleetops_application(llm, application_settings=settings)
+    await application.start()
+    try:
+        turn = await application.sessions.start_session(
+            query="create test01.md",
+            environment_id="demo",
+            actor_id="operator",
+        )
+        plan = turn.response.task_plan
+        assert plan is not None
+        pending = next(
+            item
+            for item in await application.session_store.list_tool_calls(
+                turn.session_id
+            )
+            if item.source_call_id == create_file.id
+        )
+        assert pending.status is ToolCallStatus.PENDING
+        assert pending.task_plan_id == plan.plan_id
+        await application.sessions.decide_task_plan(
+            session_id=turn.session_id,
+            plan_revision=plan.revision,
+            decision=TaskPlanDecision.DISCUSS,
+            actor_id="operator",
+            expected_revision=turn.revision,
+        )
+        interrupted = next(
+            item
+            for item in await application.session_store.list_tool_calls(
+                turn.session_id
+            )
+            if item.source_call_id == create_file.id
+        )
+    finally:
+        await application.close()
+
+    assert turn.response.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL
+    first = turn.response.capability_observations[0]
+    assert first.error is not None
+    assert first.error.code == "task_plan_revision_required"
+    assert first.error.code != "policy_evaluation_failed"
+    assert llm.requests[1].tool_choice == "auto"
+    assert [tool.name for tool in llm.requests[1].tools] == [
+        "fleetops_present_plan"
+    ]
+    assert interrupted.status is ToolCallStatus.INTERRUPTED
+    assert interrupted.error is not None
+    assert interrupted.error["code"] == "task_plan_not_approved"
+
+
+@pytest.mark.asyncio
 async def test_default_mode_resumes_the_persisted_action_plan_after_approval(tmp_path):
     workspace = (tmp_path / "workspace").resolve()
     present_plan = LLMToolCall(
@@ -154,8 +255,8 @@ async def test_default_mode_resumes_the_persisted_action_plan_after_approval(tmp
     )
     llm = FakeLLM(
         (
-            response(tool_calls=(present_plan,)),
             response(tool_calls=(create_file,)),
+            response(tool_calls=(present_plan,)),
             response(text="created answer.txt"),
         ),
         model_id="fake-model",
@@ -182,12 +283,28 @@ async def test_default_mode_resumes_the_persisted_action_plan_after_approval(tmp
         assert proposed.response.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL
         task_plan = proposed.response.task_plan
         assert task_plan is not None
+        proposed_calls = await application.session_store.list_tool_calls(
+            proposed.session_id
+        )
+        frozen = next(
+            item for item in proposed_calls
+            if item.source_call_id == create_file.id
+        )
+        assert frozen.status is ToolCallStatus.PENDING
+        assert frozen.task_plan_id == task_plan.plan_id
+        assert frozen.task_plan_revision == task_plan.revision
+        requests_before_approval = len(llm.requests)
         awaiting_effect = await application.sessions.approve_task_plan(
             session_id=proposed.session_id,
             plan_revision=task_plan.revision,
             actor_id="operator",
             expected_revision=proposed.revision,
         )
+        assert len(llm.requests) == requests_before_approval
+        assert llm.requests[1].tool_choice == "auto"
+        assert [tool.name for tool in llm.requests[1].tools] == [
+            "fleetops_present_plan"
+        ]
         assert awaiting_effect.response.status is FleetOpsResponseStatus.NEEDS_APPROVAL
         request = awaiting_effect.response.approval_request
         assert request is not None

@@ -10,6 +10,7 @@ from fleetops.agent_runtime.budgets import (
     BudgetExceeded,
     DeadlineInsufficient,
     ModelRetryExhausted,
+    ModelRequestRejected,
 )
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
@@ -132,6 +133,8 @@ class NodeContext:
                 if deadline_blocked:
                     raise DeadlineInsufficient from exc
                 if delay is None:
+                    if not exc.info.retryable:
+                        raise ModelRequestRejected(exc.info.safe_message) from exc
                     raise ModelRetryExhausted from exc
                 await run.events.emit(
                     RuntimeEventType.LLM_RETRY_WAIT_STARTED,

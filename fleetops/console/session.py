@@ -228,13 +228,16 @@ class OperatorSession:
         if isinstance(parsed, ParsedCommand) and parsed.spec.handler == "drop":
             self._drop_queue(value)
             return False
+        if isinstance(parsed, ParsedCommand) and parsed.spec.handler == "edit":
+            self._edit_queue(value)
+            return False
         if isinstance(parsed, ParsedCommand) and parsed.spec.handler == "help":
             self._show_help(parsed.argument)
             return False
         if parsed is not None:
             self._io.dispatch(CommandFailed(
                 "This command is unavailable while a Run is active. "
-                "Use /cancel, /queue, /drop, /help, or /quit."
+                "Use /cancel, /queue, /drop, /edit, /help, or /quit."
             ))
             return False
         self._turn_queue.enqueue(value)
@@ -477,14 +480,20 @@ class OperatorSession:
             self._io.dispatch(CommandFailed("No TaskPlan is waiting for approval."))
             return
         assert self._session_id is not None and self._revision is not None
-        result = await self._application.sessions.approve_task_plan(
-            session_id=self._session_id,
-            plan_revision=self._pending_task_plan.revision,
-            actor_id=self._actor_id,
-            expected_revision=self._revision,
-        )
+        plan = self._pending_task_plan
         self._pending_task_plan = None
         self._io.dispatch(TaskPlanDecided("approve"))
+        try:
+            result = await self._application.sessions.approve_task_plan(
+                session_id=self._session_id,
+                plan_revision=plan.revision,
+                actor_id=self._actor_id,
+                expected_revision=self._revision,
+            )
+        except BaseException:
+            self._pending_task_plan = plan
+            self._io.dispatch(TaskPlanRequested(plan))
+            raise
         self._accept_result(result)
 
     async def _decide_task_plan(self, decision: TaskPlanDecision) -> None:
@@ -533,15 +542,21 @@ class OperatorSession:
                 ))
                 await self._deny()
                 return
-        result = await self._application.sessions.approve_action(
-            session_id=self._session_id,
-            plan_id=plan.plan_id,
-            action_plan_hash=plan.action_plan_hash,
-            actor_id=self._actor_id,
-            expected_revision=self._revision,
-        )
+        approval = self._pending_approval
         self._pending_approval = None
         self._io.dispatch(ActionPlanDecided("approve"))
+        try:
+            result = await self._application.sessions.approve_action(
+                session_id=self._session_id,
+                plan_id=plan.plan_id,
+                action_plan_hash=plan.action_plan_hash,
+                actor_id=self._actor_id,
+                expected_revision=self._revision,
+            )
+        except BaseException:
+            self._pending_approval = approval
+            self._io.dispatch(ActionPlanRequested(approval))
+            raise
         self._accept_result(result)
 
     async def _deny(self) -> None:

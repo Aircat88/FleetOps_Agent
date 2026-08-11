@@ -12,6 +12,7 @@ from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.agent_runtime.workflow.types import NodeResult
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
+from fleetops.agents.fleetops.message_history import collapse_suspended_call_history
 from fleetops.agents.fleetops.convergence import (
     MAX_TOOL_ATTEMPTS,
     READ_ONLY_INVESTIGATION_LIMIT,
@@ -37,7 +38,7 @@ from fleetops.agents.fleetops.session_store import (
 from fleetops.agents.fleetops.tool_calls import ToolCallRecord, ToolCallStatus
 from fleetops.agents.fleetops.run_termination import project_run_termination
 from fleetops.application.services.change_ledger import append_tool_result
-from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole
+from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole, LLMToolCall
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.tools.core.types import (
@@ -53,6 +54,20 @@ from fleetops.tools.core.types import (
     ToolStatus,
     ToolValidationIssue,
 )
+
+
+_RECOVERABLE_REPLAN_ERRORS = frozenset({"task_plan_revision_required"})
+
+
+class DispatchNode:
+    async def run(
+        self, state: FleetOpsAgentState, context: NodeContext
+    ) -> NodeResult[FleetOpsAgentState]:
+        del context
+        return NodeResult(
+            state=state,
+            route=("invoke_tool" if state.pending_tool_calls else "reason"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +106,26 @@ class ReasonNode:
             ),
         )
         tool_specs = self.tool_registry.get_llm_specs(self.tool_names)
+        replan_required = any(
+            observation.error is not None
+            and observation.error.code in _RECOVERABLE_REPLAN_ERRORS
+            for observation in state.capability_observations
+        )
+        if replan_required:
+            fixed_messages += (LLMMessage(
+                role=LLMRole.SYSTEM,
+                content=(
+                    "治理层要求提交或修订 TaskPlan。下一步必须调用 "
+                    "fleetops_present_plan，为用户原始变更请求提交完整计划；"
+                    "不要解释、重试写操作或向用户再次确认是否需要计划。"
+                ),
+            ),)
+            tool_specs = tuple(
+                spec for spec in tool_specs
+                if spec.name == "fleetops_present_plan"
+            )
+            if not tool_specs:
+                return _invalid(state, "task_plan_tool_unavailable")
         history = state.messages
         context_window = context.model_capabilities.context_window_tokens
         if self.assembler.needs_compaction(
@@ -137,6 +172,8 @@ class ReasonNode:
                 temperature=0.1,
             )
         )
+        if replan_required and not response.tool_calls:
+            return _invalid(state, "task_plan_tool_required")
         if response.tool_calls:
             call_ids = tuple(call.id for call in response.tool_calls)
             if len(set(call_ids)) != len(call_ids):
@@ -441,6 +478,7 @@ class InvokeToolNode:
         awaiting = None
         awaiting_approval = None
         awaiting_plan = None
+        resume_plan = None
         terminal_error = None
         for call, outcome, digest in zip(calls, outcomes, digests, strict=True):
             registration = self.tool_registry.resolve(call.name)
@@ -508,6 +546,8 @@ class InvokeToolNode:
                 awaiting_approval = outcome.directive_payload
             elif outcome.directive is ToolDirective.AWAIT_PLAN_APPROVAL:
                 awaiting_plan = outcome.directive_payload
+            elif outcome.directive is ToolDirective.RESUME_TASK_PLAN:
+                resume_plan = outcome.directive_payload
             registration = self.tool_registry.resolve(call.name)
             if (
                 registration is not None
@@ -515,9 +555,15 @@ class InvokeToolNode:
                 and result.status is ToolStatus.DENIED
                 and result.error is not None
                 and result.error.category is ToolErrorCategory.PERMISSION
+                and result.error.code not in _RECOVERABLE_REPLAN_ERRORS
             ):
                 terminal_error = result.error.code
 
+        execution_dispatched = state.approved_plan is not None and any(
+            registration is not None and not registration.definition.read_only
+            for call in calls
+            if (registration := self.tool_registry.resolve(call.name)) is not None
+        )
         updated = state.model_copy(
             update={
                 "messages": tuple(messages),
@@ -528,8 +574,38 @@ class InvokeToolNode:
                 "awaiting_user_input": awaiting,
                 "awaiting_approval": awaiting_approval,
                 "awaiting_plan": awaiting_plan,
+                "approved_plan": (
+                    None if execution_dispatched else state.approved_plan
+                ),
             }
         )
+        if resume_plan is not None:
+            frozen_call = await _resolve_task_plan_call(
+                self.session_store,
+                self.tool_registry,
+                context.run.session_id,
+                resume_plan.plan_id,
+                resume_plan.revision,
+            )
+            if frozen_call is None:
+                return _invalid(updated, "task_plan_execution_call_unavailable")
+            return NodeResult(
+                state=updated.model_copy(
+                    update={
+                        "messages": collapse_suspended_call_history(
+                            updated.messages, frozen_call.id
+                        ),
+                        "pending_tool_calls": (frozen_call,),
+                        "capability_observations": tuple(
+                            item
+                            for item in updated.capability_observations
+                            if item.call_id != frozen_call.id
+                        ),
+                        "approved_plan": resume_plan,
+                    }
+                ),
+                route="resume_task_plan",
+            )
         if awaiting is not None:
             await context.run.events.emit(RuntimeEventType.USER_INPUT_REQUESTED)
             return NodeResult(state=updated, route="await_user_input")
@@ -558,6 +634,33 @@ class InvokeToolNode:
                 route="stalled",
             )
         return NodeResult(state=updated, route="observed")
+
+
+async def _resolve_task_plan_call(
+    store: SessionStore | None,
+    registry: ToolRegistry,
+    session_id: str | None,
+    plan_id: str,
+    revision: int,
+) -> LLMToolCall | None:
+    if store is None or session_id is None:
+        return None
+    record = await store.get_task_plan_tool_call(session_id, plan_id, revision)
+    if record is None:
+        return None
+    registration = registry.resolve(record.tool_name)
+    if registration is None or registration.definition.read_only:
+        return None
+    return LLMToolCall(
+        id=record.source_call_id,
+        name=record.tool_name,
+        arguments_json=json.dumps(
+            dict(record.arguments),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ),
+    )
 
 
 class AwaitUserInputNode:

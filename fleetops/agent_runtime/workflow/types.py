@@ -18,6 +18,7 @@ class RunStatus(StrEnum):
     BUDGET_EXCEEDED = "budget_exceeded"
     DEADLINE_INSUFFICIENT = "deadline_insufficient"
     MODEL_RETRY_EXHAUSTED = "model_retry_exhausted"
+    MODEL_REQUEST_REJECTED = "model_request_rejected"
 
 
 @dataclass(frozen=True, slots=True)

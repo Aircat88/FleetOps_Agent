@@ -42,6 +42,8 @@ class ToolTargetKind(StrEnum):
 
 class ToolDirective(StrEnum):
     CONTINUE_REASONING = "continue_reasoning"
+    REQUEST_TASK_PLAN = "request_task_plan"
+    RESUME_TASK_PLAN = "resume_task_plan"
     AWAIT_USER_INPUT = "await_user_input"
     AWAIT_APPROVAL = "await_approval"
     AWAIT_PLAN_APPROVAL = "await_plan_approval"

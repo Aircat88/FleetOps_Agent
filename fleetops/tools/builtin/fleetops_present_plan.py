@@ -34,7 +34,7 @@ class PresentPlanOutput(BaseModel):
 
 class PresentPlanTool(FleetOpsTool):
     name = TOOL_NAME
-    description = "Submit the structured plan for the current execution task. This records a plan and never performs its side effects."
+    description = "Bind a structured TaskPlan to the current suspended write call. Use only after a write Tool requests a TaskPlan."
     input_model = PresentPlanInput
     output_model = PresentPlanOutput
 
@@ -49,7 +49,10 @@ class PresentPlanTool(FleetOpsTool):
             effect_kind=ToolEffectKind.NONE, progress_kind=ToolProgressKind.PLAN,
             convergence_group=ToolConvergenceGroup.INTERACTION, target_kind=ToolTargetKind.NONE,
             operation_family="session.plan", scope_description="current Session",
-            allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING, ToolDirective.AWAIT_PLAN_APPROVAL}),
+            allowed_directives=frozenset({
+                ToolDirective.RESUME_TASK_PLAN,
+                ToolDirective.AWAIT_PLAN_APPROVAL,
+            }),
         )
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutcome:
@@ -69,17 +72,19 @@ class PresentPlanTool(FleetOpsTool):
             machine_scope=machine_scope, steps=request.steps,
             created_at=datetime.now(timezone.utc),
         )
-        stored = await self._presenter.present_task_plan(plan)
+        stored = await self._presenter.present_task_plan(
+            plan, source_run_id=context.run_id
+        )
         output = PresentPlanOutput(plan_id=stored.plan_id, revision=stored.revision, plan_hash=stored.content_hash, status=stored.status)
         directive = (
-            ToolDirective.CONTINUE_REASONING
+            ToolDirective.RESUME_TASK_PLAN
             if stored.status is TaskPlanStatus.APPROVED
             else ToolDirective.AWAIT_PLAN_APPROVAL
         )
         return ToolHandlerOutcome(
             ToolHandlerOutput(data=output.model_dump(mode="json"), model_text=f"TaskPlan {stored.plan_id} revision {stored.revision} recorded ({stored.status.value}).", status=ToolStatus.SUCCESS),
             directive,
-            stored if directive is ToolDirective.AWAIT_PLAN_APPROVAL else None,
+            stored,
         )
 
 
