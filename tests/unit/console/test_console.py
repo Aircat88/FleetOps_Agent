@@ -252,14 +252,15 @@ def test_debug_and_doctor_are_explicit_cli_options():
     assert doctor.doctor_environment == "demo"
 
 
-def test_action_plan_renderer_shows_exact_frozen_plan():
+def test_action_plan_renderer_hides_ids_until_details():
     plan = _plan()
     rendered = render_action_plan(plan)
-    assert "批次 1（canary）" in rendered
+    assert "PERMISSION REQUIRED" in rendered
+    assert "[Approved]" in rendered
     assert "/usr/bin/exact command --arg" in rendered
-    assert "/home/fleetops" in rendered
-    assert '"argv":["pgrep","-x","service"]' in rendered
-    assert f"hash: {plan.action_plan_hash}" in rendered
+    assert "Verification: pgrep -x service" in rendered
+    assert plan.action_plan_hash not in rendered
+    assert plan.action_plan_hash in render_action_plan(plan, details=True)
 
 
 @pytest.mark.asyncio
@@ -274,7 +275,7 @@ async def test_operator_session_approves_exact_plan_and_prints_history():
         environment_id="demo",
     ).run()
 
-    assert result is ConsoleExit.MENU
+    assert result is ConsoleExit.PROGRAM
     assert sessions.started[0]["mode"] is SessionMode.APPROVAL_REQUIRED
     assert sessions.started[0]["machine_scope"] == ()
     assert len(sessions.approved) == 1
@@ -283,12 +284,11 @@ async def test_operator_session_approves_exact_plan_and_prints_history():
     assert approved["action_plan_hash"] == "2" * 64
     assert approved["actor_id"] == CONSOLE_ACTOR_ID
     assert approved["expected_revision"] == 2
-    assert sessions.closed[0]["expected_revision"] == 4
+    assert sessions.closed == []
     output = stream.getvalue()
-    assert "/approve" in output
     assert "controlled execution completed" in output
-    assert "You> /approve" in output
-    assert "FleetOps> controlled execution completed" in output
+    assert "user> restart order-service" in output
+    assert "/back is deprecated; use /quit" in output
 
 
 @pytest.mark.asyncio
@@ -301,10 +301,10 @@ async def test_operator_session_denies_exact_plan_without_execution():
         environment_id="demo",
     ).run()
 
-    assert result is ConsoleExit.MENU
+    assert result is ConsoleExit.PROGRAM
     assert len(sessions.denied) == 1
     assert sessions.approved == []
-    assert sessions.closed[0]["expected_revision"] == 3
+    assert sessions.closed == []
 
 
 @pytest.mark.asyncio
@@ -343,11 +343,11 @@ async def test_operator_session_records_each_step_decision_before_execution():
         environment_id="demo",
     ).run()
 
-    assert result is ConsoleExit.MENU
+    assert result is ConsoleExit.PROGRAM
     assert [item["approved"] for item in sessions.step_decisions] == [True, False]
     assert [item["expected_revision"] for item in sessions.step_decisions] == [2, 3]
     assert sessions.approved[0]["expected_revision"] == 4
-    assert sessions.closed[0]["expected_revision"] == 6
+    assert sessions.closed == []
 
 
 @pytest.mark.asyncio
@@ -373,8 +373,9 @@ async def test_debug_observer_prints_real_llm_boundary():
     )
     output = stream.getvalue()
     assert "LLM REQUEST #1" in output
-    assert '"content": "hello"' in output
     assert "LLM RESPONSE #1" in output
+    assert '"content": "hello"' not in output
+    assert "visible answer" not in output
 
 
 def test_console_replaces_unencodable_terminal_text_without_failing_the_run():

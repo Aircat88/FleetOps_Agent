@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 from dataclasses import dataclass
+import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 
@@ -38,9 +40,9 @@ class ScriptedInput:
         for _ in range(1_200):
             assert self.operator is not None
             status = self.operator.toolbar_status()
-            if status.startswith("idle") and status.endswith("queued: 0"):
+            if status.startswith("READY"):
                 return "/quit"
-            if status.startswith("waiting"):
+            if status.startswith("WAITING"):
                 raise RuntimeError(f"scripted smoke blocked: {status}")
             await asyncio.sleep(0.1)
         raise TimeoutError("scripted smoke did not return to idle within 120 seconds")
@@ -66,7 +68,10 @@ async def run_scenario(
         redactor=redactor,
     )
     scripted = ScriptedInput(steps)
-    io = ConsoleIO(transcript=transcript, async_input_fn=scripted)
+    io = ConsoleIO(
+        StringIO(), transcript=transcript, async_input_fn=scripted,
+        redactor=redactor,
+    )
     trace = ConsoleTracePrinter(io, debug=False, transcript=transcript)
     application = build_fleetops_application(
         ObservedLLM(build_llm_client(settings), trace),
@@ -89,7 +94,10 @@ async def run_scenario(
                 actor_id="fleetops-console"
             )
         }
-        operator = OperatorSession(application, io, environment_id=environment)
+        operator = OperatorSession(
+            application, io, environment_id=environment,
+            model_id=application.agent.runtime.llm.model_id,
+        )
         scripted.operator = operator
         result = await operator.run()
         status = result.value
@@ -142,6 +150,8 @@ async def run_scenario(
                 ],
                 "tool_calls": [
                     {
+                        "call_id": item.source_call_id,
+                        "run_id": item.source_run_id,
                         "tool_name": item.tool_name,
                         "status": item.status.value,
                         "task_plan_id": item.task_plan_id,
@@ -180,7 +190,8 @@ def _turn_results(events: list[dict[str, object]]) -> list[dict[str, object]]:
 
 
 def _assert_primary(result: ScenarioResult, workspace: Path) -> None:
-    turns = _turn_results(_events(result.transcript_path))
+    events = _events(result.transcript_path)
+    turns = _turn_results(events)
     assert turns, "primary scenario produced no Session turn results"
     statuses = [turn["response"]["status"] for turn in turns]
     assert "unable_to_complete" not in statuses, statuses
@@ -204,6 +215,54 @@ def _assert_primary(result: ScenarioResult, workspace: Path) -> None:
     assert plan is not None, "full-auto task did not persist a TaskPlan"
     assert plan["status"] == "approved", plan
     assert plan["workspace_root"] == str(workspace.resolve()), plan
+
+    responses = [
+        event["data"]["response"]
+        for event in events if event.get("event") == "llm_response"
+    ]
+    request_id = next(
+        (str(item.get("response_id")) for item in responses if item.get("response_id")),
+        None,
+    )
+    assert request_id, "provider returned no response correlation id"
+    delta_count = sum(
+        1 for event in events
+        if event.get("event") == "product_event"
+        and event["data"]["event"].get("type") == "text_delta"
+    )
+    assert delta_count >= 2, delta_count
+    create_call = next(
+        call for call in calls
+        if call["tool_name"] == "create_file" and call["status"] == "completed"
+    )
+    run = next(
+        item for item in result.state["runs"]
+        if item["run_id"] == create_call["run_id"]
+    )
+    assert run["status"] == "completed", run
+    content_hash = hashlib.sha256((workspace / "result.txt").read_bytes()).hexdigest()
+    session = result.state["session"]
+    print(f"SMOKE_PROVIDER_REQUEST request_id={request_id}")
+    print(f"SMOKE_STREAM delta_count={delta_count}")
+    print(
+        "SMOKE_TOOL_CALL "
+        f"call_id={create_call['call_id']} name={create_call['tool_name']}"
+    )
+    print(
+        "SMOKE_TOOL_TERMINAL "
+        f"call_id={create_call['call_id']} status={create_call['status']}"
+    )
+    print(
+        f"SMOKE_RUN_TERMINAL run_id={run['run_id']} status={run['status']}"
+    )
+    print(
+        f"SMOKE_SESSION session_id={session['session_id']} "
+        f"revision={session['revision']}"
+    )
+    print(
+        f"SMOKE_VERIFICATION path={workspace / 'result.txt'} "
+        f"content_sha256={content_hash}"
+    )
 
 
 def _assert_cancellation(result: ScenarioResult) -> None:
@@ -281,7 +340,7 @@ async def async_main(
         json.dumps(state, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    print(f"Smoke semantic assertions passed; state: {state_output}")
+    print("SMOKE_RESULT PASS")
 
 
 def main() -> int:

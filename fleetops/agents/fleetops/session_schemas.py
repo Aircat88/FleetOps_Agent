@@ -109,9 +109,26 @@ class SessionMetadata(BaseModel):
     scope_revision: int = Field(default=1, ge=1)
 
 
+class SessionReplayEntry(BaseModel):
+    """Bounded client projection used to rebuild visible Console history."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    entry_id: str = Field(min_length=1)
+    sequence: int = Field(ge=1)
+    run_id: str | None = None
+    kind: Literal["user", "assistant", "tool", "system"]
+    content: str | None = None
+    tool_name: str | None = None
+    tool_status: str | None = None
+    tool_summary: dict[str, object] | None = None
+    created_at: datetime
+
+
 class SessionResumeResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     metadata: SessionMetadata
+    replay: tuple[SessionReplayEntry, ...] = ()
     task_plan: TaskPlan | None = None
     approval_request: ApprovalRequest | None = None

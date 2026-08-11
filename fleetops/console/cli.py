@@ -7,11 +7,11 @@ import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 import sys
+import traceback
 from typing import Callable, TextIO
 
 from fleetops.bootstrap.application import build_fleetops_application
 from fleetops.bootstrap.runtime import build_llm_client
-from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.config.llm import LLMSettings
 from fleetops.console.display import (
     ConsoleIO,
@@ -24,6 +24,7 @@ from fleetops.console.session import ConsoleExit, OperatorSession
 from fleetops.console.doctor import render_doctor, run_doctor
 from fleetops.bootstrap.preflight import run_preflight
 from fleetops.console.transcript import SessionTranscript
+from fleetops.console.renderers import render_exit
 from fleetops.security.redaction import SecretRedactor
 
 
@@ -37,6 +38,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--environment", default="demo")
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument(
+        "--resume",
+        metavar="SESSION_ID",
+        help="Resume a persistent Session and replay its visible history.",
+    )
     parser.add_argument(
         "--transcript-dir",
         type=Path,
@@ -63,7 +69,7 @@ async def _interactive(
     if input_fn is None:
         from fleetops.console.terminal import AsyncConsoleTerminal
 
-        terminal = AsyncConsoleTerminal()
+        terminal = AsyncConsoleTerminal(redactor=redactor)
     transcript = SessionTranscript(
         args.transcript_dir,
         environment_id=args.environment,
@@ -78,9 +84,10 @@ async def _interactive(
         cancel_handler_setter=(
             terminal.set_cancel_handler if terminal is not None else None
         ),
+        state_renderer=terminal.render if terminal is not None else None,
+        redactor=redactor,
     )
     trace = ConsoleTracePrinter(io, debug=debug, transcript=transcript)
-    io.line(f"FleetOps> 本次完整会话记录：{transcript.path}")
     application = None
     finish_status = "failed"
     finish_error = None
@@ -101,28 +108,29 @@ async def _interactive(
             session_run_observer=transcript,
         )
         await application.start()
-        io.line(
-            "FleetOps> "
-            f"environment={args.environment} | "
-            f"agent={application.agent.descriptor.version} | "
-            f"prompt={PROMPT_VERSION} | "
-            f"policy={application.runtime.policy_version}"
-        )
-        if debug:
-            io.line(
-                "FleetOps> 调试模式会打印完整模型上下文和 Tool 输出，"
-                "请勿在共享终端中暴露敏感信息。"
-            )
         trace.show_tool_specs(application)
         operator = OperatorSession(
             application,
             io,
             environment_id=args.environment,
+            model_id=observed_llm.model_id,
+            debug=debug,
+            resume_session_id=args.resume,
+            terminal_size=terminal.get_size() if terminal is not None else (100, 24),
         )
-        if terminal is not None:
-            terminal.set_status_provider(operator.toolbar_status)
         result = await operator.run()
         finish_status = result.value
+        exit_text = render_exit(
+            session_id=io.state.session.session_id,
+            status=io.state.session.phase,
+            environment=args.environment,
+            transcript_path=str(transcript.path),
+        )
+        if terminal is not None:
+            await terminal.close()
+            print(exit_text, file=stream, flush=True)
+        else:
+            io.line(exit_text)
         return result
     except asyncio.CancelledError:
         finish_status = "cancelled"
@@ -148,6 +156,8 @@ async def _interactive(
             )
             raise
         finally:
+            if terminal is not None:
+                await terminal.close()
             transcript.finish(finish_status, error=finish_error)
             if transcript.write_error is not None:
                 print(
@@ -169,13 +179,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not report.ok:
             render_doctor(report, sys.stderr)
             return 2
-        print(
-            "FleetOps preflight | "
-            f"environment={args.environment} | model={report.model} | "
-            f"workspace={report.workspace_root} | mode=approval_required | "
-            "ssh_host_identity=unverified",
-            file=sys.stdout,
-        )
         if not sys.stdin.isatty():
             print(
                 "FleetOps Operator Console requires an interactive terminal. "
@@ -190,6 +193,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 130
     except Exception as exc:
         print(f"FleetOps Operator Console failed: {exc}", file=sys.stderr)
+        if getattr(args, "debug", False):
+            traceback.print_exc()
         return 1
 
 

@@ -20,6 +20,7 @@ from fleetops.agents.fleetops.session_schemas import (
     SessionCancelResult,
     SessionErrorCode,
     SessionMetadata,
+    SessionReplayEntry,
     SessionResumeResult,
     SessionServiceError,
     SessionTurnResult,
@@ -394,6 +395,8 @@ class PersistentFleetOpsSessionService:
     ) -> SessionResumeResult:
         record = await self._require(session_id, actor_id, None)
         runs = await self._store.list_runs(session_id)
+        messages = await self._store.list_messages(session_id)
+        tool_calls = await self._store.list_tool_calls(session_id)
         task_plan = None
         approval_request = None
         if record.phase is SessionPhase.AWAITING_PLAN_APPROVAL:
@@ -409,8 +412,67 @@ class PersistentFleetOpsSessionService:
             metadata=self._metadata(
                 record, run_ids=tuple(item.run_id for item in runs)
             ),
+            replay=self._session_replay(messages, tool_calls),
             task_plan=task_plan,
             approval_request=approval_request,
+        )
+
+    @staticmethod
+    def _session_replay(messages, tool_calls) -> tuple[SessionReplayEntry, ...]:
+        projected: list[tuple[datetime, int, dict[str, object]]] = []
+        for message in messages:
+            if message.kind.value != "text" or message.role.value not in {
+                "user", "assistant",
+            }:
+                continue
+            if not message.content:
+                continue
+            projected.append((
+                message.created_at,
+                message.sequence,
+                {
+                    "entry_id": message.message_id,
+                    "run_id": message.run_id,
+                    "kind": message.role.value,
+                    "content": message.content,
+                    "created_at": message.created_at,
+                },
+            ))
+        terminal = {"completed", "error", "interrupted", "unknown"}
+        for call in tool_calls:
+            if call.status.value not in terminal:
+                continue
+            summary: dict[str, object] = {
+                "effect_kind": call.effect_kind,
+                "artifact_ids": list(call.artifact_ids),
+            }
+            source = call.result if call.result is not None else call.error
+            if source is not None:
+                for key in (
+                    "summary", "path", "target_id", "exit_status", "status",
+                    "lines_added", "lines_deleted", "truncated",
+                ):
+                    value = source.get(key)
+                    if isinstance(value, (str, int, float, bool)) or value is None:
+                        summary[key] = value
+            created_at = call.completed_at or call.started_at or call.created_at
+            projected.append((
+                created_at,
+                1_000_000,
+                {
+                    "entry_id": call.part_id,
+                    "run_id": call.source_run_id,
+                    "kind": "tool",
+                    "tool_name": call.tool_name,
+                    "tool_status": call.status.value,
+                    "tool_summary": summary,
+                    "created_at": created_at,
+                },
+            ))
+        projected.sort(key=lambda item: (item[0], item[1], str(item[2]["entry_id"])))
+        return tuple(
+            SessionReplayEntry(sequence=index, **value)
+            for index, (_, _, value) in enumerate(projected, start=1)
         )
 
     async def get_storage_usage(

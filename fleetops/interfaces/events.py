@@ -166,10 +166,12 @@ class CapabilityCompleted(ProductEvent):
     event_type: ClassVar[str] = "capability_completed"
     capability_name: str
     status: str
+    call_id: str | None = None
     evidence_refs: tuple[str, ...] = ()
 
     def payload(self) -> dict[str, JSONValue]:
         return {
+            "call_id": self.call_id,
             "capability_name": self.capability_name,
             "status": self.status,
             "evidence_refs": list(self.evidence_refs),
@@ -251,6 +253,7 @@ class RuntimeProductEventProjector:
                 capability_name=name if isinstance(name, str) else None,
             )
         if event.type is RuntimeEventType.TOOL_COMPLETED:
+            call_id = event.payload.get("call_id")
             name = event.payload.get("tool_name")
             status = event.payload.get("status")
             refs = event.payload.get("evidence_refs", [])
@@ -260,6 +263,7 @@ class RuntimeProductEventProjector:
                 refs = []
             return CapabilityCompleted(
                 **common,
+                call_id=call_id if isinstance(call_id, str) else None,
                 capability_name=name,
                 status=status,
                 evidence_refs=tuple(refs),

@@ -47,6 +47,24 @@ class TurnQueue:
         self._items = deque(items)
         return removed
 
+    def get(self, position: int) -> QueuedTurn | None:
+        if position <= 0 or position > len(self._items):
+            return None
+        return tuple(self._items)[position - 1]
+
+    def replace(self, position: int, text: str) -> QueuedTurn | None:
+        value = text.strip()
+        if not value:
+            raise ValueError("queued prompt must not be empty")
+        current = self.get(position)
+        if current is None:
+            return None
+        items = list(self._items)
+        replacement = QueuedTurn(current.queue_id, value)
+        items[position - 1] = replacement
+        self._items = deque(items)
+        return replacement
+
     def close(self) -> tuple[QueuedTurn, ...]:
         self._closed = True
         discarded = tuple(self._items)

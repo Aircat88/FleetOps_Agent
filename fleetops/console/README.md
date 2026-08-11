@@ -13,8 +13,14 @@ For source-tree debugging, use the package entry point:
 ```
 
 Startup runs a fast offline preflight and then enters the prompt directly. Use
-`--debug` for explicit debug output. Validate configuration without starting a
-Session with:
+`--debug` for safe boundary metadata in the same UI. Resume a Session directly
+from the command line with:
+
+```powershell
+.\.venv\Scripts\fleetops-console.exe --environment demo --resume <session-id>
+```
+
+Validate configuration without starting a Session with:
 
 ```powershell
 .\.venv\Scripts\fleetops-console.exe doctor --environment demo
@@ -30,9 +36,9 @@ depends on the active environment.
 
 The Console uses the SQLite-backed production Session path. A detailed JSONL
 Transcript is written under `conversation_history/` by default, but recovery
-always comes from SQLite. Debug mode prints provider-visible requests,
-responses, Tool Specs and Runtime events; it does not create another execution
-path or expose hidden reasoning.
+always comes from SQLite. Debug mode shows only safe request/response and Runtime
+boundary metadata in the same renderer; it does not expose prompt text,
+credentials, Tool payloads, or hidden reasoning.
 
 The main commands are:
 
@@ -41,6 +47,8 @@ The main commands are:
 /cancel                      cancel the active Run
 /queue                       show local prompts waiting for the next turn
 /drop <n>                    remove a queued prompt before submission
+/edit <n>                    move a queued prompt back to the composer
+/new                         detach and start a blank Console
 /session                     show Session metadata and usage
 /sessions                    list persistent Sessions
 /resume <session-id>         restore a Session and pending decision page
@@ -59,8 +67,10 @@ The main commands are:
 /export <absolute-path>      export session.json and Artifacts
 /cleanup                     preview correlated cleanup
 /cleanup-confirm <id>        execute cleanup after the exact preview
-/back                        close the Session and leave the Console
-/quit                        close the Session and exit
+/details [entry-id]          show technical details for a decision or entry
+/close                       confirm and close the persistent Session
+/quit                        detach and exit; the Session remains resumable
+/back                        deprecated alias for /quit
 ```
 
 During a Run, ordinary submitted text is kept in a process-local FIFO and is
@@ -68,6 +78,14 @@ not written to SQLite until it starts. Press `Esc` twice within five seconds or
 use `/cancel` to cancel the current Run. Queue draining pauses while a TaskPlan,
 ActionPlan, or user-input decision is pending. Unstarted queue items are
 discarded with an explicit message when the Console exits.
+
+`Enter` submits, `Alt+Enter` inserts a newline, and the composer grows to six
+rows before scrolling. `Tab` completes slash commands or `@workspace-file`
+mentions and moves between decision choices. `PageUp`/`PageDown` scroll without
+new output taking focus; `End` resumes following the latest output. Pressing
+`Ctrl+C` clears a non-empty draft first. Press `Ctrl+C` twice to exit or `Esc`
+twice within five seconds to request cancellation. Set `NO_COLOR=1` (or use a
+`TERM=dumb` output) for the same content in a plain, color-free rendering.
 
 TaskPlan approval starts execution but is not a wildcard authorization. In
 default mode, a concrete effect may still pause on an ActionPlan. Full-auto mode

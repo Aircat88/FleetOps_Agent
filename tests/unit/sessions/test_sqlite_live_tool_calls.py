@@ -72,6 +72,16 @@ async def test_persistent_run_records_tool_call_before_dispatch_and_settles_it(t
         session = await application.sessions.get_session(
             session_id=turn.session_id, actor_id="operator"
         )
+        runs_before = await application.session_store.list_runs(turn.session_id)
+        first_resume = await application.sessions.resume_session(
+            session_id=turn.session_id, actor_id="operator"
+        )
+        second_resume = await application.sessions.resume_session(
+            session_id=turn.session_id, actor_id="operator"
+        )
+        messages_after = await application.session_store.list_messages(turn.session_id)
+        calls_after = await application.session_store.list_tool_calls(turn.session_id)
+        runs_after = await application.session_store.list_runs(turn.session_id)
     finally:
         await application.close()
 
@@ -83,6 +93,11 @@ async def test_persistent_run_records_tool_call_before_dispatch_and_settles_it(t
     assert calls[0].completed_at is not None
     assert calls[0].result is not None
     assert calls[0].result["status"] == "success"
+    assert first_resume.replay == second_resume.replay
+    assert {item.kind for item in first_resume.replay} == {"user", "assistant", "tool"}
+    assert len(messages_after) == len(messages)
+    assert len(calls_after) == len(calls)
+    assert len(runs_after) == len(runs_before)
     assert [message.role.value for message in messages] == [
         "user",
         "assistant",

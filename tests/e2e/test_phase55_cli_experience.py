@@ -105,13 +105,18 @@ async def test_fake_provider_delta_reaches_console_before_final_response():
     )
 
     await llm.first_delta.wait()
-    assert "FleetOps> 实时" in stream.getvalue()
+    assert "FLEET\n  实时" in stream.getvalue()
+    assert io.state.active is not None
+    assert io.state.active.content == "实时"
     assert not task.done()
 
     llm.release.set()
     response = await task
     assert response.text == "实时完成"
     assert "实时完成" in stream.getvalue()
+    assert io.state.active is not None
+    assert io.state.active.content == "实时完成"
+    assert io.state.scrollback == ()
 
 
 @pytest.mark.asyncio
