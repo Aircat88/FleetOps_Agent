@@ -15,7 +15,7 @@ from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.session_store import SessionStore
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.application.services.interaction_service import InteractionRequest
-from fleetops.application.services.run_audit import RunAuditService
+from fleetops.application.services.run_audit import RunAuditContext, RunAuditService
 from fleetops.llm.types import LLMMessage, LLMRole
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
@@ -79,7 +79,7 @@ class FleetOpsAgent:
             query=request.query, environment_id=request.environment_id,
             workspace_root=context.workspace_root, messages=messages,
         )
-        return await self.loop.run(state, context)
+        return await self._run_state(state, context)
 
     async def continue_turn(
         self, state: FleetOpsAgentState, user_input: str, context: RunContext
@@ -93,7 +93,7 @@ class FleetOpsAgent:
             "pending_tool_calls": (), "awaiting_interaction": None,
             "error_code": None, "response": None,
         })
-        return await self.loop.run(continued, context)
+        return await self._run_state(continued, context)
 
     async def resume_interaction(
         self, state: FleetOpsAgentState, request: InteractionRequest,
@@ -132,4 +132,36 @@ class FleetOpsAgent:
             "capability_observations": state.capability_observations + (observation,),
             "awaiting_interaction": None, "response": None, "error_code": None,
         })
-        return await self.loop.run(resumed, context)
+        return await self._run_state(resumed, context)
+
+    async def _run_state(
+        self, state: FleetOpsAgentState, context: RunContext
+    ) -> RunOutcome[FleetOpsAgentState]:
+        outcome = await self.loop.run(state, context)
+        if self.run_audit is not None:
+            response = outcome.state.response
+            spec = context.spec
+            await self.run_audit.record(
+                RunAuditContext(
+                    run_id=context.run_id,
+                    session_id=context.session_id,
+                    session_revision=context.session_revision,
+                    actor_id=context.actor_id,
+                    environment_id=spec.environment_id,
+                    model_id=spec.model_id,
+                    agent_version=spec.agent_version,
+                    workflow_id=spec.workflow_id,
+                    workflow_version=spec.workflow_version,
+                    prompt_version=spec.prompt_version,
+                    policy_version=spec.policy_version,
+                ),
+                evidence_refs=outcome.state.evidence_refs,
+                status=outcome.status.value,
+                response_status=response.status.value if response else None,
+                error_code=(
+                    outcome.error_code
+                    or outcome.state.error_code
+                    or (response.error_code if response else None)
+                ),
+            )
+        return outcome

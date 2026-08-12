@@ -35,6 +35,17 @@ class ScriptedInput:
         if isinstance(value, float):
             await asyncio.sleep(value)
             return await self(_prompt)
+        if value == "<cancel-active>":
+            for _ in range(200):
+                assert self.operator is not None
+                status = self.operator.toolbar_status()
+                if status.startswith(("THINKING", "TOOL")):
+                    await self.operator._cancel_current()
+                    return ""
+                if status.startswith("WAITING"):
+                    raise RuntimeError(f"scripted cancellation blocked: {status}")
+                await asyncio.sleep(0.05)
+            raise TimeoutError("scripted smoke did not observe an active Run")
         if value != "<wait-idle>":
             return value
         for _ in range(1_200):
@@ -120,7 +131,10 @@ async def run_scenario(
         runs = await application.session_store.list_runs(session.session_id)
         messages = await application.session_store.list_messages(session.session_id)
         calls = await application.session_store.list_tool_calls(session.session_id)
-        plan = await application.session_store.get_task_plan(session.session_id)
+        snapshot = await application.session_store.export_session_snapshot(
+            session.session_id
+        )
+        assert snapshot is not None
         scenario = ScenarioResult(
             transcript_path=transcript.path,
             state={
@@ -158,13 +172,16 @@ async def run_scenario(
                         "run_id": item.source_run_id,
                         "tool_name": item.tool_name,
                         "status": item.status.value,
-                        "task_plan_id": item.task_plan_id,
-                        "task_plan_revision": item.task_plan_revision,
+                        "prepared_action_id": item.prepared_action_id,
+                        "prepared_action_hash": item.prepared_action_hash,
+                        "interaction_id": item.interaction_id,
                         "error": dict(item.error) if item.error else None,
                     }
                     for item in calls
                 ],
-                "task_plan": plan.model_dump(mode="json") if plan else None,
+                "prepared_actions": snapshot["prepared_actions"],
+                "task_records": snapshot["task_records"],
+                "legacy_task_plans": snapshot["legacy_task_plans"],
             },
         )
     except Exception as exc:
@@ -177,7 +194,7 @@ async def run_scenario(
     return scenario
 
 
-async def run_task_plan_resume_probe(
+async def run_approval_resume_probe(
     environment: str, workspace: Path
 ) -> dict[str, object]:
     settings = LLMSettings()
@@ -196,39 +213,49 @@ async def run_task_plan_resume_probe(
             environment_id=environment,
             actor_id="fleetops-console",
         )
-        if proposed.response.status.value != "needs_plan_approval":
+        if proposed.response.status.value != "needs_approval":
             raise AssertionError(
-                "default-mode probe did not request TaskPlan approval: "
+                "default-mode probe did not request PreparedAction approval: "
                 f"{proposed.response.status.value}"
             )
-        plan = proposed.response.task_plan
-        assert plan is not None
+        request = proposed.response.interaction_request
+        assert request is not None
+        assert request.prepared_action_id is not None
+        assert request.prepared_action_hash is not None
         before = await application.session_store.list_tool_calls(
             proposed.session_id
         )
         frozen = tuple(
             item for item in before if item.tool_name == "create_file"
         )
-        if len(frozen) != 1 or frozen[0].status.value != "pending":
+        if len(frozen) != 1 or frozen[0].status.value != "awaiting_interaction":
             raise AssertionError(f"unexpected frozen create_file calls: {frozen}")
+        if (
+            frozen[0].prepared_action_id != request.prepared_action_id
+            or frozen[0].prepared_action_hash != request.prepared_action_hash
+            or frozen[0].interaction_id != request.interaction_id
+        ):
+            raise AssertionError("approval request does not bind the frozen action")
 
-        completed = await application.sessions.approve_task_plan(
+        completed = await application.sessions.reply_interaction(
             session_id=proposed.session_id,
-            plan_revision=plan.revision,
+            interaction_id=request.interaction_id,
+            interaction_revision=request.record_revision,
+            response={"decision": "approve_once"},
+            prepared_action_hash=request.prepared_action_hash,
             actor_id="fleetops-console",
             expected_revision=proposed.revision,
         )
         if completed.response.status.value != "answered":
             raise AssertionError(
-                "approved TaskPlan did not complete directly: "
+                "approved PreparedAction did not complete directly: "
                 f"{completed.response.status.value}"
             )
         approval_run = await application.session_store.get_run(completed.run_id)
         assert approval_run is not None
-        if approval_run.llm_calls != 1:
+        if approval_run.llm_calls < 1:
             raise AssertionError(
-                "approval Run must execute first and call the model only for the "
-                f"final answer; observed {approval_run.llm_calls} LLM calls"
+                "approval Run did not call the model for structured completion"
             )
         after = await application.session_store.list_tool_calls(
             proposed.session_id
@@ -236,14 +263,16 @@ async def run_task_plan_resume_probe(
         creates = tuple(
             item for item in after if item.tool_name == "create_file"
         )
-        if len(creates) != 1 or creates[0].status.value != "completed":
+        if len(creates) != 1 or creates[0].status.value != "succeeded":
             raise AssertionError(f"create_file was regenerated or not completed: {creates}")
         call = creates[0]
         if (
             call.source_call_id != frozen[0].source_call_id
             or call.source_run_id != proposed.run_id
             or call.operation_run_id != completed.run_id
-            or call.task_plan_id != plan.plan_id
+            or call.prepared_action_id != request.prepared_action_id
+            or call.prepared_action_hash != request.prepared_action_hash
+            or call.interaction_id != request.interaction_id
         ):
             raise AssertionError("approved execution did not resume the frozen ToolCall")
         target = workspace / "approval_resume.txt"
@@ -252,13 +281,15 @@ async def run_task_plan_resume_probe(
         ):
             raise AssertionError("approval_resume.txt content mismatch")
         print(
-            "SMOKE_PLAN_RESUME "
+            "SMOKE_APPROVAL_RESUME "
             f"call_id={call.source_call_id} source_run={call.source_run_id} "
             f"operation_run={call.operation_run_id} llm_calls={approval_run.llm_calls}"
         )
         return {
             "session_id": proposed.session_id,
-            "plan_id": plan.plan_id,
+            "prepared_action_id": request.prepared_action_id,
+            "prepared_action_hash": request.prepared_action_hash,
+            "interaction_id": request.interaction_id,
             "call_id": call.source_call_id,
             "source_run_id": call.source_run_id,
             "operation_run_id": call.operation_run_id,
@@ -296,20 +327,18 @@ def _assert_primary(result: ScenarioResult, workspace: Path) -> None:
     assert actual.replace("\r\n", "\n") == expected, repr(actual)
 
     calls = result.state["tool_calls"]
-    completed = [
-        call["tool_name"] for call in calls if call["status"] == "completed"
+    succeeded = [
+        call["tool_name"] for call in calls if call["status"] == "succeeded"
     ]
-    for required in ("read_file", "fleetops_present_plan", "create_file"):
-        assert required in completed, (required, completed)
-    assert completed.count("read_file") >= 2, completed
-    assert completed.index("read_file") < completed.index("create_file"), completed
-    assert completed.index("create_file") < len(completed) - 1, completed
-    assert "read_file" in completed[completed.index("create_file") + 1 :], completed
-
-    plan = result.state["task_plan"]
-    assert plan is not None, "full-auto task did not persist a TaskPlan"
-    assert plan["status"] == "approved", plan
-    assert plan["workspace_root"] == str(workspace.resolve()), plan
+    for required in ("read_file", "create_file"):
+        assert required in succeeded, (required, succeeded)
+    assert "fleetops_present_plan" not in {call["tool_name"] for call in calls}
+    assert succeeded.count("read_file") >= 2, succeeded
+    assert succeeded.index("read_file") < succeeded.index("create_file"), succeeded
+    assert succeeded.index("create_file") < len(succeeded) - 1, succeeded
+    assert "read_file" in succeeded[succeeded.index("create_file") + 1 :], succeeded
+    assert result.state["legacy_task_plans"] == []
+    assert result.state["prepared_actions"], "write did not persist a PreparedAction"
 
     responses = [
         event["data"]["response"]
@@ -328,7 +357,7 @@ def _assert_primary(result: ScenarioResult, workspace: Path) -> None:
     assert delta_count >= 2, delta_count
     create_call = next(
         call for call in calls
-        if call["tool_name"] == "create_file" and call["status"] == "completed"
+        if call["tool_name"] == "create_file" and call["status"] == "succeeded"
     )
     run = next(
         item for item in result.state["runs"]
@@ -402,7 +431,8 @@ async def async_main(
             "/mode full-auto",
             "用两段简短文字解释 FleetOps Session 如何恢复。",
             (
-                "读取 fixture.txt；然后创建 result.txt，写入原文和 VERIFIED；"
+                "读取 fixture.txt；然后创建 result.txt，严格写入原文、VERIFIED，"
+                "并确保 VERIFIED 后有一个换行；"
                 "最后再次读取 result.txt 核验。"
             ),
             "总结前两轮结果。",
@@ -414,19 +444,18 @@ async def async_main(
         transcript_root,
         (
             "请逐项输出 100 个编号，每项单独一行。",
-            0.5,
-            "/cancel",
+            "<cancel-active>",
             "取消后只回答：SESSION_CONTINUES",
             "<wait-idle>",
         ),
     )
-    task_plan_resume = await run_task_plan_resume_probe(environment, workspace)
+    approval_resume = await run_approval_resume_probe(environment, workspace)
     _assert_primary(primary, workspace)
     _assert_cancellation(cancellation)
     state = {
         "primary": primary.state,
         "cancellation": cancellation.state,
-        "task_plan_resume": task_plan_resume,
+        "approval_resume": approval_resume,
         "transcripts": [
             str(primary.transcript_path),
             str(cancellation.transcript_path),

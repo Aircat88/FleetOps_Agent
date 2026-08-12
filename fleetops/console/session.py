@@ -46,6 +46,7 @@ from fleetops.console.view_model import (
     SessionDetached,
     SessionSelected,
     SummaryAdded,
+    TurnCompleted,
     InteractionDecided,
     InteractionRequested,
     UserPromptAccepted,
@@ -547,6 +548,12 @@ class OperatorSession:
                 ),
                 next_action="Inspect the workspace and use /details before retrying.",
             ), response.error_code))
+        self._io.dispatch(TurnCompleted(
+            result.run_id,
+            "failed"
+            if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+            else "completed",
+        ))
         self._io.dispatch(SummaryAdded(
             entry_id=f"turn-summary:{result.run_id}",
             run_id=result.run_id,

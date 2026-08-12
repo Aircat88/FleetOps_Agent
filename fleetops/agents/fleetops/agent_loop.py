@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -94,6 +95,9 @@ class AgentLoop:
                         return self._outcome(state, context, last_node=last)
                     continue
                 state = self._observe_protocol_failure(state, "structured_completion_required")
+        except asyncio.CancelledError:
+            await context.events.emit(RuntimeEventType.RUN_CANCELLED)
+            raise
         except Exception as exc:
             state = state.model_copy(update={"error_code": type(exc).__name__})
             return RunOutcome(

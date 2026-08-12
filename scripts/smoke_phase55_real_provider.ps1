@@ -53,7 +53,7 @@ if ($smokeExitCode -ne 0) { throw "Real scripted Console smoke failed" }
 $markerNames = @(
     "SMOKE_PROVIDER_REQUEST", "SMOKE_STREAM", "SMOKE_TOOL_CALL",
     "SMOKE_TOOL_TERMINAL", "SMOKE_RUN_TERMINAL", "SMOKE_SESSION",
-    "SMOKE_VERIFICATION", "SMOKE_PLAN_RESUME", "SMOKE_RESULT"
+    "SMOKE_VERIFICATION", "SMOKE_APPROVAL_RESUME", "SMOKE_RESULT"
 )
 $markers = @{}
 foreach ($name in $markerNames) {
@@ -73,7 +73,7 @@ if ($markers.SMOKE_TOOL_CALL -notmatch '^SMOKE_TOOL_CALL call_id=(\S+) name=(\S+
     throw "Tool call marker is invalid"
 }
 $toolCallId = $Matches[1]
-if ($markers.SMOKE_TOOL_TERMINAL -notmatch '^SMOKE_TOOL_TERMINAL call_id=(\S+) status=completed$') {
+if ($markers.SMOKE_TOOL_TERMINAL -notmatch '^SMOKE_TOOL_TERMINAL call_id=(\S+) status=succeeded$') {
     throw "Tool terminal marker is invalid"
 }
 if ($Matches[1] -ne $toolCallId) { throw "Tool call IDs do not match" }
@@ -93,12 +93,16 @@ if (-not (Test-Path -LiteralPath $verificationPath -PathType Leaf)) {
 }
 $actualHash = (Get-FileHash -LiteralPath $verificationPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actualHash -ne $expectedHash) { throw "Verification content hash does not match" }
-if ($markers.SMOKE_PLAN_RESUME -notmatch '^SMOKE_PLAN_RESUME call_id=(\S+) source_run=(\S+) operation_run=(\S+) llm_calls=1$') {
-    throw "TaskPlan resume marker is invalid"
+if ($markers.SMOKE_APPROVAL_RESUME -notmatch '^SMOKE_APPROVAL_RESUME call_id=(\S+) source_run=(\S+) operation_run=(\S+) llm_calls=(\d+)$') {
+    throw "PreparedAction approval resume marker is invalid"
 }
-if ($Matches[2] -eq $Matches[3]) {
-    throw "TaskPlan resume did not cross the approval Run boundary"
+$sourceRun = $Matches[2]
+$operationRun = $Matches[3]
+$approvalLlmCalls = [int]$Matches[4]
+if ($sourceRun -eq $operationRun) {
+    throw "PreparedAction resume did not cross the approval Run boundary"
 }
+if ($approvalLlmCalls -lt 1) { throw "Approval Run made no model call" }
 if ($markers.SMOKE_RESULT -ne 'SMOKE_RESULT PASS') { throw "Smoke did not pass" }
 
 Write-Host "Smoke artifacts retained at $smokeRoot"

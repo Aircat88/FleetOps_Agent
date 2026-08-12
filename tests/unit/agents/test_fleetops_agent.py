@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 
 from fleetops.agent_runtime.runtime import AgentRuntime
+from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agents.fleetops.agent import AGENT_ID, AGENT_VERSION, FleetOpsAgent
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest, FleetOpsResponseStatus
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
+from fleetops.application.services.run_audit import RunAuditService
 from fleetops.config.context import ContextSettings
 from fleetops.llm.types import FinishReason, LLMResponse, LLMToolCall, ModelCapabilities
 from fleetops.testing.fake_llm import FakeLLM
+from fleetops.testing.fake_ports import MemoryAuditPort
 from fleetops.testing.fake_tool import FakeToolRuntime
 from fleetops.tools.core.registry import ToolRegistry
 from tests.conftest import make_context, make_spec
@@ -28,7 +32,9 @@ def _completion(outcome: str = "informational", answer: str = "done") -> LLMResp
     )
 
 
-def _agent(responses: tuple[LLMResponse, ...]):
+def _agent(
+    responses: tuple[LLMResponse, ...], *, run_audit: RunAuditService | None = None
+):
     registry = ToolRegistry().freeze()
     llm = FakeLLM(
         responses, model_id="fake-model",
@@ -36,7 +42,7 @@ def _agent(responses: tuple[LLMResponse, ...]):
     )
     agent = FleetOpsAgent.create(
         AgentRuntime(None, llm), (), registry, FakeToolRuntime(()),
-        FleetOpsContextAssembler(ContextSettings()),
+        FleetOpsContextAssembler(ContextSettings()), run_audit=run_audit,
     )
     spec = make_spec(
         model_id="fake-model", tool_names=(), workflow_id=WORKFLOW_ID,
@@ -83,3 +89,39 @@ async def test_completion_cannot_share_a_response_with_domain_tool_calls():
     assert outcome.state.response is not None
     assert outcome.state.response.answer == "safe"
     assert len(llm.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_single_agent_loop_records_product_run_summary():
+    audit = MemoryAuditPort()
+    agent, _, spec = _agent(
+        (_completion(answer="audited"),), run_audit=RunAuditService(audit)
+    )
+    context, _ = make_context(spec=spec)
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="answer", environment_id="demo"), context
+    )
+
+    summaries = [record for record in audit.records if record.event == "run_summary"]
+    assert len(summaries) == 1
+    assert summaries[0].run_id == context.run_id
+    assert summaries[0].status == outcome.status.value
+    assert summaries[0].response_status == FleetOpsResponseStatus.ANSWERED.value
+
+
+@pytest.mark.asyncio
+async def test_single_agent_loop_emits_cancelled_once_and_propagates():
+    agent, _, spec = _agent((_completion(answer="unused"),))
+    context, sink = make_context(spec=spec)
+    context.cancellation.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await agent.run(
+            FleetOpsRequest(query="cancel", environment_id="demo"), context
+        )
+
+    assert [
+        event.type for event in sink.events
+        if event.type is RuntimeEventType.RUN_CANCELLED
+    ] == [RuntimeEventType.RUN_CANCELLED]

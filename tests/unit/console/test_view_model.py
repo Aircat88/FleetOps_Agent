@@ -7,6 +7,7 @@ from fleetops.console.view_model import (
     ConsoleUiReducer,
     ToolCompleted,
     ToolPrepared,
+    TurnCompleted,
     InteractionRequested,
 )
 from types import SimpleNamespace
@@ -44,3 +45,14 @@ def test_phase_priority_is_error_cancel_wait_tool_thinking_ready():
     assert reducer.reduce(InteractionRequested(SimpleNamespace())).phase is ConsolePhase.WAITING
     assert reducer.reduce(CancelRequested()).phase is ConsolePhase.CANCELLING
     assert reducer.reduce(CommandFailed("failed")).phase is ConsolePhase.ERROR
+
+
+def test_turn_completion_clears_unfinished_completion_tool_projection():
+    reducer = ConsoleUiReducer()
+    reducer.reduce(ToolPrepared("run-1", "completion-1", "fleetops_submit_completion"))
+
+    state = reducer.reduce(TurnCompleted("run-1", "completed"))
+
+    assert state.active is None
+    assert state.active_run_id is None
+    assert state.phase is ConsolePhase.READY

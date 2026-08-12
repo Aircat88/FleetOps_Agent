@@ -1,0 +1,1 @@
+{"data":{"content_hash":"c96ace6d6348ec883cbb2fdede107ec5f9dbf46c9eeed1f7101c19c92123b10e","encoding":"utf-8","newline":"\n","next_offset":null,"path":"fixture.txt","text":"FleetOps phase 5.5 smoke\n","total_lines":1,"truncated":false},"raw_output":"FleetOps phase 5.5 smoke\n","schema_version":1,"target_ids":[],"target_results":[],"tool_name":"read_file"}
