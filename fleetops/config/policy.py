@@ -21,6 +21,7 @@ class PolicyRuleConfig(BaseModel):
     rule_id: str = Field(min_length=1)
     disposition: PolicyDisposition
     safe_reason: str = "Exact controlled plan requires approval"
+    tool_names: frozenset[str] = frozenset()
     protocols: frozenset[CapabilityProtocol] = frozenset()
     service_ids: frozenset[str] = frozenset()
     target_ids: frozenset[str] = frozenset()
@@ -30,6 +31,7 @@ class PolicyRuleConfig(BaseModel):
     max_target_count: int | None = Field(default=None, gt=0)
     max_timeout_seconds: float | None = Field(default=None, gt=0)
     priority: int = 0
+    grantable: bool = False
 
     def to_rule(self, environment_id: str, actor_ids: frozenset[str]) -> CommandPolicyRule:
         return CommandPolicyRule(
@@ -38,6 +40,7 @@ class PolicyRuleConfig(BaseModel):
             safe_reason=self.safe_reason,
             environments=frozenset({environment_id}),
             actor_ids=actor_ids,
+            tool_names=self.tool_names,
             protocols=self.protocols,
             service_ids=self.service_ids,
             target_ids=self.target_ids,
@@ -47,6 +50,7 @@ class PolicyRuleConfig(BaseModel):
             max_target_count=self.max_target_count,
             max_timeout_seconds=self.max_timeout_seconds,
             priority=self.priority,
+            grantable=self.grantable,
         )
 
 
@@ -75,7 +79,6 @@ class PolicyConfig(BaseModel):
     def has_write_approval_rule(self) -> bool:
         return any(
             rule.disposition is PolicyDisposition.REQUIRE_APPROVAL
-            and CapabilityProtocol.CONTROLLED_SHELL in rule.protocols
             for rule in self.rules
         )
 

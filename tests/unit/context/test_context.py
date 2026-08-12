@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from fleetops.tools.core.types import ToolDirective, ToolOutcome, ToolResult
+from fleetops.tools.core.types import ToolOutcome, ToolResult
 from fleetops.context.instructions import ProjectInstructionResolver
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.config.context import ContextSettings
@@ -22,7 +22,7 @@ def test_truncated_tool_result_remains_valid_json():
             "large result",
             data={"stdout": "0123456789" * 1000},
             artifact_refs=("ev-large",),
-        ), ToolDirective.CONTINUE_REASONING)
+        ))
     )
 
     payload = json.loads(content)

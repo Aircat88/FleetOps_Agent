@@ -35,6 +35,13 @@ from fleetops.console.view_model import ConsoleViewState, DecisionKind
 from fleetops.security.redaction import SecretRedactor
 
 
+def _interaction_accepts_text(state: ConsoleViewState) -> bool:
+    decision = state.decision
+    if decision is None or decision.kind is not DecisionKind.INTERACTION:
+        return False
+    return getattr(decision.value, "kind", None) != "approval"
+
+
 class ConsoleCompleter(Completer):
     def __init__(
         self,
@@ -137,6 +144,7 @@ class AsyncConsoleTerminal:
         self._new_output = False
         self._body_line_count = 1
         self._body_cursor_line = 0
+        self._frozen_body_state: ConsoleViewState | None = None
 
         self._history = InMemoryHistory()
         self._buffer = Buffer(
@@ -181,7 +189,7 @@ class AsyncConsoleTerminal:
                     composer,
                     filter=Condition(lambda: (
                         self._state.decision is None
-                        or self._state.decision.kind is DecisionKind.USER_INPUT
+                        or _interaction_accepts_text(self._state)
                     )),
                 ),
                 Window(self._status, height=1),
@@ -218,7 +226,7 @@ class AsyncConsoleTerminal:
 
         @bindings.add("enter")
         def submit(event) -> None:
-            if self._state.decision is not None and self._state.decision.kind is not DecisionKind.USER_INPUT:
+            if self._state.decision is not None and not _interaction_accepts_text(self._state):
                 if self._decision_submitting:
                     return
                 value = self._decision_command()
@@ -238,7 +246,7 @@ class AsyncConsoleTerminal:
 
         @bindings.add("tab")
         def tab(event) -> None:
-            if self._state.decision is not None and self._state.decision.kind is not DecisionKind.USER_INPUT:
+            if self._state.decision is not None and not _interaction_accepts_text(self._state):
                 self._move_decision(1)
                 return
             buffer = event.current_buffer
@@ -262,9 +270,6 @@ class AsyncConsoleTerminal:
                 event.current_buffer.cancel_completion()
                 return
             decision = self._state.decision
-            if decision is not None and decision.kind is DecisionKind.TASK_PLAN:
-                self._finish_prompt("/discuss-plan")
-                return
             now = self._clock()
             if self._last_escape is not None and now - self._last_escape <= self._window:
                 self._last_escape = None
@@ -306,27 +311,32 @@ class AsyncConsoleTerminal:
         return bindings
 
     def _decision_active(self) -> bool:
-        return self._state.decision is not None and self._state.decision.kind is not DecisionKind.USER_INPUT
+        return self._state.decision is not None and not _interaction_accepts_text(self._state)
 
-    def _decision_options(self) -> tuple[str, ...]:
-        decision = self._state.decision
+    def _decision_options(
+        self, state: ConsoleViewState | None = None
+    ) -> tuple[str, ...]:
+        current = state or self._state
+        decision = current.decision
         if decision is None:
             return ()
+        if _interaction_accepts_text(current):
+            return ()
         return {
-            DecisionKind.TASK_PLAN: ("Approve", "Discuss", "Reject"),
-            DecisionKind.ACTION_PLAN: ("Approve once", "Reject"),
+            DecisionKind.INTERACTION: (
+                "Approve once",
+                "Approve for session",
+                "Reject",
+            ),
             DecisionKind.CLOSE_CONFIRM: ("Close", "Cancel"),
-            DecisionKind.USER_INPUT: (),
         }[decision.kind]
 
     def _decision_command(self) -> str:
         decision = self._state.decision
         assert decision is not None
         commands = {
-            DecisionKind.TASK_PLAN: ("/approve-plan", "/discuss-plan", "/reject-plan"),
-            DecisionKind.ACTION_PLAN: ("/approve", "/deny"),
+            DecisionKind.INTERACTION: ("/approve", "/approve-session", "/deny"),
             DecisionKind.CLOSE_CONFIRM: ("/close", "/close cancel"),
-            DecisionKind.USER_INPUT: (),
         }[decision.kind]
         return commands[self._decision_index % len(commands)]
 
@@ -364,10 +374,14 @@ class AsyncConsoleTerminal:
         tail = max(0, self._body_line_count - 1)
         current = tail if self._follow_tail else min(self._body_cursor_line, tail)
         target = max(0, min(tail, current + amount))
+        leaving_tail = self._follow_tail and target != tail
         self._body_cursor_line = target
         self._follow_tail = target == tail
+        if leaving_tail:
+            self._frozen_body_state = self._state
         if self._follow_tail:
             self._new_output = False
+            self._frozen_body_state = None
         if hasattr(self, "application"):
             self.application.invalidate()
 
@@ -387,8 +401,9 @@ class AsyncConsoleTerminal:
             width = self.application.output.get_size().columns
         except Exception:
             pass
-        text = render_state_plain(self._state, width=max(20, width))
-        options = self._decision_options()
+        body_state = self._frozen_body_state or self._state
+        text = render_state_plain(body_state, width=max(20, width))
+        options = self._decision_options(body_state)
         if options:
             lines = text.splitlines()
             if lines and lines[-1].startswith("Choose:"):
@@ -468,6 +483,10 @@ class AsyncConsoleTerminal:
 
     def render(self, state: ConsoleViewState) -> None:
         previous = self._state
+        if state.decision is not None and state.decision != previous.decision:
+            self._follow_tail = True
+            self._frozen_body_state = None
+            self._new_output = False
         if not self._follow_tail and (
             len(state.scrollback) > len(previous.scrollback)
             or (state.active and state.active != previous.active)

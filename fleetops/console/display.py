@@ -27,7 +27,7 @@ from fleetops.llm.events import LLMStreamEvent
 from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
 from fleetops.console.transcript import SessionTranscript
 from fleetops.security.redaction import SecretRedactor
-from fleetops.console.renderers import render_entry, render_action_plan as _render_action_plan
+from fleetops.console.renderers import render_entry, render_interaction
 from fleetops.console.view_model import (
     AssistantCompleted,
     AssistantDelta,
@@ -381,15 +381,16 @@ class ConsoleProductEventSink:
             suffix = f" ({location})" if location else ""
             if event.kind == "action_execution_started":
                 self._io.dispatch(ToolStarted(
-                    event.run_id, "authorized_action_plan",
-                    call_id=event.plan_id, activity="executing approved plan",
+                    event.run_id, "prepared_action",
+                    call_id=event.prepared_action_id,
+                    activity="executing approved action",
                     created_at=event.occurred_at,
                 ))
             elif event.kind == "action_step_started":
                 action = "验证" if event.stage == "verification" else "写入"
                 self._io.dispatch(ToolStarted(
                     event.run_id, "authorized_action_step",
-                    call_id=event.step_id or event.plan_id,
+                    call_id=event.step_id or event.prepared_action_id,
                     activity=f"{action}{suffix}", created_at=event.occurred_at,
                 ))
             elif event.kind == "action_verification_completed":
@@ -397,7 +398,8 @@ class ConsoleProductEventSink:
                 self._io.dispatch(CommandSucceeded(f"Verification {state}{suffix}"))
             elif event.kind == "action_execution_stopped":
                 self._io.dispatch(ToolFailed(
-                    event.run_id, "authorized_action_plan", call_id=event.plan_id,
+                    event.run_id, "prepared_action",
+                    call_id=event.prepared_action_id,
                     message=event.error_code or "Controlled execution stopped",
                     created_at=event.occurred_at,
                 ))
@@ -429,6 +431,3 @@ class ConsoleProductEventSink:
                     message=summary or event.status,
                     created_at=event.occurred_at,
                 ))
-
-# Compatibility export for callers that imported the renderer from this module.
-render_action_plan = _render_action_plan

@@ -6,8 +6,8 @@ from fleetops.application.ports.workspace import WorkspacePort
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
-    ToolConvergenceGroup, ToolDefinition, ToolDirective, ToolEffectKind,
-    ToolExecutionContext, ToolHandlerOutcome, ToolHandlerOutput, ToolProgressKind,
+    ToolConvergenceGroup, ToolDefinition, ToolEffectKind,
+    ToolExecutionContext, ToolHandlerOutput, ToolProgressKind,
     ToolRisk, ToolStatus, ToolTargetKind,
 )
 
@@ -45,7 +45,7 @@ class ListFilesTool(FleetOpsTool):
             operation_family="workspace.list", scope_description="workspace glob",
         )
 
-    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutcome:
+    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
         del context
         assert isinstance(request, ListFilesInput)
         entries = await self._workspace.list(request.pattern, limit=request.limit + 1)
@@ -56,11 +56,10 @@ class ListFilesTool(FleetOpsTool):
         model_text = "\n".join(item.path + ("/" if item.is_directory else "") for item in entries)
         if truncated:
             model_text += "\n[results truncated; narrow the pattern]"
-        return ToolHandlerOutcome(ToolHandlerOutput(data=output.model_dump(mode="json"), model_text=model_text, status=ToolStatus.SUCCESS), ToolDirective.CONTINUE_REASONING)
+        return ToolHandlerOutput(data=output.model_dump(mode="json"), model_text=model_text, status=ToolStatus.SUCCESS)
 
 
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
     if dependencies.workspace is None:
         raise ValueError("workspace is not configured")
     return ListFilesTool(dependencies.workspace)
-

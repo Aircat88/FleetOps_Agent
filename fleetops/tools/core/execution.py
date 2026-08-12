@@ -13,33 +13,25 @@ from pydantic import BaseModel, ValidationError
 
 from fleetops.agent_runtime.events import JSONValue, RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.agents.fleetops.plan import TaskPlan
 from fleetops.application.ports.artifact import ArtifactStore, RedactionClass
 from fleetops.application.ports.local_execution import FrozenLocalExecution
 from fleetops.application.ports.redaction import Redactor
-from fleetops.application.services.action_plan_service import (
-    ActionPlan,
-    ApprovalRecord,
-    ApprovalRequest,
-    ExecutionAuthorization,
-)
 from fleetops.tools.core.registry import ToolRegistration
 from fleetops.tools.core.types import (
     TargetResult,
     ToolCallIntent,
     ToolDefinition,
-    ToolDirective,
     ToolErrorCategory,
     ToolErrorInfo,
     ToolExecutionContext,
-    ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolOutcome,
     ToolResult,
     ToolStatus,
     ToolTiming,
     TransportError,
-    UserInputRequest,
+    RepairOwner,
+    RetryPolicy,
 )
 
 
@@ -78,7 +70,10 @@ def _artifact_target_result(item: TargetResult) -> dict[str, object]:
                 "code": error.code,
                 "category": error.category.value,
                 "safe_message": error.safe_message,
-                "retryable": error.retryable,
+                "failed_precondition": error.failed_precondition,
+                "repair_owner": error.repair_owner.value,
+                "retry_policy": error.retry_policy.value,
+                "required_change": error.required_change,
             }
             if error is not None
             else None
@@ -88,7 +83,7 @@ def _artifact_target_result(item: TargetResult) -> dict[str, object]:
 
 @dataclass(frozen=True, slots=True)
 class HandlerExecution:
-    outcome: ToolHandlerOutcome | None
+    output: ToolHandlerOutput | None
     timing: ToolTiming
     error: ToolErrorInfo | None
 
@@ -107,9 +102,12 @@ class HandlerExecutor:
         run: RunContext,
         *,
         intent: ToolCallIntent,
-        plan: ActionPlan | None = None,
-        approval: ApprovalRecord | None = None,
-        authorization: ExecutionAuthorization | None = None,
+        prepared_action_id: str | None = None,
+        prepared_action_hash: str | None = None,
+        dispatch_token: str | None = None,
+        approval_id: str | None = None,
+        authorization_id: str | None = None,
+        root_user_message_id: str | None = None,
         local_execution: FrozenLocalExecution | None = None,
     ) -> HandlerExecution:
         async with self._semaphore:
@@ -119,9 +117,12 @@ class HandlerExecutor:
                 target_ids,
                 run,
                 intent=intent,
-                plan=plan,
-                approval=approval,
-                authorization=authorization,
+                prepared_action_id=prepared_action_id,
+                prepared_action_hash=prepared_action_hash,
+                dispatch_token=dispatch_token,
+                approval_id=approval_id,
+                authorization_id=authorization_id,
+                root_user_message_id=root_user_message_id,
                 local_execution=local_execution,
             )
 
@@ -133,9 +134,12 @@ class HandlerExecutor:
         run: RunContext,
         *,
         intent: ToolCallIntent,
-        plan: ActionPlan | None,
-        approval: ApprovalRecord | None,
-        authorization: ExecutionAuthorization | None,
+        prepared_action_id: str | None,
+        prepared_action_hash: str | None,
+        dispatch_token: str | None,
+        approval_id: str | None,
+        authorization_id: str | None,
+        root_user_message_id: str | None,
         local_execution: FrozenLocalExecution | None,
     ) -> HandlerExecution:
         definition = registration.definition
@@ -158,47 +162,57 @@ class HandlerExecutor:
                 call_id=intent.call_id,
                 session_id=run.session_id,
                 session_revision=run.session_revision,
-                plan_id=plan.plan_id if plan else None,
-                action_plan_hash=plan.action_plan_hash if plan else None,
-                approval_id=approval.approval_id if approval else None,
-                authorization_id=(
-                    authorization.authorization_id if authorization else None
-                ),
+                root_user_message_id=root_user_message_id,
+                prepared_action_id=prepared_action_id,
+                prepared_action_hash=prepared_action_hash,
+                dispatch_token=dispatch_token,
+                approval_id=approval_id,
+                authorization_id=authorization_id,
                 cancellation=run.cancellation,
                 events=run.events,
                 workspace_root=run.workspace_root,
                 local_execution=local_execution,
             )
             try:
-                outcome = await asyncio.wait_for(
+                output = await asyncio.wait_for(
                     registration.tool.execute(request, context),
                     timeout=definition.timeout_seconds,
                 )
                 return HandlerExecution(
-                    outcome, self._timing(started, attempt), None
+                    output, self._timing(started, attempt), None
                 )
             except asyncio.TimeoutError:
                 error = ToolErrorInfo(
                     "tool_timeout",
                     ToolErrorCategory.TIMEOUT,
                     "Tool execution timed out",
-                    True,
+                    failed_precondition="adapter_response_deadline",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.RUNTIME_BOUNDED,
+                    required_change="Runtime retry budget must remain and dispatch must be replay-safe.",
                 )
             except TransportError as exc:
                 error = ToolErrorInfo(
                     "transport_error",
                     ToolErrorCategory.TRANSPORT,
                     exc.safe_message,
-                    True,
+                    failed_precondition="transport_unavailable",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.RUNTIME_BOUNDED,
+                    required_change="Transport availability must change before retrying.",
                 )
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 error = ToolErrorInfo(
-                    "handler_internal_error",
+                    "tool_handler_unexpected_exception",
                     ToolErrorCategory.INTERNAL,
-                    "Tool handler failed",
-                    False,
+                    "Tool handler failed unexpectedly",
+                    failed_precondition="handler_contract_exception",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.NEVER,
+                    required_change="Inspect the correlated runtime exception before retrying.",
+                    correlation_id=f"{intent.call_id}:{type(exc).__name__}",
                 )
             if not self._can_retry(definition, attempt, error):
                 return HandlerExecution(
@@ -216,7 +230,7 @@ class HandlerExecutor:
         return (
             definition.read_only
             and definition.idempotent
-            and error.retryable
+            and error.retry_policy is RetryPolicy.RUNTIME_BOUNDED
             and error.category
             in (ToolErrorCategory.TIMEOUT, ToolErrorCategory.TRANSPORT)
             and attempt < definition.max_attempts
@@ -231,8 +245,6 @@ class HandlerExecutor:
 @dataclass(frozen=True, slots=True)
 class ProcessedHandlerOutput:
     output: ToolHandlerOutput
-    directive: ToolDirective
-    directive_payload: BaseModel | None
 
 
 class OutputProcessor:
@@ -242,28 +254,12 @@ class OutputProcessor:
 
     def validate(
         self,
-        outcome: ToolHandlerOutcome,
+        output: ToolHandlerOutput,
         definition: ToolDefinition,
         timing: ToolTiming,
     ) -> ProcessedHandlerOutput | ToolOutcome:
-        if outcome.directive not in definition.allowed_directives:
-            return self._invalid_outcome(timing)
-        if outcome.directive is ToolDirective.AWAIT_USER_INPUT:
-            if not isinstance(outcome.directive_payload, UserInputRequest):
-                return self._invalid_outcome(timing)
-        elif outcome.directive is ToolDirective.AWAIT_APPROVAL:
-            if not isinstance(outcome.directive_payload, ApprovalRequest):
-                return self._invalid_outcome(timing)
-        elif outcome.directive in {
-            ToolDirective.AWAIT_PLAN_APPROVAL,
-            ToolDirective.RESUME_TASK_PLAN,
-        }:
-            if not isinstance(outcome.directive_payload, TaskPlan):
-                return self._invalid_outcome(timing)
-        elif outcome.directive_payload is not None:
-            return self._invalid_outcome(timing)
         try:
-            validated = definition.output_model.model_validate(outcome.output.data)
+            validated = definition.output_model.model_validate(output.data)
         except ValidationError:
             return self._failure(
                 "output_validation_failed",
@@ -271,9 +267,7 @@ class OutputProcessor:
                 timing,
             )
         return ProcessedHandlerOutput(
-            replace(outcome.output, data=validated.model_dump(mode="json")),
-            outcome.directive,
-            outcome.directive_payload,
+            replace(output, data=validated.model_dump(mode="json")),
         )
 
     async def build_result(
@@ -304,7 +298,10 @@ class OutputProcessor:
                     "output_not_json_safe",
                     ToolErrorCategory.INTERNAL,
                     "Tool output could not be normalized safely",
-                    False,
+                    failed_precondition="json_safe_output",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.NEVER,
+                    required_change="Handler output must become JSON-safe.",
                 ),
                 timing=timing,
             )
@@ -354,7 +351,10 @@ class OutputProcessor:
                     "artifact_save_failed",
                     ToolErrorCategory.INTERNAL,
                     "Tool data is available but Artifact persistence failed",
-                    False,
+                    failed_precondition="artifact_persistence",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.AFTER_FACT_CHANGE,
+                    required_change="Artifact storage availability must change.",
                 )
 
         common = dict(
@@ -395,7 +395,10 @@ class OutputProcessor:
                     "handler_error_missing",
                     ToolErrorCategory.INTERNAL,
                     "Tool handler failed without a typed error",
-                    False,
+                    failed_precondition="typed_handler_error",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.NEVER,
+                    required_change="Handler must return a structured failure.",
                 ),
             )
         if not results:
@@ -405,7 +408,10 @@ class OutputProcessor:
                     "handler_status_missing",
                     ToolErrorCategory.INTERNAL,
                     "Tool handler did not declare an operation status",
-                    False,
+                    failed_precondition="handler_status",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.NEVER,
+                    required_change="Handler must declare an operation status.",
                 ),
             )
         if all(item.status is ToolStatus.SUCCESS for item in results):
@@ -420,7 +426,10 @@ class OutputProcessor:
                     "partial_targets",
                     ToolErrorCategory.REMOTE_EXECUTION,
                     "Tool completed with partial target results",
-                    False,
+                    failed_precondition="target_success",
+                    repair_owner=RepairOwner.MODEL,
+                    retry_policy=RetryPolicy.AFTER_FACT_CHANGE,
+                    required_change="Target facts must change before retrying failed targets.",
                 ),
             )
         return (
@@ -435,15 +444,18 @@ class OutputProcessor:
 
     @staticmethod
     def _failure(code: str, message: str, timing: ToolTiming) -> ToolOutcome:
-        error = ToolErrorInfo(code, ToolErrorCategory.INTERNAL, message, False)
-        return ToolOutcome(
-            ToolResult.failed(error, timing=timing),
-            ToolDirective.CONTINUE_REASONING,
+        error = ToolErrorInfo(
+            code, ToolErrorCategory.INTERNAL, message,
+            failed_precondition=code,
+            repair_owner=RepairOwner.RUNTIME,
+            retry_policy=RetryPolicy.NEVER,
+            required_change="Correct the runtime contract before retrying.",
         )
+        return ToolOutcome(ToolResult.failed(error, timing=timing))
 
     def _invalid_outcome(self, timing: ToolTiming) -> ToolOutcome:
         return self._failure(
             "invalid_tool_outcome",
-            "Tool returned a directive or payload not allowed by its definition",
+            "Tool returned an invalid output",
             timing,
         )

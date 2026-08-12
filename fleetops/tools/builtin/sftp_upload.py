@@ -7,10 +7,12 @@ from fleetops.application.ports.workspace import WorkspacePort
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
-    ToolConvergenceGroup, ToolDefinition, ToolDirective, ToolEffectKind,
-    ToolExecutionContext, ToolHandlerOutcome, ToolHandlerOutput, ToolProgressKind,
-    ToolRisk, ToolStatus, ToolTargetKind,
+    ToolConvergenceGroup, ToolDefinition, ToolEffectKind,
+    ToolExecutionContext, ToolHandlerOutput, ToolPrepareContext, ToolProgressKind,
+    ToolRisk, ToolStatus, ToolTargetKind, ToolVerification,
 )
+from fleetops.application.services.prepared_action_service import ReplaySemantics
+from fleetops.application.services.verification_service import VerificationContract
 
 TOOL_NAME = "sftp_upload"
 
@@ -36,6 +38,16 @@ class SFTPTransferOutput(BaseModel):
     error_code: str | None = None
 
 
+def _verification(request: BaseModel, context: ToolPrepareContext) -> VerificationContract:
+    assert isinstance(request, SFTPUploadInput)
+    return VerificationContract(
+        contract_id=f"sftp-upload:{request.remote_path}", required=True, owner="tool",
+        method="remote_sha256", target_refs=request.target_ids,
+        success_criteria={"equals_local_hash": request.expected_local_hash},
+        unavailable_policy="block",
+    )
+
+
 class SFTPUploadTool(FleetOpsTool):
     name = TOOL_NAME
     description = "Upload one previously read workspace file to one selected machine using SFTP and verify its hash."
@@ -55,9 +67,11 @@ class SFTPUploadTool(FleetOpsTool):
             convergence_group=ToolConvergenceGroup.REMOTE_EXECUTION,
             target_kind=ToolTargetKind.HOST_SET, operation_family="sftp.upload",
             scope_description="one selected machine and one remote path",
+            replay_semantics=ReplaySemantics.NON_REPLAYABLE,
+            verification_factory=_verification,
         )
 
-    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutcome:
+    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
         assert isinstance(request, SFTPUploadInput)
         local = await self._workspace.read_bytes(request.local_path, expected_hash=request.expected_local_hash)
         result = await self._remote.upload(context.target_ids[0], request.remote_path, local.content, overwrite=request.overwrite)
@@ -68,11 +82,20 @@ class SFTPUploadTool(FleetOpsTool):
             error_code=result.error_code,
         )
         status = ToolStatus.SUCCESS if result.error_code is None else ToolStatus.PARTIAL
-        return ToolHandlerOutcome(ToolHandlerOutput(data=output.model_dump(mode="json"), model_text=f"SFTP upload {result.effect_status.value}: {local.path} -> {result.machine_id}:{result.remote_path} sha256={result.sha256}", status=status), ToolDirective.CONTINUE_REASONING)
+        verified = result.error_code is None and result.sha256 == request.expected_local_hash
+        return ToolHandlerOutput(
+            data=output.model_dump(mode="json"),
+            model_text=f"SFTP upload {result.effect_status.value}: {local.path} -> {result.machine_id}:{result.remote_path} sha256={result.sha256}",
+            status=status,
+            verification=ToolVerification(
+                "passed" if verified else "failed",
+                (f"Remote sha256 matches frozen local sha256={result.sha256}."
+                 if verified else "Remote upload hash or effect status did not satisfy the frozen contract."),
+            ),
+        )
 
 
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
     if dependencies.workspace is None:
         raise ValueError("workspace is not configured")
     return SFTPUploadTool(dependencies.workspace, dependencies.remote_access)
-

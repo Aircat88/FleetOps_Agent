@@ -115,14 +115,16 @@ class UserInputRequested(ProductEvent):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApprovalRequested(ProductEvent):
     event_type: ClassVar[str] = "approval_requested"
-    plan_id: str
-    action_plan_hash: str
+    interaction_id: str
+    prepared_action_id: str
+    prepared_action_hash: str
     expires_at: str
 
     def payload(self) -> dict[str, JSONValue]:
         return {
-            "plan_id": self.plan_id,
-            "action_plan_hash": self.action_plan_hash,
+            "interaction_id": self.interaction_id,
+            "prepared_action_id": self.prepared_action_id,
+            "prepared_action_hash": self.prepared_action_hash,
             "expires_at": self.expires_at,
         }
 
@@ -131,7 +133,7 @@ class ApprovalRequested(ProductEvent):
 class ActionProgress(ProductEvent):
     event_type: ClassVar[str] = "action_progress"
     kind: str
-    plan_id: str
+    prepared_action_id: str
     batch_id: str | None = None
     step_id: str | None = None
     target_id: str | None = None
@@ -149,7 +151,7 @@ class ActionProgress(ProductEvent):
     def payload(self) -> dict[str, JSONValue]:
         return {
             "kind": self.kind,
-            "plan_id": self.plan_id,
+            "prepared_action_id": self.prepared_action_id,
             "batch_id": self.batch_id,
             "step_id": self.step_id,
             "target_id": self.target_id,
@@ -285,15 +287,19 @@ class RuntimeProductEventProjector:
         if event.type is RuntimeEventType.USER_INPUT_REQUESTED:
             return UserInputRequested(**common)
         if event.type is RuntimeEventType.APPROVAL_REQUESTED:
-            plan_id = event.payload.get("plan_id")
-            action_plan_hash = event.payload.get("action_plan_hash")
+            interaction_id = event.payload.get("interaction_id")
+            prepared_action_id = event.payload.get("prepared_action_id")
+            prepared_action_hash = event.payload.get("prepared_action_hash")
             expires_at = event.payload.get("expires_at")
-            if not all(isinstance(item, str) for item in (plan_id, action_plan_hash, expires_at)):
+            if not all(isinstance(item, str) for item in (
+                interaction_id, prepared_action_id, prepared_action_hash, expires_at
+            )):
                 return None
             return ApprovalRequested(
                 **common,
-                plan_id=plan_id,
-                action_plan_hash=action_plan_hash,
+                interaction_id=interaction_id,
+                prepared_action_id=prepared_action_id,
+                prepared_action_hash=prepared_action_hash,
                 expires_at=expires_at,
             )
         action_types = {
@@ -304,8 +310,8 @@ class RuntimeProductEventProjector:
             RuntimeEventType.ACTION_EXECUTION_STOPPED,
         }
         if event.type in action_types:
-            plan_id = event.payload.get("plan_id")
-            if not isinstance(plan_id, str):
+            prepared_action_id = event.payload.get("prepared_action_id")
+            if not isinstance(prepared_action_id, str):
                 return None
             safe: dict[str, str | bool | None] = {}
             for name in (
@@ -318,7 +324,7 @@ class RuntimeProductEventProjector:
             return ActionProgress(
                 **common,
                 kind=event.type.value,
-                plan_id=plan_id,
+                prepared_action_id=prepared_action_id,
                 **safe,
                 assertion_passed=assertion if isinstance(assertion, bool) else None,
             )

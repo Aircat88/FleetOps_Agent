@@ -5,8 +5,8 @@ from pydantic import BaseModel, ConfigDict
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
-    ToolDefinition, ToolDirective, ToolExecutionContext, ToolHandlerOutcome,
-    ToolHandlerOutput, ToolRisk, ToolTargetKind,
+    ToolDefinition, ToolExecutionContext, ToolHandlerOutput, ToolRisk,
+    ToolTargetKind,
 )
 
 TOOL_NAME = "example_tool"
@@ -34,10 +34,11 @@ class ExampleTool(FleetOpsTool):
             read_only=True, concurrency_safe=True, exclusive=False,
             idempotent=True, risk=ToolRisk.LOW, timeout_seconds=5.0,
             target_kind=ToolTargetKind.NONE,
-            allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),
         )
 
-    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutcome:
+    async def execute(
+        self, request: BaseModel, context: ToolExecutionContext
+    ) -> ToolHandlerOutput:
         raise NotImplementedError
 
 
@@ -46,5 +47,5 @@ def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
 
 
 # Checklist: exact filename/name; full description; frozen/forbid schemas; declared
-# risk/read-only/idempotency/concurrency/timeout/target/directives; no concrete Tool
+# risk/read-only/idempotency/concurrency/timeout/target; no concrete Tool
 # imports; no state mutation, provider client, SSH bypass, registry, or routing logic.

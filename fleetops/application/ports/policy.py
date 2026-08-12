@@ -140,6 +140,7 @@ class PolicyDecision:
     batch_id: str | None = None
     step_id: str | None = None
     target_id: str | None = None
+    grantable: bool = False
 
     def __post_init__(self) -> None:
         if not self.reason_code or not self.safe_reason:

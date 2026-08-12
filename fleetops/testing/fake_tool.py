@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pydantic import BaseModel, ConfigDict, Field
 
 from fleetops.agent_runtime.run_context import RunContext
-from fleetops.tools.core.types import ToolCallIntent, ToolDirective, ToolOutcome, ToolResult
+from fleetops.tools.core.types import ToolCallIntent, ToolOutcome, ToolResult
 
 
 class ServiceStatusInput(BaseModel):
@@ -45,6 +45,6 @@ class FakeToolRuntime:
             outcomes.append(
                 value
                 if isinstance(value, ToolOutcome)
-                else ToolOutcome(value, ToolDirective.CONTINUE_REASONING)
+                else ToolOutcome(value)
             )
         return tuple(outcomes)

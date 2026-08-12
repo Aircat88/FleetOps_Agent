@@ -15,8 +15,7 @@ class CommandAvailability(StrEnum):
     IDLE = "idle"
     SESSION = "session"
     QUEUE = "queue"
-    TASK_PLAN = "task_plan"
-    ACTION_PLAN = "action_plan"
+    INTERACTION = "interaction"
 
 
 CommandHandler = Callable[[str], object]
@@ -59,13 +58,9 @@ COMMAND_SPECS = (
     CommandSpec("drop", (), "/drop <n>", "Remove a queued prompt", CommandAvailability.QUEUE, "drop"),
     CommandSpec("edit", (), "/edit <n>", "Move a queued prompt into composer", CommandAvailability.QUEUE, "edit"),
     CommandSpec("cancel", (), "/cancel", "Cancel the active Run", CommandAvailability.ALWAYS, "cancel"),
-    CommandSpec("approve-plan", (), "/approve-plan", "Approve the TaskPlan", CommandAvailability.TASK_PLAN, "approve_plan"),
-    CommandSpec("discuss-plan", (), "/discuss-plan", "Return the TaskPlan for discussion", CommandAvailability.TASK_PLAN, "discuss_plan"),
-    CommandSpec("reject-plan", (), "/reject-plan", "Reject the TaskPlan", CommandAvailability.TASK_PLAN, "reject_plan"),
-    CommandSpec("approve-step", (), "/approve-step <n>", "Approve one ActionPlan step", CommandAvailability.ACTION_PLAN, "approve_step"),
-    CommandSpec("reject-step", (), "/reject-step <n>", "Reject one ActionPlan step", CommandAvailability.ACTION_PLAN, "reject_step"),
-    CommandSpec("approve", (), "/approve", "Approve once", CommandAvailability.ACTION_PLAN, "approve"),
-    CommandSpec("deny", (), "/deny", "Reject the ActionPlan", CommandAvailability.ACTION_PLAN, "deny"),
+    CommandSpec("approve", (), "/approve", "Approve the pending interaction once", CommandAvailability.INTERACTION, "approve"),
+    CommandSpec("approve-session", (), "/approve-session", "Approve once and grant the same exact Session scope", CommandAvailability.INTERACTION, "approve_session"),
+    CommandSpec("deny", (), "/deny", "Reject the pending interaction", CommandAvailability.INTERACTION, "deny"),
     CommandSpec("storage", (), "/storage", "Show Session storage usage", CommandAvailability.SESSION, "storage"),
     CommandSpec("export", (), "/export <absolute-path>", "Export Session data", CommandAvailability.SESSION, "export"),
     CommandSpec("cleanup", (), "/cleanup", "Preview Session data cleanup", CommandAvailability.SESSION, "cleanup"),
@@ -115,9 +110,9 @@ class CommandRegistry:
             return (True, None) if state.session.session_id else (False, "No Session is selected.")
         if availability is CommandAvailability.QUEUE:
             return (True, None) if state.queue else (False, "The queue is empty.")
-        expected = DecisionKind.TASK_PLAN if availability is CommandAvailability.TASK_PLAN else DecisionKind.ACTION_PLAN
+        expected = DecisionKind.INTERACTION
         if state.decision is None or state.decision.kind is not expected:
-            return False, f"No {expected.value.replace('_', ' ')} decision is open."
+            return False, "No interaction decision is open."
         return True, None
 
     def completion_items(self, prefix: str = "") -> tuple[CommandSpec, ...]:

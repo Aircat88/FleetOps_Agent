@@ -10,14 +10,7 @@ from typing import Any
 
 from prompt_toolkit.utils import get_cwidth
 
-from fleetops.agents.fleetops.plan import TaskPlan
-from fleetops.application.services.action_plan_service import (
-    ActionPlan,
-    ApprovalRequest,
-    LocalCallApprovalSubject,
-    RemoteActionPlanSubject,
-    ToolCallApprovalSubject,
-)
+from fleetops.application.services.interaction_service import InteractionKind, InteractionRequest
 from fleetops.console.theme import width_policy
 from fleetops.console.view_model import (
     ActiveEntry,
@@ -151,80 +144,22 @@ def render_active(active: ActiveEntry, *, width: int = 100) -> str:
     )
 
 
-def render_task_plan(plan: TaskPlan, *, width: int = 100, details: bool = False) -> str:
-    lines = [
-        "PLAN REVIEW",
-        f"Goal       {plan.goal}",
-        f"Workspace  {plan.workspace_root}",
-        f"Scope      {', '.join(plan.machine_scope) or 'local workspace'}",
-        "",
-    ]
-    for index, step in enumerate(plan.steps, 1):
-        lines.append(f"  {index}. [ ] {step.title}")
-        if step.files:
-            lines.append(f"     Files: {', '.join(step.files)}")
-        if step.machine_ids:
-            lines.append(f"     Machines: {', '.join(step.machine_ids)}")
-        if step.effect_class != "unknown":
-            approval = " · approval required" if step.requires_effect_approval else ""
-            lines.append(f"     Effect: {step.effect_class}{approval}")
-        if step.known_command:
-            lines.append(f"     Command: {step.known_command}")
-        lines.append(f"     Verify: {step.verification}")
-        lines.append("")
-    if details:
-        lines.extend((
-            f"Plan ID    {plan.plan_id}", f"Revision   {plan.revision}",
-            f"Hash       {plan.content_hash}", "",
-        ))
-    lines.append("Choose: [Approve]  [Discuss]  [Reject]")
-    return _fit_lines(lines, width)
-
-
-def render_action_plan(
-    plan: ActionPlan,
-    subject: Any | None = None,
-    *,
-    width: int = 100,
-    details: bool = False,
+def render_interaction(
+    request: InteractionRequest, *, width: int = 100, details: bool = False
 ) -> str:
-    current = subject or plan.subject
-    value = plan.validated_arguments
-    effect = str(value.get("expected_impact") or plan.tool_name)
-    lines = ["PERMISSION REQUIRED", f"Effect      {effect}"]
-    if plan.target_ids:
-        lines.append(f"Targets     {', '.join(plan.target_ids)}")
-    if isinstance(current, LocalCallApprovalSubject):
-        execution = current.execution
-        effects = ", ".join(sorted(item.value for item in execution.analysis.effects))
-        lines.extend((
-            "", f"  Command  {execution.original_command}",
-            f"  Cwd      {execution.canonical_cwd}", f"  Effects  {effects}",
-        ))
-    elif isinstance(current, ToolCallApprovalSubject):
-        lines.extend(("", f"  Tool     {current.tool_name}", "  Scope    one exact validated call"))
-    elif isinstance(current, RemoteActionPlanSubject):
-        approvals = {item.step_id: item.approval.value for item in current.step_approvals}
-        index = 0
-        for batch in value.get("batches", []):
-            for step in batch.get("write_steps", []):
-                index += 1
-                sid = str(step.get("step_id", index))
-                canonical = _canonical_command(step.get("command", {}))
-                status = approvals.get(sid, "pending").title()
-                lines.extend(("", f"  {index}. [{status}] {canonical}"))
-                if step.get("target_id"):
-                    lines.append(f"     Target: {step['target_id']}")
-                if step.get("timeout_seconds") is not None:
-                    lines.append(f"     Timeout: {step['timeout_seconds']}s")
-            for verification in batch.get("verification_steps", []):
-                command = " ".join(str(item) for item in verification.get("argv", []))
-                if command:
-                    lines.append(f"     Verification: {command}")
-    lines.extend(("", "Risk: governed effect; exact approval is single-use"))
+    payload = dict(request.safe_payload)
+    title = "PERMISSION REQUIRED" if request.kind is InteractionKind.APPROVAL else "INPUT REQUIRED"
+    lines = [title]
+    if request.kind is InteractionKind.APPROVAL:
+        preview = payload.get("preview", {})
+        if isinstance(preview, Mapping):
+            lines.append(str(preview.get("summary", "Exact prepared action")))
+        lines.append("Choose: [Approve once]  [Reject]")
+    else:
+        lines.extend((str(payload.get("prompt", "Input is required.")), "", "Type your answer to continue."))
     if details:
-        lines.extend((f"Plan ID    {plan.plan_id}", f"Hash       {plan.action_plan_hash}"))
-    lines.append("Choose: [Approve once]  [Reject]")
+        lines.extend(("", f"Interaction  {request.interaction_id}",
+                      f"Action hash  {request.prepared_action_hash or 'none'}"))
     return _fit_lines(lines, width)
 
 
@@ -272,13 +207,8 @@ def render_state_plain(state: ConsoleViewState, *, width: int = 100) -> str:
     if state.active is not None:
         sections.append(render_active(state.active, width=width))
     if state.decision is not None:
-        if state.decision.kind is DecisionKind.TASK_PLAN:
-            sections.append(render_task_plan(state.decision.value, width=width))
-        elif state.decision.kind is DecisionKind.ACTION_PLAN:
-            request: ApprovalRequest = state.decision.value
-            sections.append(render_action_plan(request.plan, request.subject, width=width))
-        elif state.decision.kind is DecisionKind.USER_INPUT:
-            sections.append(render_question(str(state.decision.value), width=width))
+        if state.decision.kind is DecisionKind.INTERACTION:
+            sections.append(render_interaction(state.decision.value, width=width))
         else:
             sections.append("CLOSE SESSION\nChoose: [Close]  [Cancel]")
     if state.notice is not None:

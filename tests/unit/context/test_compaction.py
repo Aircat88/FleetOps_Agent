@@ -46,7 +46,6 @@ def _compactor(**overrides) -> ContextCompactor:
         "preserve_recent_max_tokens": 8000,
         "tool_output_max_chars": 100,
         "tail_turns": 2,
-        "protected_tools": ("fleetops_present_plan",),
     }
     values.update(overrides)
     return ContextCompactor(HeuristicTokenEstimator(), **values)
@@ -119,6 +118,7 @@ async def test_llm_compaction_uses_structured_prompt_prunes_old_tool_output_and_
         context_window_tokens=8000,
         max_output_tokens=512,
         protected_facts=("scope_revision=3",),
+        protected_call_ids=("plan-1",),
         summarize=summarize,
     )
 

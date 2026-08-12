@@ -18,8 +18,8 @@ from fleetops.tools.builtin.linux_execute_readonly_commands import (
     ExecuteReadOnlyCommandsTool,
 )
 from fleetops.tools.core.types import (
-    ToolDirective,
     ToolExecutionContext,
+    ToolPrepareContext,
     ToolTargetKind,
 )
 
@@ -51,15 +51,19 @@ def execution(target_ids=()):
 
 
 @pytest.mark.asyncio
-async def test_request_user_input_returns_trusted_await_directive():
+async def test_request_user_input_prepare_returns_typed_interaction_intent():
     tool = RequestUserInputTool()
-    outcome = await tool.execute(
+    outcome = await tool.prepare(
         RequestUserInputInput(question="Which host?", missing_fields=("host",)),
-        execution(),
+        ToolPrepareContext(
+            actor_id="actor", session_id="session", root_user_message_id="root",
+            source_run_id="run", source_call_id="call", environment_id="demo",
+            workspace_root=None,
+        ),
     )
     assert tool.get_definition().target_kind is ToolTargetKind.NONE
-    assert outcome.directive is ToolDirective.AWAIT_USER_INPUT
-    assert outcome.directive_payload.question == "Which host?"
+    assert outcome.kind == "user_input"
+    assert outcome.prompt == "Which host?"
 
 
 @pytest.mark.asyncio
@@ -68,7 +72,7 @@ async def test_environment_context_combines_inventory_without_ssh_secrets():
     outcome = await GetEnvironmentContextTool(source).execute(
         EnvironmentContextInput(), execution()
     )
-    data = outcome.output.data
+    data = outcome.data
     assert data["environment"]["id"] == "demo"
     assert len(data["hosts"]) == len(source.inventory.machines)
     assert len(data["services"]) == len(source.inventory.services)
@@ -102,8 +106,8 @@ async def test_dynamic_command_executes_structured_argv_and_returns_evidence_dat
 
     assert remote.calls[0][0] == "gateway-01"
     assert remote.calls[0][1].argv == ("uname", "-a")
-    assert outcome.output.data["results"][0]["stdout"] == "ok:gateway-01"
-    assert outcome.output.raw_output is not None
+    assert outcome.data["results"][0]["stdout"] == "ok:gateway-01"
+    assert outcome.raw_output is not None
 
 
 @pytest.mark.parametrize(

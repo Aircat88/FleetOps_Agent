@@ -23,4 +23,3 @@ class ContextSettings(BaseSettings):
     preserve_recent_max_tokens: int = Field(default=8000, gt=0)
     compaction_tool_output_chars: int = Field(default=2000, gt=128)
     compaction_tail_turns: int = Field(default=2, gt=0)
-    compaction_protected_tools: tuple[str, ...] = ("fleetops_present_plan",)

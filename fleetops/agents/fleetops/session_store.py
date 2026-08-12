@@ -8,14 +8,20 @@ from enum import StrEnum
 from typing import Any, Mapping, Protocol
 
 from fleetops.agents.fleetops.tool_calls import ToolCallRecord, ToolCallStatus
-from fleetops.application.services.action_plan_service import (
-    ActionPlan,
-    ApprovalRecord,
-    ApprovalSubject,
-    ExecutionAuthorization,
+from fleetops.agents.fleetops.plan import (
+    PersistedTaskRecord,
+    TaskRecordPersistence,
+    UpdateTaskRecordInput,
 )
-from fleetops.application.services.approval_service import PersistedApprovalState
-from fleetops.agents.fleetops.plan import TaskPlan
+from fleetops.application.services.interaction_service import InteractionRequest
+from fleetops.application.services.prepared_action_service import (
+    GovernanceDecision,
+    PreparedAction,
+    ReusableGrant,
+    SingleUseAuthorization,
+)
+from fleetops.application.services.verification_service import VerificationFact
+from fleetops.tools.core.types import ToolReceipt
 
 
 class SessionStatus(StrEnum):
@@ -29,11 +35,9 @@ class SessionStatus(StrEnum):
 class SessionPhase(StrEnum):
     DISCUSSION = "discussion"
     PLANNING = "planning"
-    AWAITING_PLAN_APPROVAL = "awaiting_plan_approval"
     EXECUTING = "executing"
-    AWAITING_EFFECT_APPROVAL = "awaiting_effect_approval"
+    AWAITING_INTERACTION = "awaiting_interaction"
     VERIFYING = "verifying"
-    AWAITING_USER_INPUT = "awaiting_user_input"
 
 
 class SessionMode(StrEnum):
@@ -110,8 +114,11 @@ class SessionStorageUsage:
     run_count: int = 0
     message_count: int = 0
     tool_call_count: int = 0
-    task_plan_count: int = 0
-    action_plan_count: int = 0
+    legacy_task_plan_count: int = 0
+    legacy_action_plan_count: int = 0
+    prepared_action_count: int = 0
+    interaction_count: int = 0
+    task_record_count: int = 0
     artifact_count: int = 0
     artifact_bytes: int = 0
 
@@ -209,7 +216,7 @@ class MessageRecord:
     created_at: datetime
 
 
-class SessionStore(Protocol):
+class SessionStore(TaskRecordPersistence, Protocol):
     async def initialize(self) -> None: ...
     async def close(self) -> None: ...
     async def create_session(self, record: SessionRecord) -> None: ...
@@ -228,43 +235,58 @@ class SessionStore(Protocol):
     ) -> None: ...
     async def list_messages(self, session_id: str) -> tuple[MessageRecord, ...]: ...
     async def list_tool_calls(self, session_id: str) -> tuple[ToolCallRecord, ...]: ...
-    async def get_task_plan(
-        self, session_id: str, revision: int | None = None
-    ) -> TaskPlan | None: ...
-    async def get_task_plan_tool_call(
-        self, session_id: str, plan_id: str, revision: int
-    ) -> ToolCallRecord | None: ...
+    async def list_verification_facts(
+        self, session_id: str
+    ) -> tuple[VerificationFact, ...]: ...
+    async def update_task_record(
+        self,
+        session_id: str,
+        root_user_message_id: str,
+        content: UpdateTaskRecordInput,
+    ) -> PersistedTaskRecord: ...
+    async def get_latest_task_record(
+        self, session_id: str, root_user_message_id: str
+    ) -> PersistedTaskRecord | None: ...
     async def transition_tool_call(
         self,
         part_id: str,
         expected_status: ToolCallStatus,
         replacement: ToolCallRecord,
     ) -> bool: ...
-    async def save_action_plan(self, plan: ActionPlan) -> None: ...
-    async def get_action_plan(
-        self, session_id: str, plan_id: str
-    ) -> ActionPlan | None: ...
-    async def get_action_plan_approval_state(
-        self, session_id: str, plan_id: str
-    ) -> PersistedApprovalState | None: ...
-    async def get_pending_action_plan(
-        self, session_id: str
-    ) -> tuple[ActionPlan, PersistedApprovalState] | None: ...
-    async def save_action_step_subject(
-        self, plan: ActionPlan, subject: ApprovalSubject
+    async def save_prepared_action(self, action: PreparedAction) -> None: ...
+    async def get_prepared_action(self, action_id: str) -> PreparedAction | None: ...
+    async def save_governance_decision(
+        self, session_id: str, decision: GovernanceDecision
+    ) -> None: ...
+    async def save_authorization(
+        self, authorization: SingleUseAuthorization
+    ) -> None: ...
+    async def save_reusable_grant(self, grant: ReusableGrant) -> None: ...
+    async def list_reusable_grants(self, session_id: str) -> tuple[ReusableGrant, ...]: ...
+    async def revoke_reusable_grants(
+        self, session_id: str, *, revoked_at: datetime
+    ) -> int: ...
+    async def save_interaction(self, request: InteractionRequest) -> None: ...
+    async def get_interaction(self, interaction_id: str) -> InteractionRequest | None: ...
+    async def get_pending_interaction(self, session_id: str) -> InteractionRequest | None: ...
+    async def list_interactions(self, session_id: str) -> tuple[InteractionRequest, ...]: ...
+    async def compare_and_set_interaction(
+        self, replacement: InteractionRequest, *, expected_record_revision: int
     ) -> bool: ...
-    async def save_action_plan_approval(
+    async def save_verification_fact(
+        self, session_id: str, fact: VerificationFact
+    ) -> None: ...
+    async def finalize_effect_tool_call(
         self,
-        plan: ActionPlan,
-        subject: ApprovalSubject,
-        approval: ApprovalRecord,
-        authorization: ExecutionAuthorization,
-    ) -> bool: ...
-    async def save_action_plan_denial(
-        self, plan: ActionPlan, approval: ApprovalRecord
-    ) -> bool: ...
-    async def consume_action_authorization(
-        self, plan: ActionPlan, authorization: ExecutionAuthorization
+        session_id: str,
+        source_call_id: str,
+        *,
+        status: ToolCallStatus,
+        result: Mapping[str, Any] | None,
+        error: Mapping[str, Any] | None,
+        artifact_ids: tuple[str, ...],
+        receipt: ToolReceipt,
+        verification_fact: VerificationFact,
     ) -> bool: ...
     async def get_storage_usage(self, session_id: str) -> SessionStorageUsage: ...
     async def export_session_snapshot(

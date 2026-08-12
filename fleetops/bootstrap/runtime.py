@@ -8,7 +8,6 @@ from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.events import EventSink
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agent_runtime.runtime import AgentRuntime
-from fleetops.agent_runtime.workflow.runner import WorkflowRunner
 from fleetops.application.ports.audit import AuditPort
 from fleetops.application.ports.artifact import ArtifactStore
 from fleetops.application.ports.local_execution import (
@@ -16,8 +15,6 @@ from fleetops.application.ports.local_execution import (
     LocalExecutionSettingsSnapshot,
 )
 from fleetops.application.ports.policy import PolicyEvaluator
-from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
-from fleetops.application.services.approval_service import PersistentApprovalService
 from fleetops.application.services.capability_analysis import (
     FleetOpsPermissionRequestFactory,
 )
@@ -89,7 +86,7 @@ def build_runtime(
     local_execution_settings: LocalExecutionSettingsSnapshot | None = None,
     session_authorizer: SessionToolAuthorizer | None = None,
     tool_call_transitions: ToolCallTransitionPort | None = None,
-    approvals: ApprovalService | PersistentApprovalService | None = None,
+    persistence: object | None = None,
 ) -> RuntimeBundle:
     toolset = registry.snapshot()
     tools = ToolRuntime(
@@ -108,13 +105,12 @@ def build_runtime(
             local_command_parser=local_command_parser,
             local_execution_settings=local_execution_settings,
         ),
-        action_plans=ActionPlanService(),
-        approvals=approvals or ApprovalService(),
         session_authorizer=session_authorizer,
         tool_call_transitions=tool_call_transitions,
+        persistence=persistence,
     )
     runtime = AgentRuntime(
-        WorkflowRunner(),
+        None,
         llm,
         min_llm_start_seconds=runtime_settings.min_llm_start_seconds,
         finalization_reserve_seconds=runtime_settings.finalization_reserve_seconds,

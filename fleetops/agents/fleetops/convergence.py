@@ -18,7 +18,6 @@ from fleetops.tools.core.types import (
 
 MAX_TOOL_ATTEMPTS = 24
 SEMANTIC_FAILURE_LIMIT = 3
-READ_ONLY_INVESTIGATION_LIMIT = 5
 
 
 def argument_digest(call: LLMToolCall) -> str:
@@ -43,18 +42,6 @@ def is_duplicate_failed_call(
         and observations[-1].argument_digest == digest
         and observations[-1].failure_fingerprint is not None
     )
-
-
-def read_only_investigation_count(
-    observations: tuple[CapabilityObservation, ...],
-) -> int:
-    count = 0
-    for observation in reversed(observations):
-        if observation.progress_kind is ToolProgressKind.CONTROLLED_EXECUTION:
-            break
-        if observation.progress_kind is ToolProgressKind.INVESTIGATION:
-            count += 1
-    return count
 
 
 def enrich_observation(

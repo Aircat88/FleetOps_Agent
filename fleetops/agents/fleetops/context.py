@@ -33,7 +33,6 @@ class FleetOpsContextAssembler:
             preserve_recent_max_tokens=settings.preserve_recent_max_tokens,
             tool_output_max_chars=settings.compaction_tool_output_chars,
             tail_turns=settings.compaction_tail_turns,
-            protected_tools=settings.compaction_protected_tools,
         )
 
     def project_instructions(self, workspace_root: str | None) -> str | None:
@@ -50,7 +49,6 @@ class FleetOpsContextAssembler:
         result = outcome.result
         payload = CapabilityResultPayload(
             status=result.status,
-            directive=outcome.directive,
             summary=result.summary,
             data=dict(result.data),
             error=self.project_tool_error(result.error),
@@ -92,6 +90,7 @@ class FleetOpsContextAssembler:
         context_window_tokens: int | None,
         max_output_tokens: int | None,
         protected_facts: tuple[str, ...],
+        protected_call_ids: tuple[str, ...] = (),
         summarize: Callable[[str, int], Awaitable[str]],
     ) -> CompactionResult | None:
         return await self._compactor.compact(
@@ -99,6 +98,7 @@ class FleetOpsContextAssembler:
             context_window_tokens=context_window_tokens,
             max_output_tokens=max_output_tokens,
             protected_facts=protected_facts,
+            protected_call_ids=protected_call_ids,
             summarize=summarize,
         )
 
@@ -111,6 +111,7 @@ class FleetOpsContextAssembler:
         max_output_tokens: int | None,
         fixed_messages: tuple[LLMMessage, ...] = (),
         tools: tuple[LLMToolSpec, ...] = (),
+        protected_call_ids: tuple[str, ...] = (),
     ) -> tuple[LLMMessage, ...]:
         budget = self._compactor.budget(
             context_window_tokens=context_window_tokens,
@@ -126,7 +127,7 @@ class FleetOpsContextAssembler:
             preserve_recent_tokens=min(
                 budget.preserve_recent_tokens, max(1, available // 2)
             ),
-            protected_tools=self._settings.compaction_protected_tools,
+            protected_call_ids=protected_call_ids,
             tail_turns=self._settings.compaction_tail_turns,
         )
         return projected
@@ -175,7 +176,6 @@ class FleetOpsContextAssembler:
                 excerpt = ""
             preview = {
                 "status": payload["status"],
-                "directive": payload["directive"],
                 "summary": "Tool result was truncated; use evidence_refs for the canonical result.",
                 "data": {
                     "truncated": True,
@@ -214,7 +214,13 @@ class FleetOpsContextAssembler:
         return ToolErrorPayload(
             code=error.code,
             category=error.category,
-            retryable=error.retryable,
+            failed_precondition=error.failed_precondition,
+            repair_owner=error.repair_owner,
+            retry_policy=error.retry_policy,
+            required_change=error.required_change,
+            fact_ref=error.fact_ref,
+            observed_version=error.observed_version,
+            correlation_id=error.correlation_id,
             issues=tuple(
                 ToolValidationIssuePayload(
                     code=issue.code,

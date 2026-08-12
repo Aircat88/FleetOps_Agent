@@ -25,6 +25,7 @@ from fleetops.llm.types import (
     LLMMessage,
     LLMRequest,
     LLMResponse,
+    LLMToolCall,
     LLMRole,
     ModelCapabilities,
     TokenUsage,
@@ -73,10 +74,13 @@ class CancelThenRespondLLM:
             await asyncio.Event().wait()
             return
         response = LLMResponse(
-            text="SESSION_CONTINUES",
-            tool_calls=(),
+            tool_calls=(LLMToolCall(
+                id="complete-after-cancel",
+                name="fleetops_submit_completion",
+                arguments_json='{"outcome":"success","answer":"SESSION_CONTINUES"}',
+            ),),
             usage=TokenUsage(input_tokens=2, output_tokens=1),
-            finish_reason=FinishReason.STOP,
+            finish_reason=FinishReason.TOOL_CALLS,
             model=self.model_id,
             latency_ms=1,
         )

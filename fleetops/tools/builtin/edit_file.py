@@ -6,10 +6,12 @@ from fleetops.application.ports.workspace import WorkspacePort
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
-    ToolConvergenceGroup, ToolDefinition, ToolDirective, ToolEffectKind,
-    ToolExecutionContext, ToolHandlerOutcome, ToolHandlerOutput, ToolProgressKind,
-    ToolRisk, ToolStatus, ToolTargetKind,
+    ToolConvergenceGroup, ToolDefinition, ToolEffectKind,
+    ToolExecutionContext, ToolHandlerOutput, ToolPrepareContext, ToolProgressKind,
+    ToolRisk, ToolStatus, ToolTargetKind, ToolVerification,
 )
+from fleetops.application.services.prepared_action_service import ReplaySemantics
+from fleetops.application.services.verification_service import VerificationContract
 
 TOOL_NAME = "edit_file"
 
@@ -31,6 +33,15 @@ class EditFileOutput(BaseModel):
     diff: str
 
 
+def _verification(request: BaseModel, context: ToolPrepareContext) -> VerificationContract:
+    assert isinstance(request, EditFileInput)
+    return VerificationContract(
+        contract_id=f"workspace-file:{request.path}", required=True, owner="tool",
+        method="workspace_content_hash", target_refs=(request.path,),
+        success_criteria={"new_text_present": True}, unavailable_policy="block",
+    )
+
+
 class EditFileTool(FleetOpsTool):
     name = TOOL_NAME
     description = "Replace one exact unique text occurrence in a previously read workspace file using its content hash."
@@ -48,14 +59,22 @@ class EditFileTool(FleetOpsTool):
             effect_kind=ToolEffectKind.WRITE, progress_kind=ToolProgressKind.WORKSPACE,
             convergence_group=ToolConvergenceGroup.LOCAL_EXECUTION, target_kind=ToolTargetKind.NONE,
             operation_family="workspace.edit", scope_description="workspace-relative file",
+            replay_semantics=ReplaySemantics.NON_REPLAYABLE,
+            verification_factory=_verification,
         )
 
-    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutcome:
+    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
         del context
         assert isinstance(request, EditFileInput)
         change = await self._workspace.edit(request.path, request.old_text, request.new_text, expected_hash=request.expected_hash)
         output = EditFileOutput(path=change.path, operation=change.operation, before_hash=change.before_hash, after_hash=change.after_hash, diff=change.diff)
-        return ToolHandlerOutcome(ToolHandlerOutput(data=output.model_dump(mode="json"), model_text=change.diff, raw_output=change.diff, status=ToolStatus.SUCCESS), ToolDirective.CONTINUE_REASONING)
+        return ToolHandlerOutput(
+            data=output.model_dump(mode="json"), model_text=change.diff,
+            raw_output=change.diff, status=ToolStatus.SUCCESS,
+            verification=ToolVerification(
+                "passed", f"Workspace write committed with sha256={change.after_hash}."
+            ),
+        )
 
 
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:

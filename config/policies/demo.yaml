@@ -2,6 +2,29 @@ version: fleetops-command-policy-v4-demo
 environment_id: demo
 allowed_actor_ids: [fleetops-console]
 rules:
+  - rule_id: demo_workspace_writes_require_approval
+    disposition: require_approval
+    tool_names: [edit_file, apply_patch]
+    protocols: [internal]
+    effects: [write]
+    grantable: true
+
+  - rule_id: demo_workspace_create_requires_approval
+    disposition: require_approval
+    tool_names: [create_file]
+    protocols: [internal]
+    effects: [write]
+    grantable: false
+
+  - rule_id: demo_sftp_transfers_require_approval
+    disposition: require_approval
+    tool_names: [sftp_upload, sftp_download]
+    protocols: [internal]
+    effects: [write]
+    target_ids: [app-01, app-02, gateway-01]
+    max_target_count: 1
+    grantable: true
+
   - rule_id: demo_order_supervisor_requires_approval
     disposition: require_approval
     protocols: [controlled_shell]
@@ -25,6 +48,7 @@ rules:
     path_prefixes: [/usr/sbin/nginx, /usr/local/sbin, /home/fleetops, /etc/nginx]
     max_target_count: 1
     max_timeout_seconds: 30
+    grantable: false
 
   - rule_id: demo_app_permission_repair_requires_approval
     disposition: require_approval

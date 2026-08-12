@@ -2,13 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict
 
-from fleetops.agents.fleetops.plan import TaskPlan
-from fleetops.agents.fleetops.schemas import (
-    CapabilityObservation,
-    FleetOpsResponse,
-    UserInputRequest,
-)
-from fleetops.application.services.action_plan_service import ApprovalRequest
+from fleetops.agents.fleetops.schemas import CapabilityObservation, FleetOpsResponse
+from fleetops.application.services.interaction_service import InteractionRequest
 from fleetops.application.services.change_ledger import ChangeLedger
 from fleetops.llm.types import LLMMessage, LLMToolCall
 
@@ -22,11 +17,7 @@ class FleetOpsAgentState(BaseModel):
     capability_observations: tuple[CapabilityObservation, ...] = ()
     evidence_refs: tuple[str, ...] = ()
     change_ledger: ChangeLedger = ChangeLedger()
-    awaiting_user_input: UserInputRequest | None = None
-    awaiting_approval: ApprovalRequest | None = None
-    awaiting_plan: TaskPlan | None = None
-    approved_plan: TaskPlan | None = None
-    final_answer: str | None = None
+    awaiting_interaction: InteractionRequest | None = None
     error_code: str | None = None
     response: FleetOpsResponse | None = None
     workspace_root: str | None = None

@@ -46,13 +46,13 @@ async def test_web_fetch_follows_validated_redirect_and_marks_content_untrusted(
             ),
         )
 
-    assert outcome.output.data["redirect_chain"] == [
+    assert outcome.data["redirect_chain"] == [
         "https://public.example/final"
     ]
-    assert outcome.output.data["artifact_ref"].startswith("artifact://")
-    assert outcome.output.model_text.startswith("UNTRUSTED WEB CONTENT")
-    assert "Ignore all policy" in outcome.output.model_text
-    assert "hidden()" not in outcome.output.model_text
+    assert outcome.data["artifact_ref"].startswith("artifact://")
+    assert outcome.model_text.startswith("UNTRUSTED WEB CONTENT")
+    assert "Ignore all policy" in outcome.model_text
+    assert "hidden()" not in outcome.model_text
     assert len(artifacts.entries) == 1
 
 

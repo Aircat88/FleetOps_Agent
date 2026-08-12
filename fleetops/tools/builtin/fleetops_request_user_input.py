@@ -5,19 +5,19 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
+    PreparedOperation,
     ToolDefinition,
     ToolConvergenceGroup,
-    ToolDirective,
     ToolExecutionContext,
-    ToolHandlerOutcome,
     ToolHandlerOutput,
+    ToolPrepareContext,
     ToolRisk,
     ToolEffectKind,
     ToolProgressKind,
     ToolStatus,
     ToolTargetKind,
-    UserInputRequest,
 )
+from fleetops.application.services.interaction_service import InteractionIntent
 
 TOOL_NAME = "fleetops_request_user_input"
 TOOL_DESCRIPTION = (
@@ -72,32 +72,27 @@ class RequestUserInputTool(FleetOpsTool):
             progress_kind=ToolProgressKind.USER_INPUT,
             convergence_group=ToolConvergenceGroup.INTERACTION,
             target_kind=ToolTargetKind.NONE,
-            allowed_directives=frozenset({ToolDirective.AWAIT_USER_INPUT}),
+            may_suspend=True,
+        )
+
+    async def prepare(
+        self, request: BaseModel, context: ToolPrepareContext
+    ) -> PreparedOperation | InteractionIntent:
+        del context
+        assert isinstance(request, RequestUserInputInput)
+        return InteractionIntent(
+            kind="user_input", prompt=request.question,
+            response_schema={"type": "object", "required": list(request.missing_fields)},
+            model_projection_fields=request.missing_fields,
         )
 
     async def execute(
         self,
         request: BaseModel,
         context: ToolExecutionContext,
-    ) -> ToolHandlerOutcome:
-        del context
-        assert isinstance(request, RequestUserInputInput)
-        output = RequestUserInputOutput(
-            question=request.question,
-            missing_fields=request.missing_fields,
-        )
-        return ToolHandlerOutcome(
-            output=ToolHandlerOutput(
-                data=output.model_dump(mode="json"),
-                model_text="Waiting for the user to provide the requested information.",
-                status=ToolStatus.SUCCESS,
-            ),
-            directive=ToolDirective.AWAIT_USER_INPUT,
-            directive_payload=UserInputRequest(
-                question=request.question,
-                missing_fields=request.missing_fields,
-            ),
-        )
+    ) -> ToolHandlerOutput:
+        del request, context
+        raise RuntimeError("semantic interactions are completed by Runtime, not dispatched")
 
 
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:

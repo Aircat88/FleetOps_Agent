@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from prompt_toolkit.input import create_pipe_input
@@ -8,6 +9,8 @@ from prompt_toolkit.output import DummyOutput
 
 from fleetops.console.terminal import AsyncConsoleTerminal
 from fleetops.console.view_model import (
+    AssistantDelta,
+    AssistantStarted,
     CloseConfirmRequested,
     ConsoleUiReducer,
     QueueChanged,
@@ -15,6 +18,12 @@ from fleetops.console.view_model import (
     ScrollbackEntry,
     ScrollbackEntryKind,
     ReplayItem,
+    InteractionRequested,
+)
+from fleetops.application.services.interaction_service import (
+    InteractionKind,
+    InteractionRequest,
+    InteractionStatus,
 )
 
 
@@ -90,6 +99,35 @@ def test_scrollback_cursor_can_leave_tail_and_return():
     assert terminal._follow_tail is True
 
 
+def test_streaming_output_is_buffered_while_scrolled_away_from_tail():
+    terminal = AsyncConsoleTerminal(output=DummyOutput())
+    reducer = ConsoleUiReducer()
+    state = reducer.reduce(ReplayItem(ScrollbackEntry(
+        entry_id="long",
+        kind=ScrollbackEntryKind.ASSISTANT,
+        content="\n".join(f"line {index}" for index in range(80)),
+    )))
+    terminal.render(state)
+    before = "".join(fragment[1] for fragment in terminal._body_text())
+    terminal._scroll_body(-5)
+
+    reducer.reduce(AssistantStarted("run-1"))
+    updated = reducer.reduce(AssistantDelta(
+        "run-1", "block-1", "# Heading\nnew streamed content"
+    ))
+    terminal.render(updated)
+
+    frozen = "".join(fragment[1] for fragment in terminal._body_text())
+    assert frozen == before
+    assert terminal._new_output is True
+
+    terminal._scroll_body(10_000)
+    latest = "".join(fragment[1] for fragment in terminal._body_text())
+    assert "new streamed content" in latest
+    assert terminal._follow_tail is True
+    assert terminal._new_output is False
+
+
 @pytest.mark.asyncio
 async def test_decision_shows_controls_and_mouse_click_submits_once():
     terminal = AsyncConsoleTerminal(output=DummyOutput())
@@ -114,3 +152,73 @@ async def test_decision_shows_controls_and_mouse_click_submits_once():
 
     assert await terminal._submitted.get() == "/close"
     assert terminal._submitted.empty()
+
+
+def test_approval_decision_exposes_all_three_phase6_choices():
+    now = datetime.now(timezone.utc)
+    request = InteractionRequest(
+        interaction_id="interaction-1",
+        interaction_version="interaction-v1",
+        kind=InteractionKind.APPROVAL,
+        status=InteractionStatus.PENDING,
+        session_id="session-1",
+        root_user_message_id="root-1",
+        source_run_id="run-1",
+        source_call_id="call-1",
+        prepared_action_id="action-1",
+        prepared_action_hash="a" * 64,
+        requested_actor_id="actor-1",
+        response_schema={
+            "type": "object",
+            "properties": {
+                "decision": {
+                    "enum": ["approve_once", "approve_for_session", "reject"]
+                }
+            },
+        },
+        safe_payload={"preview": {"summary": "Make the exact change"}},
+        created_at=now,
+        expires_at=now + timedelta(minutes=10),
+        decided_at=None,
+        decided_by=None,
+        response=None,
+        record_revision=1,
+    )
+    terminal = AsyncConsoleTerminal(output=DummyOutput())
+    terminal.render(ConsoleUiReducer().reduce(InteractionRequested(request)))
+
+    visible = "".join(fragment[1] for fragment in terminal._body_text())
+    assert "Approve once" in visible
+    assert "Approve for session" in visible
+    assert "Reject" in visible
+
+
+def test_user_input_interaction_does_not_render_approval_choices():
+    now = datetime.now(timezone.utc)
+    request = InteractionRequest(
+        interaction_id="interaction-input",
+        interaction_version="interaction-v1",
+        kind=InteractionKind.USER_INPUT,
+        status=InteractionStatus.PENDING,
+        session_id="session-1",
+        root_user_message_id="root-1",
+        source_run_id="run-1",
+        source_call_id="call-1",
+        prepared_action_id=None,
+        prepared_action_hash=None,
+        requested_actor_id="actor-1",
+        response_schema={"type": "object"},
+        safe_payload={"prompt": "Which service?"},
+        created_at=now,
+        expires_at=now + timedelta(minutes=10),
+        decided_at=None,
+        decided_by=None,
+        response=None,
+        record_revision=1,
+    )
+    terminal = AsyncConsoleTerminal(output=DummyOutput())
+    terminal.render(ConsoleUiReducer().reduce(InteractionRequested(request)))
+
+    visible = "".join(fragment[1] for fragment in terminal._body_text())
+    assert "Which service?" in visible
+    assert "Approve once" not in visible

@@ -72,12 +72,14 @@ async def test_sftp_upload_uses_previously_hashed_workspace_bytes(tmp_path):
         _context(tmp_path),
     )
 
-    assert outcome.output.status is ToolStatus.SUCCESS
+    assert outcome.status is ToolStatus.SUCCESS
     assert remote.uploads == [
         ("app-01", "/tmp/payload.txt", b"payload\n", False)
     ]
-    assert outcome.output.data["dispatch_status"] == "acknowledged"
-    assert outcome.output.data["effect_status"] == "succeeded"
+    assert outcome.data["dispatch_status"] == "acknowledged"
+    assert outcome.data["effect_status"] == "succeeded"
+    assert outcome.verification is not None
+    assert outcome.verification.disposition == "passed"
 
 
 @pytest.mark.asyncio
@@ -108,5 +110,7 @@ async def test_sftp_download_checks_remote_hash_before_atomic_local_write(tmp_pa
         ),
         _context(tmp_path),
     )
-    assert outcome.output.status is ToolStatus.SUCCESS
+    assert outcome.status is ToolStatus.SUCCESS
+    assert outcome.verification is not None
+    assert outcome.verification.disposition == "passed"
     assert (tmp_path / "workspace" / "downloads" / "source.txt").read_bytes() == b"downloaded\n"

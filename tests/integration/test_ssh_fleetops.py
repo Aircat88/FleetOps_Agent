@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from collections.abc import AsyncIterator
 
 import pytest
 
@@ -20,6 +21,8 @@ from fleetops.config.application import FleetOpsSettings
 from fleetops.llm.types import (
     FinishReason,
     LLMResponse,
+    LLMRequest,
+    LLMRole,
     LLMToolCall,
     ModelCapabilities,
     TokenUsage,
@@ -31,7 +34,8 @@ from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepos
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
 from fleetops.infrastructure.credentials.file_store import FileCredentialStore
 from fleetops.testing.fake_llm import FakeLLM
-from fleetops.application.services.action_plan_service import RemoteActionPlanSubject
+from fleetops.testing.fake_llm import response_events
+from fleetops.llm.events import LLMStreamEvent
 
 
 pytestmark = [
@@ -56,6 +60,12 @@ async def _demo_credentials(path: Path) -> FileCredentialStore:
 def response(
     *, text: str | None = None, tool_calls: tuple[LLMToolCall, ...] = ()
 ) -> LLMResponse:
+    if text is not None and not tool_calls:
+        tool_calls = (LLMToolCall(
+            id=f"completion-{abs(hash(text))}",
+            name="fleetops_submit_completion",
+            arguments_json=json.dumps({"outcome": "success", "answer": text}),
+        ),)
     return LLMResponse(
         text=text,
         tool_calls=tool_calls,
@@ -126,9 +136,44 @@ class ScriptedFleetOpsLLM:
         )
         self.requests = []
 
-    async def generate(self, request):
+    async def stream(self, request):
         self.requests.append(request)
-        return next(self._responses)
+        for event in response_events(next(self._responses)):
+            yield event
+
+
+class ControlledApprovalLLM:
+    model_id = "fake-model"
+    capabilities = ModelCapabilities(True, False, True, None)
+
+    def __init__(self, call: LLMToolCall, service_id: str) -> None:
+        self.call = call
+        self.service_id = service_id
+        self.requests: list[LLMRequest] = []
+
+    async def stream(self, request: LLMRequest) -> AsyncIterator[LLMStreamEvent]:
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            current = response(tool_calls=(self.call,))
+        else:
+            tool_message = next(
+                item for item in reversed(request.messages)
+                if item.role is LLMRole.TOOL
+            )
+            payload = json.loads(tool_message.content or "{}")
+            governance = payload["data"]["_fleetops"]
+            current = response(tool_calls=(LLMToolCall(
+                id=f"complete-{self.service_id}",
+                name="fleetops_submit_completion",
+                arguments_json=json.dumps({
+                    "outcome": "success",
+                    "answer": f"{self.service_id} completed",
+                    "claimed_action_ids": [governance["prepared_action_id"]],
+                    "evidence_refs": payload["evidence_refs"],
+                }),
+            ),))
+        for event in response_events(current):
+            yield event
 
 
 @pytest.mark.asyncio
@@ -381,46 +426,13 @@ async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
         trace_path=tmp_path / service_id / "trace.jsonl",
         trace_enabled=False,
     )
-    present_plan = LLMToolCall(
-        id=f"plan-{service_id}",
-        name="fleetops_present_plan",
-        arguments_json=json.dumps(
-            {
-                "goal": payload["goal"],
-                "revision": 1,
-                "workspace_root": str(settings.workspace_root.resolve()),
-                "machine_scope": payload["target_ids"],
-                "steps": [
-                    {
-                        "step_id": f"execute-{service_id}",
-                        "title": payload["goal"],
-                        "operation_family": "generic",
-                        "files": [],
-                        "machine_ids": payload["target_ids"],
-                        "effect_class": "write",
-                        "verification": "run the frozen verification steps",
-                        "requires_effect_approval": True,
-                    }
-                ],
-            },
-            ensure_ascii=False,
-        ),
-    )
     controlled_call = LLMToolCall(
         id=f"write-{service_id}",
         name="linux_execute_controlled_commands",
         arguments_json=json.dumps(payload, ensure_ascii=False),
     )
     application = build_fleetops_application(
-        FakeLLM(
-            (
-                response(tool_calls=(present_plan,)),
-                response(tool_calls=(controlled_call,)),
-                response(text=f"{service_id} completed"),
-            ),
-            model_id="fake-model",
-            capabilities=ModelCapabilities(True, False, False, None),
-        ),
+        ControlledApprovalLLM(controlled_call, service_id),
         application_settings=settings,
     )
     await application.start()
@@ -431,37 +443,17 @@ async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
             actor_id="fleetops-console",
             machine_scope=tuple(payload["target_ids"]),
         )
-        assert proposed.response.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL
-        task_plan = proposed.response.task_plan
-        assert task_plan is not None
-        awaiting = await application.sessions.approve_task_plan(
+        assert proposed.response.status is FleetOpsResponseStatus.NEEDS_APPROVAL
+        request = proposed.response.interaction_request
+        assert request is not None
+        completed = await application.sessions.reply_interaction(
             session_id=proposed.session_id,
-            plan_revision=task_plan.revision,
+            interaction_id=request.interaction_id,
+            interaction_revision=request.record_revision,
+            response={"decision": "approve_once"},
+            prepared_action_hash=request.prepared_action_hash,
             actor_id="fleetops-console",
             expected_revision=proposed.revision,
-        )
-        assert awaiting.response.status is FleetOpsResponseStatus.NEEDS_APPROVAL
-        request = awaiting.response.approval_request
-        assert request is not None
-        assert isinstance(request.subject, RemoteActionPlanSubject)
-        revision = awaiting.revision
-        for step in request.subject.step_approvals:
-            update = await application.sessions.decide_action_step(
-                session_id=proposed.session_id,
-                plan_id=request.plan.plan_id,
-                action_plan_hash=request.plan.action_plan_hash,
-                step_id=step.step_id,
-                approved=True,
-                actor_id="fleetops-console",
-                expected_revision=revision,
-            )
-            revision = update.revision
-        completed = await application.sessions.approve_action(
-            session_id=proposed.session_id,
-            plan_id=request.plan.plan_id,
-            action_plan_hash=request.plan.action_plan_hash,
-            actor_id="fleetops-console",
-            expected_revision=revision,
         )
         calls = await application.session_store.list_tool_calls(proposed.session_id)
     finally:
@@ -471,8 +463,8 @@ async def test_real_controlled_shell_approval_pipeline(service_id, tmp_path):
     write_call = next(
         item for item in calls if item.source_call_id == f"write-{service_id}"
     )
-    assert write_call.status.value == "completed"
+    assert write_call.status.value == "succeeded"
     assert write_call.artifact_ids
     audit = settings.audit_path.read_text(encoding="utf-8")
-    assert request.plan.action_plan_hash in audit
+    assert request.prepared_action_hash in audit
     assert write_call.authorization_id in audit

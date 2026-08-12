@@ -32,8 +32,8 @@ def dependencies(workspace_root: Path) -> ToolDependencies:
         local_deny_matcher=DenyPatternMatcher.empty(),
         workspace=LocalWorkspace(workspace_root),
         artifacts=MemoryArtifactStore(),
-        task_plans=object(),  # type: ignore[arg-type]
         web=object(),  # type: ignore[arg-type]
+        task_records=object(),
     )
 
 
@@ -44,12 +44,12 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
     assert registry.frozen is True
     assert set(config.tools) == {
         "fleetops_request_user_input",
+        "update_task_record",
         "fleetops_get_environment_context",
         "linux_execute_readonly_commands",
         "linux_execute_controlled_commands",
         "calculator_calculate_expression",
         "local_execute_command",
-        "fleetops_present_plan",
         "read_file",
         "list_files",
         "search_text",
@@ -68,11 +68,10 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
         assert registration.definition.name == registration.tool.name == name
         assert registration.definition.input_model.model_json_schema()["type"] == "object"
 
-    present_plan_schema = registry.resolve(
-        "fleetops_present_plan"
-    ).definition.input_model.model_json_schema()
-    assert "workspace_root" not in present_plan_schema["properties"]
-    assert "machine_scope" not in present_plan_schema["properties"]
+    assert registry.resolve("fleetops_present_plan") is None
+    task_record = registry.resolve("update_task_record")
+    assert task_record is not None
+    assert set(task_record.definition.input_model.model_fields) == {"goal", "steps"}
 
 
 def test_registry_rejects_duplicate_and_mutation_after_freeze():

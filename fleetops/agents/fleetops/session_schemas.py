@@ -7,9 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponse
-from fleetops.agents.fleetops.plan import TaskPlan
 from fleetops.agents.fleetops.session_store import SessionStatus, SessionUsage
-from fleetops.application.services.action_plan_service import ApprovalRequest
+from fleetops.application.services.interaction_service import InteractionRequest
 
 
 class SessionErrorCode(StrEnum):
@@ -69,14 +68,6 @@ class SessionCancelResult(BaseModel):
     cancelled: bool = True
 
 
-class SessionApprovalUpdate(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    session_id: str = Field(min_length=1)
-    revision: int = Field(ge=1)
-    approval_request: ApprovalRequest
-
-
 class SessionMetadata(BaseModel):
     """Safe client view; the FleetOpsAgentState is intentionally absent."""
 
@@ -130,5 +121,4 @@ class SessionResumeResult(BaseModel):
 
     metadata: SessionMetadata
     replay: tuple[SessionReplayEntry, ...] = ()
-    task_plan: TaskPlan | None = None
-    approval_request: ApprovalRequest | None = None
+    interaction_request: InteractionRequest | None = None

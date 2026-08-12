@@ -34,8 +34,8 @@ def project_run_termination(
         error_code=error_code,
         termination=RunTerminationPayload(
             run_id=run_id,
-            action_plan_created=(
-                state.awaiting_approval is not None
+            prepared_action_created=(
+                state.awaiting_interaction is not None
                 or any(
                     observation.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
                     for observation in controlled_attempts
@@ -59,7 +59,7 @@ def _remote_write_state(
     )
     if (
         controlled
-        and state.awaiting_approval is None
+        and state.awaiting_interaction is None
         and controlled[-1].status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
     ):
         return RemoteWriteState.COMPLETED

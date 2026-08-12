@@ -6,8 +6,8 @@ from fleetops.application.ports.workspace import WorkspacePort
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
-    ToolConvergenceGroup, ToolDefinition, ToolDirective, ToolEffectKind,
-    ToolExecutionContext, ToolHandlerOutcome, ToolHandlerOutput, ToolProgressKind,
+    ToolConvergenceGroup, ToolDefinition, ToolEffectKind,
+    ToolExecutionContext, ToolHandlerOutput, ToolProgressKind,
     ToolRisk, ToolStatus, ToolTargetKind,
 )
 
@@ -46,7 +46,7 @@ class SearchTextTool(FleetOpsTool):
             operation_family="workspace.search", scope_description="workspace path pattern",
         )
 
-    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutcome:
+    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
         del context
         assert isinstance(request, SearchTextInput)
         matches = await self._workspace.search(request.pattern, path_pattern=request.path_pattern, limit=request.limit + 1)
@@ -57,11 +57,10 @@ class SearchTextTool(FleetOpsTool):
         model_text = "\n".join(f"{item.path}:{item.line}:{item.column}: {item.preview}" for item in matches)
         if truncated:
             model_text += "\n[results truncated; narrow the query]"
-        return ToolHandlerOutcome(ToolHandlerOutput(data=output.model_dump(mode="json"), model_text=model_text or "No matches.", status=ToolStatus.SUCCESS), ToolDirective.CONTINUE_REASONING)
+        return ToolHandlerOutput(data=output.model_dump(mode="json"), model_text=model_text or "No matches.", status=ToolStatus.SUCCESS)
 
 
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
     if dependencies.workspace is None:
         raise ValueError("workspace is not configured")
     return SearchTextTool(dependencies.workspace)
-

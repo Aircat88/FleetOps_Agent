@@ -31,8 +31,8 @@ class ExecutionCorrelation:
     session_id: str
     session_revision: int
     call_id: str
-    plan_id: str
-    action_plan_hash: str
+    prepared_action_id: str
+    prepared_action_hash: str
     approval_id: str
     authorization_id: str
     raise_if_cancelled: Callable[[], None]
@@ -54,7 +54,10 @@ class ControlledExecutionService:
         stop_reason: str | None = None
         execution_status = "completed"
 
-        await self._emit(context, "action_execution_started", plan_id=context.plan_id)
+        await self._emit(
+            context, "action_execution_started",
+            prepared_action_id=context.prepared_action_id,
+        )
         for batch_index, batch in enumerate(plan.batches):
             if batch_index == 0 and len(batch.target_ids) != 1:
                 raise ValueError("first controlled batch must be a single-target canary")
@@ -258,7 +261,7 @@ class ControlledExecutionService:
             await self._emit(
                 context,
                 "action_execution_stopped",
-                plan_id=context.plan_id,
+                prepared_action_id=context.prepared_action_id,
                 error_code=stop_reason,
             )
         return {
@@ -305,8 +308,8 @@ class ControlledExecutionService:
             session_revision=context.session_revision,
             run_id=context.run_id,
             call_id=context.call_id,
-            plan_id=context.plan_id,
-            action_plan_hash=context.action_plan_hash,
+            prepared_action_id=context.prepared_action_id,
+            prepared_action_hash=context.prepared_action_hash,
             approval_id=context.approval_id,
             authorization_id=context.authorization_id,
             actor_id=context.actor_id,
@@ -346,7 +349,7 @@ class ControlledExecutionService:
         result: dict[str, Any] | None = None,
     ) -> None:
         payload = {
-            "plan_id": context.plan_id,
+            "prepared_action_id": context.prepared_action_id,
             "batch_id": batch_id,
             "step_id": step_id,
             "target_id": target_id,

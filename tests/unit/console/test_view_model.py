@@ -1,5 +1,4 @@
 from fleetops.console.view_model import (
-    ActionPlanRequested,
     AssistantDelta,
     AssistantStarted,
     CancelRequested,
@@ -8,8 +7,9 @@ from fleetops.console.view_model import (
     ConsoleUiReducer,
     ToolCompleted,
     ToolPrepared,
-    UserInputRequested,
+    InteractionRequested,
 )
+from types import SimpleNamespace
 
 
 def test_assistant_delta_uses_stable_key_and_rejects_cross_block_append():
@@ -41,6 +41,6 @@ def test_phase_priority_is_error_cancel_wait_tool_thinking_ready():
     assert reducer.state.phase is ConsolePhase.READY
     assert reducer.reduce(AssistantStarted("run-1")).phase is ConsolePhase.THINKING
     assert reducer.reduce(ToolPrepared("run-1", "call-1", "tool")).phase is ConsolePhase.TOOL
-    assert reducer.reduce(UserInputRequested("question")).phase is ConsolePhase.WAITING
+    assert reducer.reduce(InteractionRequested(SimpleNamespace())).phase is ConsolePhase.WAITING
     assert reducer.reduce(CancelRequested()).phase is ConsolePhase.CANCELLING
     assert reducer.reduce(CommandFailed("failed")).phase is ConsolePhase.ERROR

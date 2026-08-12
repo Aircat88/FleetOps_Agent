@@ -10,13 +10,9 @@ from pathlib import Path
 import asyncio
 
 from fleetops.agents.fleetops.schemas import FleetOpsResponseStatus
-from fleetops.agents.fleetops.plan import TaskPlan, TaskPlanDecision
 from fleetops.agents.fleetops.session_store import SessionMode
 from fleetops.agents.fleetops.session_schemas import SessionServiceError, SessionTurnResult
-from fleetops.application.services.action_plan_service import (
-    ApprovalRequest,
-    RemoteActionPlanSubject,
-)
+from fleetops.application.services.interaction_service import InteractionKind, InteractionRequest
 from fleetops.bootstrap.application import FleetOpsApplication
 from fleetops.console.commands import (
     CommandParseError,
@@ -25,16 +21,13 @@ from fleetops.console.commands import (
 )
 from fleetops.console.display import ConsoleIO
 from fleetops.console.renderers import (
-    render_action_plan,
     render_error,
-    render_task_plan,
+    render_interaction,
     render_turn_summary,
     render_welcome,
 )
 from fleetops.console.turn_queue import TurnQueue
 from fleetops.console.view_model import (
-    ActionPlanDecided,
-    ActionPlanRequested,
     AssistantCompleted,
     CloseConfirmRequested,
     CloseConfirmDecided,
@@ -53,10 +46,8 @@ from fleetops.console.view_model import (
     SessionDetached,
     SessionSelected,
     SummaryAdded,
-    TaskPlanDecided,
-    TaskPlanRequested,
-    UserInputAnswered,
-    UserInputRequested,
+    InteractionDecided,
+    InteractionRequested,
     UserPromptAccepted,
 )
 
@@ -88,13 +79,11 @@ class OperatorSession:
         self._actor_id = actor_id
         self._session_id: str | None = None
         self._revision: int | None = None
-        self._pending_approval: ApprovalRequest | None = None
-        self._pending_task_plan: TaskPlan | None = None
+        self._pending_interaction: InteractionRequest | None = None
         self._mode = SessionMode.APPROVAL_REQUIRED
         self._machine_scope: tuple[str, ...] = ()
         self._cleanup_confirmation = False
         self._turn_queue = TurnQueue()
-        self._awaiting_user_input = False
         self._active_turn = False
         self._close_on_exit = False
         self._close_confirmation = False
@@ -251,20 +240,16 @@ class OperatorSession:
             self._io.dispatch(CommandFailed(parsed.message))
             return None
         if parsed is None:
-            if self._pending_approval is not None:
+            if (
+                self._pending_interaction is not None
+                and self._pending_interaction.kind is InteractionKind.APPROVAL
+            ):
                 self._io.dispatch(CommandFailed(
                     "Permission is waiting for a decision. Use /approve or /deny."
                 ))
                 return None
-            if self._pending_task_plan is not None:
-                self._io.dispatch(CommandFailed(
-                    "TaskPlan is waiting for a decision. Use /approve-plan, "
-                    "/discuss-plan, or /reject-plan."
-                ))
-                return None
-            if self._awaiting_user_input:
-                self._awaiting_user_input = False
-                self._io.dispatch(UserInputAnswered())
+            if self._pending_interaction is not None:
+                return self._reply_interaction({"answer": value})
             return self._submit(value)
 
         available, reason = self._commands.available(parsed.spec, self._io.state)
@@ -299,16 +284,6 @@ class OperatorSession:
             self._show_machines()
         elif handler == "scope":
             await self._handle_scope(command_value)
-        elif handler == "approve_plan":
-            return self._approve_task_plan()
-        elif handler == "discuss_plan":
-            await self._decide_task_plan(TaskPlanDecision.DISCUSS)
-        elif handler == "reject_plan":
-            await self._decide_task_plan(TaskPlanDecision.REJECT)
-        elif handler == "approve_step":
-            await self._handle_approve_step(command_value)
-        elif handler == "reject_step":
-            await self._handle_reject_step(command_value)
         elif handler == "history":
             self._show_history()
         elif handler == "session":
@@ -327,6 +302,8 @@ class OperatorSession:
             await self._confirm_cleanup(command_value)
         elif handler == "approve":
             return self._approve()
+        elif handler == "approve_session":
+            return self._approve_session()
         elif handler == "deny":
             await self._deny()
         elif handler == "details":
@@ -336,11 +313,7 @@ class OperatorSession:
         return None
 
     def _queue_blocked(self) -> bool:
-        return bool(
-            self._pending_approval
-            or self._pending_task_plan
-            or self._awaiting_user_input
-        )
+        return self._pending_interaction is not None
 
     def toolbar_status(self) -> str:
         footer = self._io.state.footer
@@ -440,9 +413,7 @@ class OperatorSession:
     def _new_console(self) -> None:
         self._session_id = None
         self._revision = None
-        self._pending_approval = None
-        self._pending_task_plan = None
-        self._awaiting_user_input = False
+        self._pending_interaction = None
         self._close_confirmation = False
         self._io.dispatch(SessionDetached())
         self._io.dispatch(ConsoleStarted(
@@ -475,117 +446,40 @@ class OperatorSession:
             )
         self._accept_result(result)
 
-    async def _approve_task_plan(self) -> None:
-        if self._pending_task_plan is None:
-            self._io.dispatch(CommandFailed("No TaskPlan is waiting for approval."))
-            return
-        assert self._session_id is not None and self._revision is not None
-        plan = self._pending_task_plan
-        self._pending_task_plan = None
-        self._io.dispatch(TaskPlanDecided("approve"))
-        try:
-            result = await self._application.sessions.approve_task_plan(
-                session_id=self._session_id,
-                plan_revision=plan.revision,
-                actor_id=self._actor_id,
-                expected_revision=self._revision,
-            )
-        except BaseException:
-            self._pending_task_plan = plan
-            self._io.dispatch(TaskPlanRequested(plan))
-            raise
-        self._accept_result(result)
-
-    async def _decide_task_plan(self, decision: TaskPlanDecision) -> None:
-        if self._pending_task_plan is None:
-            self._io.dispatch(CommandFailed("No TaskPlan is waiting for a decision."))
-            return
-        assert self._session_id is not None and self._revision is not None
-        metadata = await self._application.sessions.decide_task_plan(
-            session_id=self._session_id,
-            plan_revision=self._pending_task_plan.revision,
-            decision=decision,
-            actor_id=self._actor_id,
-            expected_revision=self._revision,
-        )
-        self._revision = metadata.revision
-        self._pending_task_plan = None
-        self._io.dispatch(TaskPlanDecided(decision.value))
-        self._io.dispatch(CommandSucceeded(
-            "TaskPlan returned for discussion."
-            if decision is TaskPlanDecision.DISCUSS
-            else "TaskPlan rejected; Session closed."
-        ))
-
     async def _approve(self) -> None:
-        if self._pending_approval is None:
-            self._io.dispatch(CommandFailed("No ActionPlan is waiting for approval."))
+        if self._pending_interaction is None:
+            self._io.dispatch(CommandFailed("No interaction is waiting for approval."))
             return
-        assert self._session_id is not None and self._revision is not None
-        plan = self._pending_approval.plan
-        subject = self._pending_approval.subject
-        if isinstance(subject, RemoteActionPlanSubject):
-            if any(
-                item.approval.value == "pending"
-                for item in subject.step_approvals
-            ):
-                self._io.dispatch(CommandFailed(
-                    "Decide every pending step before using /approve."
-                ))
-                return
-            if not any(
-                item.approval.value == "approved"
-                for item in subject.step_approvals
-            ):
-                self._io.dispatch(CommandSucceeded(
-                    "No steps were approved; treating the plan as rejected."
-                ))
-                await self._deny()
-                return
-        approval = self._pending_approval
-        self._pending_approval = None
-        self._io.dispatch(ActionPlanDecided("approve"))
-        try:
-            result = await self._application.sessions.approve_action(
-                session_id=self._session_id,
-                plan_id=plan.plan_id,
-                action_plan_hash=plan.action_plan_hash,
-                actor_id=self._actor_id,
-                expected_revision=self._revision,
-            )
-        except BaseException:
-            self._pending_approval = approval
-            self._io.dispatch(ActionPlanRequested(approval))
-            raise
-        self._accept_result(result)
+        await self._reply_interaction({"decision": "approve_once"})
+
+    async def _approve_session(self) -> None:
+        if self._pending_interaction is None:
+            self._io.dispatch(CommandFailed("No interaction is waiting for approval."))
+            return
+        await self._reply_interaction({"decision": "approve_for_session"})
 
     async def _deny(self) -> None:
-        if self._pending_approval is None:
-            self._io.dispatch(CommandFailed("No ActionPlan is waiting for approval."))
+        if self._pending_interaction is None:
+            self._io.dispatch(CommandFailed("No interaction is waiting for a decision."))
             return
+        await self._reply_interaction({"decision": "reject"})
+
+    async def _reply_interaction(self, response: dict[str, object]) -> None:
         assert self._session_id is not None and self._revision is not None
-        plan = self._pending_approval.plan
-        metadata = await self._application.sessions.deny_action(
+        request = self._pending_interaction
+        assert request is not None
+        self._pending_interaction = None
+        self._io.dispatch(InteractionDecided())
+        result = await self._application.sessions.reply_interaction(
             session_id=self._session_id,
-            plan_id=plan.plan_id,
-            action_plan_hash=plan.action_plan_hash,
+            interaction_id=request.interaction_id,
+            interaction_revision=request.record_revision,
+            response=response,
+            prepared_action_hash=request.prepared_action_hash,
             actor_id=self._actor_id,
             expected_revision=self._revision,
         )
-        self._revision = metadata.revision
-        self._pending_approval = None
-        self._io.dispatch(ActionPlanDecided("deny"))
-        message = "Action plan was denied."
-        self._io.event(
-            "session_action_denied",
-            {
-                "session_id": self._session_id,
-                "revision": self._revision,
-                "plan_id": plan.plan_id,
-                "action_plan_hash": plan.action_plan_hash,
-            },
-        )
-        self._io.dispatch(CommandSucceeded(message, f"action-denied:{plan.plan_id}"))
+        self._accept_result(result)
 
     def _accept_result(self, result: SessionTurnResult) -> None:
         self._session_id = result.session_id
@@ -611,23 +505,15 @@ class OperatorSession:
             },
         )
         if response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
-            self._awaiting_user_input = True
-            assert response.user_input_request is not None
-            message = response.user_input_request.question
-            self._io.dispatch(UserInputRequested(message))
+            assert response.interaction_request is not None
+            self._pending_interaction = response.interaction_request
+            message = render_interaction(response.interaction_request)
+            self._io.dispatch(InteractionRequested(response.interaction_request))
         elif response.status is FleetOpsResponseStatus.NEEDS_APPROVAL:
-            assert response.approval_request is not None
-            self._pending_approval = response.approval_request
-            message = render_action_plan(
-                response.approval_request.plan,
-                response.approval_request.subject,
-            )
-            self._io.dispatch(ActionPlanRequested(response.approval_request))
-        elif response.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL:
-            assert response.task_plan is not None
-            self._pending_task_plan = response.task_plan
-            message = render_task_plan(response.task_plan)
-            self._io.dispatch(TaskPlanRequested(response.task_plan))
+            assert response.interaction_request is not None
+            self._pending_interaction = response.interaction_request
+            message = render_interaction(response.interaction_request)
+            self._io.dispatch(InteractionRequested(response.interaction_request))
         else:
             assert response.answer is not None
             message = response.answer
@@ -656,7 +542,7 @@ class OperatorSession:
                 message,
                 code=response.error_code,
                 completed=(
-                    "ActionPlan created" if response.termination.action_plan_created
+                    "PreparedAction created" if response.termination.prepared_action_created
                     else "none"
                 ),
                 next_action="Inspect the workspace and use /details before retrying.",
@@ -708,7 +594,7 @@ class OperatorSession:
                 expected_revision=self._revision,
             )
             self._revision = metadata.revision
-            self._pending_approval = None
+            self._pending_interaction = None
         self._workspace_root = resolved
         self._io.dispatch(CommandSucceeded(f"Workspace set to {resolved}"))
         self._io.event("workspace_changed", {"workspace_root": resolved})
@@ -777,51 +663,10 @@ class OperatorSession:
                 expected_revision=self._revision,
             )
             self._revision = metadata.revision
-            self._pending_approval = None
-            self._pending_task_plan = None
+            self._pending_interaction = None
         self._machine_scope = normalized
         value = ", ".join(normalized) or "empty"
         self._io.dispatch(CommandSucceeded(f"Machine scope set to: {value}"))
-
-    async def _handle_approve_step(self, user_input: str) -> None:
-        await self._handle_step_decision(user_input, approved=True)
-
-    async def _handle_reject_step(self, user_input: str) -> None:
-        await self._handle_step_decision(user_input, approved=False)
-
-    async def _handle_step_decision(
-        self, user_input: str, *, approved: bool
-    ) -> None:
-        if self._pending_approval is None:
-            self._io.dispatch(CommandFailed("No ActionPlan is waiting for approval."))
-            return
-        parts = user_input.split()
-        if len(parts) != 2 or not parts[1].isdigit():
-            self._io.dispatch(CommandFailed("Usage: /approve-step <n> or /reject-step <n>"))
-            return
-        index = int(parts[1]) - 1
-        subject = self._pending_approval.subject
-        if not isinstance(subject, RemoteActionPlanSubject):
-            self._io.dispatch(CommandFailed("This plan only supports whole-call approval."))
-            return
-        approvals = subject.step_approvals
-        if index < 0 or index >= len(approvals):
-            self._io.dispatch(CommandFailed("Step number is out of range."))
-            return
-        assert self._session_id is not None and self._revision is not None
-        plan = self._pending_approval.plan
-        update = await self._application.sessions.decide_action_step(
-            session_id=self._session_id,
-            plan_id=plan.plan_id,
-            action_plan_hash=plan.action_plan_hash,
-            step_id=approvals[index].step_id,
-            approved=approved,
-            actor_id=self._actor_id,
-            expected_revision=self._revision,
-        )
-        self._revision = update.revision
-        self._pending_approval = update.approval_request
-        self._io.dispatch(ActionPlanRequested(update.approval_request))
 
     def _show_history(self) -> None:
         visible = tuple(
@@ -883,9 +728,7 @@ class OperatorSession:
         self._machine_scope = metadata.machine_scope
         self._mode = SessionMode(metadata.mode)
         self._model_id = metadata.model_id
-        self._pending_task_plan = resumed.task_plan
-        self._pending_approval = resumed.approval_request
-        self._awaiting_user_input = False
+        self._pending_interaction = resumed.interaction_request
         self._io.event("console_replay_started", {"session_id": metadata.session_id})
         self._io.dispatch(ReplayStarted())
         self._io.dispatch(SessionSelected(
@@ -933,26 +776,14 @@ class OperatorSession:
             f"Session resumed: {metadata.session_id} "
             f"phase={metadata.phase} revision={metadata.revision}"
         ))
-        if resumed.task_plan is not None:
-            self._io.dispatch(TaskPlanRequested(resumed.task_plan))
-        if resumed.approval_request is not None:
-            self._io.dispatch(ActionPlanRequested(resumed.approval_request))
+        if resumed.interaction_request is not None:
+            self._io.dispatch(InteractionRequested(resumed.interaction_request))
 
     def _show_details(self, entry_id: str) -> None:
-        if self._pending_task_plan is not None:
+        if self._pending_interaction is not None:
             self._io.dispatch(CommandSucceeded(
-                render_task_plan(self._pending_task_plan, details=True),
-                "task-plan-details",
-            ))
-            return
-        if self._pending_approval is not None:
-            self._io.dispatch(CommandSucceeded(
-                render_action_plan(
-                    self._pending_approval.plan,
-                    self._pending_approval.subject,
-                    details=True,
-                ),
-                "action-plan-details",
+                render_interaction(self._pending_interaction, details=True),
+                "interaction-details",
             ))
             return
         if entry_id:
@@ -988,9 +819,7 @@ class OperatorSession:
         self._io.dispatch(CloseConfirmDecided(True))
         self._session_id = None
         self._revision = None
-        self._pending_approval = None
-        self._pending_task_plan = None
-        self._awaiting_user_input = False
+        self._pending_interaction = None
         self._close_confirmation = False
         self._io.dispatch(SessionClosed())
         self._io.dispatch(ConsoleStarted(
@@ -1074,8 +903,7 @@ class OperatorSession:
         ))
         self._session_id = None
         self._revision = None
-        self._pending_approval = None
-        self._pending_task_plan = None
+        self._pending_interaction = None
         self._cleanup_confirmation = False
 
     async def _close(self) -> None:

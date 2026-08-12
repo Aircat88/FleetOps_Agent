@@ -104,7 +104,6 @@ class ContextCompactor:
         preserve_recent_max_tokens: int,
         tool_output_max_chars: int,
         tail_turns: int,
-        protected_tools: tuple[str, ...],
     ) -> None:
         if max_input_tokens <= 0 or buffer_tokens < 0 or summary_output_tokens <= 0:
             raise ValueError("compaction token limits are invalid")
@@ -120,7 +119,6 @@ class ContextCompactor:
         self._preserve_recent_max_tokens = preserve_recent_max_tokens
         self._tool_output_max_chars = tool_output_max_chars
         self._tail_turns = tail_turns
-        self._protected_tools = frozenset(protected_tools)
 
     def budget(
         self,
@@ -161,6 +159,7 @@ class ContextCompactor:
         context_window_tokens: int | None,
         max_output_tokens: int | None,
         protected_facts: tuple[str, ...],
+        protected_call_ids: tuple[str, ...] = (),
         summarize: Callable[[str, int], Awaitable[str]],
     ) -> CompactionResult | None:
         originals = tuple(item for item in messages if _kind(item) != "compaction")
@@ -198,7 +197,9 @@ class ContextCompactor:
                 if item.message_id == previous.coverage_end_message_id:
                     new_start = index + 1
                     break
-        transcript = self._serialize(originals[new_start:tail_index])
+        transcript = self._serialize(
+            originals[new_start:tail_index], frozenset(protected_call_ids)
+        )
         if not transcript:
             return None
         prompt = build_compaction_prompt(
@@ -286,7 +287,11 @@ class ContextCompactor:
             start = index
         return start
 
-    def _serialize(self, messages: tuple[CompactionMessage, ...]) -> str:
+    def _serialize(
+        self,
+        messages: tuple[CompactionMessage, ...],
+        protected_call_ids: frozenset[str],
+    ) -> str:
         call_tools: dict[str, str] = {}
         for item in messages:
             for call in item.protocol.get("tool_calls", ()):
@@ -298,11 +303,14 @@ class ContextCompactor:
         return "\n\n".join(
             value
             for item in messages
-            if (value := self._serialize_one(item, call_tools))
+            if (value := self._serialize_one(item, call_tools, protected_call_ids))
         )
 
     def _serialize_one(
-        self, item: CompactionMessage, call_tools: Mapping[str, str]
+        self,
+        item: CompactionMessage,
+        call_tools: Mapping[str, str],
+        protected_call_ids: frozenset[str] = frozenset(),
     ) -> str:
         role = getattr(item.role, "value", item.role)
         kind = _kind(item)
@@ -310,7 +318,7 @@ class ContextCompactor:
         if kind == "tool_result":
             call_id = item.protocol.get("tool_call_id")
             tool_name = call_tools.get(call_id, "unknown") if isinstance(call_id, str) else "unknown"
-            if tool_name not in self._protected_tools and len(content) > self._tool_output_max_chars:
+            if call_id not in protected_call_ids and len(content) > self._tool_output_max_chars:
                 content = content[: self._tool_output_max_chars] + "\n[tool output pruned]"
             return f"[{role} tool={tool_name} call={call_id}]: {content}"
         protocol = item.protocol if item.protocol else ""

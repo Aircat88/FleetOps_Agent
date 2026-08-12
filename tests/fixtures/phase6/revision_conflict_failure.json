@@ -1,0 +1,48 @@
+{
+  "fixture_version": 1,
+  "source": {
+    "path": "conversation_history/20260811T142608.162422Z_demo_d87114f6a981.jsonl",
+    "sha256": "08e8e3022d0d44928600bc985293dcfdcff523fde092be2069bc7941cdd51e13"
+  },
+  "session_id": "s-ugCK8Yph51zX7gxmeHjCZCborKCv-q06",
+  "run_id": "r-41391890e75346aba5dc5772870a5dd4",
+  "preexisting_task_plan_revision": 1,
+  "observations": [
+    {
+      "ordinal": 1,
+      "tool_name": "read_file",
+      "status": "success",
+      "confirmed_fact": "sha256:51dac786d67e5aa99ffd833e889156ac5b5375370d81dc1e81336affa9b2cd99"
+    },
+    {
+      "ordinal": 2,
+      "tool_name": "edit_file",
+      "status": "denied",
+      "error_code": "task_plan_revision_required"
+    },
+    {
+      "ordinal": 3,
+      "tool_name": "fleetops_present_plan",
+      "submitted_revision": 1,
+      "status": "failed",
+      "error_code": "handler_internal_error"
+    },
+    {
+      "ordinal": 4,
+      "tool_name": "fleetops_present_plan",
+      "submitted_revision": 1,
+      "status": "failed",
+      "error_code": "handler_internal_error"
+    },
+    {
+      "ordinal": 5,
+      "tool_name": "fleetops_present_plan",
+      "submitted_revision": 1,
+      "status": "failed",
+      "error_code": "handler_internal_error"
+    }
+  ],
+  "visible_tools_after_replan": ["fleetops_present_plan"],
+  "terminal_error_code": "agent_stalled_on_tool_validation",
+  "expected_phase6_invariant": "Runtime metadata must never be guessed by the model or route the model to a single named Tool."
+}

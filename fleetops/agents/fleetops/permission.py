@@ -1,14 +1,16 @@
-"""Session mode, scope, and TaskPlan authorization coordinator."""
+"""Session mode and frozen scope authorization coordinator."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-from fleetops.agents.fleetops.plan import compare_plan_materials
-from fleetops.agents.fleetops.session_store import SessionMode, SessionPhase, SessionStore
+from fleetops.agents.fleetops.session_store import SessionMode, SessionStore
 from fleetops.tools.core.types import (
-    SessionAuthorizationDecision, ToolDefinition, ToolRisk,
+    SessionAuthorizationDecision,
+    ToolDefinition,
 )
 
 
@@ -24,59 +26,86 @@ class FleetOpsSessionToolAuthorizer:
         *,
         session_id: str | None,
         workspace_root: str | None,
+        actor_id: str,
+        policy_version: str,
+        identity_refs: tuple[str, ...] = (),
     ) -> SessionAuthorizationDecision:
         if definition.read_only:
             return SessionAuthorizationDecision.ALLOW
-        if session_id is None:
+        if session_id is None or workspace_root is None:
             return SessionAuthorizationDecision.DENY
         session = await self._store.get_session(session_id)
-        if session is None or session.workspace_root != workspace_root:
+        if (
+            session is None
+            or session.actor_id != actor_id
+            or Path(session.workspace_root) != Path(workspace_root)
+        ):
             return SessionAuthorizationDecision.DENY
-        if not set(target_ids).issubset(session.machine_scope):
-            return SessionAuthorizationDecision.REPLAN
-        get_plan = getattr(self._store, "get_task_plan", None)
-        plan = await get_plan(session_id) if get_plan is not None else None
-        if plan is None or plan.status.value != "approved":
-            return SessionAuthorizationDecision.REPLAN
-        paths = _paths(arguments)
-        deviation = compare_plan_materials(
-            plan,
-            workspace_root=session.workspace_root,
-            machine_ids=target_ids,
-            files=paths,
-            operation_family=definition.operation_family,
-            operation_aliases=(definition.name,),
-        )
-        if deviation.material:
-            return SessionAuthorizationDecision.REPLAN
-        matching = tuple(
-            step for step in plan.steps
-            if step.operation_family in {
-                definition.operation_family,
-                definition.name,
-            }
-            and set(paths).issubset(step.files)
-            and set(target_ids).issubset(step.machine_ids or plan.machine_scope)
-        )
-        if session.phase is SessionPhase.AWAITING_EFFECT_APPROVAL:
-            if any(step.requires_effect_approval for step in matching):
-                return SessionAuthorizationDecision.ASK
-            if definition.risk is ToolRisk.HIGH:
-                return SessionAuthorizationDecision.ASK
+        if target_ids and not set(target_ids).issubset(session.machine_scope):
             return SessionAuthorizationDecision.DENY
-        if session.phase not in {SessionPhase.EXECUTING, SessionPhase.VERIFYING}:
+        if not _workspace_paths_are_relative(arguments):
             return SessionAuthorizationDecision.DENY
         if session.mode is SessionMode.FULL_AUTO:
             return SessionAuthorizationDecision.ALLOW
-        if any(step.requires_effect_approval for step in matching):
-            return SessionAuthorizationDecision.ASK
-        if definition.risk is ToolRisk.HIGH:
-            return SessionAuthorizationDecision.ASK
-        return SessionAuthorizationDecision.ALLOW
+        if await self.matching_grant_id(
+            definition, arguments, target_ids,
+            session_id=session_id, workspace_root=workspace_root,
+            actor_id=actor_id, policy_version=policy_version,
+            identity_refs=identity_refs,
+        ):
+            return SessionAuthorizationDecision.ALLOW
+        return SessionAuthorizationDecision.ASK
+
+    async def matching_grant_id(
+        self,
+        definition: ToolDefinition,
+        arguments: Mapping[str, Any],
+        target_ids: tuple[str, ...],
+        *,
+        session_id: str | None,
+        workspace_root: str | None,
+        actor_id: str,
+        policy_version: str,
+        identity_refs: tuple[str, ...] = (),
+    ) -> str | None:
+        if session_id is None or workspace_root is None or definition.read_only:
+            return None
+        session = await self._store.get_session(session_id)
+        if session is None:
+            return None
+        paths = tuple(sorted(_grant_paths(arguments)))
+        now = datetime.now(timezone.utc)
+        for grant in await self._store.list_reusable_grants(session_id):
+            if (
+                grant.revoked_at is None
+                and grant.expires_at > now
+                and grant.actor_id == actor_id == session.actor_id
+                and grant.tool_name == definition.name
+                and grant.tool_schema_hash == definition.schema_hash
+                and grant.operation_family == definition.operation_family
+                and grant.workspace_root == str(Path(workspace_root))
+                and grant.path_scope == paths
+                and grant.machine_scope == tuple(sorted(target_ids))
+                and grant.identity_refs == tuple(sorted(identity_refs))
+                and grant.effect_class == definition.effect_kind.value
+                and grant.policy_version == policy_version == session.policy_version
+                and grant.config_revision == session.config_revision
+                and grant.session_scope_revision == session.scope_revision
+            ):
+                return grant.grant_id
+        return None
 
 
-def _paths(arguments: Mapping[str, Any]) -> tuple[str, ...]:
-    values = []
+def _workspace_paths_are_relative(arguments: Mapping[str, Any]) -> bool:
+    for value in _workspace_paths(arguments):
+        path = Path(value)
+        if path.is_absolute() or ".." in path.parts:
+            return False
+    return True
+
+
+def _workspace_paths(arguments: Mapping[str, Any]) -> tuple[str, ...]:
+    values: list[str] = []
     for key in ("path", "local_path"):
         value = arguments.get(key)
         if isinstance(value, str):
@@ -88,4 +117,12 @@ def _paths(arguments: Mapping[str, Any]) -> tuple[str, ...]:
                 values.append(item["path"])
             elif isinstance(item, str):
                 values.append(item)
+    return tuple(dict.fromkeys(values))
+
+
+def _grant_paths(arguments: Mapping[str, Any]) -> tuple[str, ...]:
+    values = list(_workspace_paths(arguments))
+    remote_path = arguments.get("remote_path")
+    if isinstance(remote_path, str):
+        values.append(remote_path)
     return tuple(dict.fromkeys(values))

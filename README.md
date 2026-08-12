@@ -12,14 +12,15 @@ The supported product entry point is:
 .\.venv\Scripts\fleetops-console.exe --environment demo
 ```
 
-New Sessions use the approval-required mode. An execution goal first produces a
-versioned TaskPlan. After TaskPlan approval, concrete side effects that require
-an exact decision produce an immutable ActionPlan. Full-auto mode removes these
-pauses only inside the frozen workspace and machine scope; scope changes return
-the Session to planning.
+New Sessions use approval-required mode. Each concrete side effect is frozen as
+one immutable PreparedAction before policy evaluation. High-risk actions pause
+on an Interaction bound to that exact action hash; approval resumes the same
+object without rebuilding model arguments. Full-auto mode skips eligible pauses
+only inside the frozen workspace and machine scope.
 
-Session, Run, Message, TaskPlan, ActionPlan, authorization, ToolCall, usage and
-Artifact metadata are stored in SQLite under the application data directory.
+Session, Run, Message, ToolCall, PreparedAction, Interaction, Receipt,
+VerificationFact, usage and Artifact metadata are stored in SQLite under the
+application data directory.
 Complete sanitized outputs are stored as Artifacts outside the project. The
 Console can list and resume Sessions after restart, inspect usage and storage,
 export a Session, and perform explicitly confirmed correlated cleanup. JSONL

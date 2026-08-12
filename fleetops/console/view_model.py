@@ -30,9 +30,7 @@ class ScrollbackEntryKind(StrEnum):
 
 
 class DecisionKind(StrEnum):
-    TASK_PLAN = "task_plan"
-    ACTION_PLAN = "action_plan"
-    USER_INPUT = "user_input"
+    INTERACTION = "interaction"
     CLOSE_CONFIRM = "close_confirm"
 
 
@@ -243,32 +241,12 @@ class ToolCancelled:
 
 
 @dataclass(frozen=True, slots=True)
-class TaskPlanRequested:
-    plan: Any
+class InteractionRequested:
+    request: Any
 
 
 @dataclass(frozen=True, slots=True)
-class TaskPlanDecided:
-    decision: str
-
-
-@dataclass(frozen=True, slots=True)
-class ActionPlanRequested:
-    approval_request: Any
-
-
-@dataclass(frozen=True, slots=True)
-class ActionPlanDecided:
-    decision: str
-
-
-@dataclass(frozen=True, slots=True)
-class UserInputRequested:
-    question: str
-
-
-@dataclass(frozen=True, slots=True)
-class UserInputAnswered:
+class InteractionDecided:
     pass
 
 
@@ -353,8 +331,7 @@ UiAction: TypeAlias = (
     ConsoleStarted | SessionSelected | SessionDetached | SessionClosed
     | UserPromptAccepted | AssistantStarted | AssistantDelta | AssistantCompleted
     | AssistantFailed | ToolPrepared | ToolStarted | ToolCompleted | ToolFailed
-    | ToolCancelled | TaskPlanRequested | TaskPlanDecided | ActionPlanRequested
-    | ActionPlanDecided | UserInputRequested | UserInputAnswered
+    | ToolCancelled | InteractionRequested | InteractionDecided
     | CloseConfirmRequested | CloseConfirmDecided | QueueChanged | ComposerChanged | CancelRequested
     | RunCancelled | TurnCompleted | SummaryAdded | CommandSucceeded | CommandFailed
     | NoticeChanged | ReplayStarted | ReplayItem | ReplayCompleted
@@ -482,17 +459,13 @@ class ConsoleUiReducer:
             ), active_run_id=action.run_id)
         if isinstance(action, (ToolCompleted, ToolFailed, ToolCancelled)):
             return _finish_tool(state, action)
-        if isinstance(action, TaskPlanRequested):
-            return replace(state, decision=DecisionView(DecisionKind.TASK_PLAN, action.plan))
-        if isinstance(action, ActionPlanRequested):
-            return replace(state, decision=DecisionView(DecisionKind.ACTION_PLAN, action.approval_request))
-        if isinstance(action, UserInputRequested):
-            return replace(state, decision=DecisionView(DecisionKind.USER_INPUT, action.question))
+        if isinstance(action, InteractionRequested):
+            return replace(state, decision=DecisionView(DecisionKind.INTERACTION, action.request))
         if isinstance(action, CloseConfirmRequested):
             return replace(state, decision=DecisionView(DecisionKind.CLOSE_CONFIRM, action.session_id))
         if isinstance(action, CloseConfirmDecided):
             return replace(state, decision=None)
-        if isinstance(action, (TaskPlanDecided, ActionPlanDecided, UserInputAnswered)):
+        if isinstance(action, InteractionDecided):
             return replace(state, decision=None)
         if isinstance(action, QueueChanged):
             return replace(state, queue=action.items)
@@ -589,9 +562,7 @@ def _phase(state: ConsoleViewState) -> ConsolePhase:
 def _activity(state: ConsoleViewState) -> str:
     if state.decision is not None:
         return {
-            DecisionKind.TASK_PLAN: "plan approval required",
-            DecisionKind.ACTION_PLAN: "permission required",
-            DecisionKind.USER_INPUT: "input required",
+            DecisionKind.INTERACTION: "interaction required",
             DecisionKind.CLOSE_CONFIRM: "close confirmation",
         }[state.decision.kind]
     return state.active.activity if state.active else ""

@@ -5,7 +5,6 @@ import pytest
 
 from fleetops.agent_runtime.run_context import RunSpec
 from fleetops.agent_runtime.runtime import AgentRuntime
-from fleetops.agent_runtime.workflow.runner import WorkflowRunner
 from fleetops.agents.fleetops.agent import AGENT_ID, AGENT_VERSION, FleetOpsAgent
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
@@ -17,6 +16,8 @@ from fleetops.application.services.inventory_service import InventoryService, In
 from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 from fleetops.application.services.local_process_service import LocalExecutionService
 from fleetops.config.context import ContextSettings
+from fleetops.config.application import FleetOpsSettings
+from fleetops.bootstrap.application import build_fleetops_application
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 from fleetops.llm.types import FinishReason, LLMResponse, LLMToolCall, ModelCapabilities, TokenUsage
 from fleetops.testing.fake_llm import FakeLLM
@@ -30,7 +31,6 @@ from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
 from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
 from fleetops.tools.core.runtime import ToolRuntime
-from fleetops.application.services.action_plan_service import ActionPlanService, ApprovalService
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
@@ -47,6 +47,12 @@ class RecordingRemote:
 
 
 def response(*, text=None, calls=()):
+    if text is not None and not calls:
+        calls = (LLMToolCall(
+            id=f"completion-{abs(hash(text))}",
+            name="fleetops_submit_completion",
+            arguments_json=json.dumps({"outcome": "success", "answer": text}),
+        ),)
     return LLMResponse(
         text=text,
         tool_calls=tuple(calls),
@@ -112,11 +118,9 @@ def build_agent(responses):
             local_command_parser=PowerShellAstParser(),
             local_execution_settings=local_settings,
         ),
-        action_plans=ActionPlanService(),
-        approvals=ApprovalService(),
     )
     agent = FleetOpsAgent.create(
-        runtime=AgentRuntime(WorkflowRunner(), llm),
+        runtime=AgentRuntime(None, llm),
         tools=tools,
         tool_names=tool_names,
         tool_registry=registry,
@@ -317,23 +321,48 @@ async def test_dangerous_rejection_enters_history_before_final_answer():
 
 
 @pytest.mark.asyncio
-async def test_request_user_input_pauses_and_resumes_through_directive():
-    agent, _, _, spec = build_agent(
+async def test_request_user_input_pauses_and_resumes_through_persisted_interaction(tmp_path):
+    llm = FakeLLM(
         [
             response(calls=(LLMToolCall(
                 id="ask", name="fleetops_request_user_input",
-                arguments_json=json.dumps({"question": "Which service?", "missing_fields": ["service_id"]}),
+                arguments_json=json.dumps({
+                    "question": "Which service?",
+                    "missing_fields": ["service_id"],
+                }),
             ),)),
             response(text="Thanks, I can continue now."),
-        ]
+        ],
+        capabilities=ModelCapabilities(True, False, False, None),
     )
-    first_context, _ = make_context(spec=spec, run_id="e2e-await")
-    first = await agent.run(
-        FleetOpsRequest(query="inspect it", environment_id="demo"), first_context
+    settings = FleetOpsSettings(
+        workspace_root=tmp_path / "workspace",
+        session_db_path=tmp_path / "sessions.sqlite3",
+        artifact_root=tmp_path / "artifacts",
+        credential_store_path=tmp_path / "credentials.json",
+        audit_path=tmp_path / "audit.jsonl",
+        trace_path=tmp_path / "trace.jsonl",
+        trace_enabled=False,
+        _env_file=None,
     )
-    assert first.state.response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT
-    assert first.state.messages[-1].role.value == "tool"
-
-    second_context, _ = make_context(spec=spec, run_id="e2e-resume")
-    second = await agent.continue_turn(first.state, "order-service", second_context)
-    assert second.state.response.status is FleetOpsResponseStatus.ANSWERED
+    application = build_fleetops_application(llm, application_settings=settings)
+    await application.start()
+    try:
+        first = await application.sessions.start_session(
+            query="inspect it", environment_id="demo", actor_id="operator"
+        )
+        request = first.response.interaction_request
+        assert first.response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT
+        assert request is not None
+        second = await application.sessions.reply_interaction(
+            session_id=first.session_id,
+            interaction_id=request.interaction_id,
+            interaction_revision=request.record_revision,
+            response={"service_id": "order-service"},
+            prepared_action_hash=None,
+            actor_id="operator",
+            expected_revision=first.revision,
+        )
+    finally:
+        await application.close()
+    assert second.response.status is FleetOpsResponseStatus.ANSWERED

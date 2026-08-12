@@ -24,7 +24,6 @@ from fleetops.application.services.inventory_service import (
 from fleetops.agents.fleetops.session_expiry import SessionExpiryCoordinator
 from fleetops.application.ports.local_execution import LocalExecutionSettingsSnapshot
 from fleetops.application.services.controlled_execution_service import ControlledExecutionService
-from fleetops.application.services.approval_service import PersistentApprovalService
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.application.services.policy_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
@@ -183,8 +182,8 @@ def build_fleetops_application(
         local_deny_matcher=local_deny,
         workspace=workspace,
         artifacts=artifacts,
-        task_plans=session_store,
         web=web,
+        task_records=session_store,
     )
     registry = ToolLoader().load(agent_config.tools, tool_deps)
     if any(not item.read_only for item in registry.snapshot().definitions):
@@ -205,7 +204,7 @@ def build_fleetops_application(
         local_execution_settings=local_execution_settings,
         session_authorizer=FleetOpsSessionToolAuthorizer(session_store),
         tool_call_transitions=session_store,
-        approvals=PersistentApprovalService(session_store),
+        persistence=session_store,
     )
     agent = FleetOpsAgent.create(
         runtime=runtime.runtime,

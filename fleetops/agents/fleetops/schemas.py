@@ -9,16 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from fleetops.tools.core.types import (
     ToolConvergenceGroup,
-    ToolDirective,
     ToolEffectKind,
     ToolErrorCategory,
     ToolProgressKind,
     ToolStatus,
-    UserInputRequest,
+    RepairOwner,
+    RetryPolicy,
 )
-from fleetops.application.services.action_plan_service import ApprovalRequest
+from fleetops.application.services.interaction_service import InteractionRequest
 from fleetops.application.services.change_ledger import ChangeLedger
-from fleetops.agents.fleetops.plan import TaskPlan
 
 
 class ChatTurn(BaseModel):
@@ -78,7 +77,7 @@ class FleetOpsResponseStatus(StrEnum):
     ANSWERED = "answered"
     NEEDS_USER_INPUT = "needs_user_input"
     NEEDS_APPROVAL = "needs_approval"
-    NEEDS_PLAN_APPROVAL = "needs_plan_approval"
+    SUSPENDED = "suspended"
     UNABLE_TO_COMPLETE = "unable_to_complete"
 
 
@@ -92,7 +91,7 @@ class RunTerminationPayload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     run_id: str = Field(min_length=1)
-    action_plan_created: bool
+    prepared_action_created: bool
     remote_write_state: RemoteWriteState
 
 
@@ -101,9 +100,7 @@ class FleetOpsResponse(BaseModel):
 
     status: FleetOpsResponseStatus
     answer: str | None = None
-    user_input_request: UserInputRequest | None = None
-    approval_request: ApprovalRequest | None = None
-    task_plan: TaskPlan | None = None
+    interaction_request: InteractionRequest | None = None
     evidence_refs: tuple[str, ...] = ()
     capability_observations: tuple[CapabilityObservation, ...] = ()
     change_ledger: ChangeLedger = Field(default_factory=ChangeLedger)
@@ -114,33 +111,19 @@ class FleetOpsResponse(BaseModel):
     def validate_status_payload(self) -> FleetOpsResponse:
         if self.status is FleetOpsResponseStatus.NEEDS_USER_INPUT:
             if (
-                self.user_input_request is None
+                self.interaction_request is None
                 or self.answer is not None
-                or self.approval_request is not None
-                or self.task_plan is not None
             ):
                 raise ValueError("needs_user_input requires only a user input request")
         elif self.status is FleetOpsResponseStatus.NEEDS_APPROVAL:
             if (
-                self.approval_request is None
+                self.interaction_request is None
                 or self.answer is not None
-                or self.user_input_request is not None
-                or self.task_plan is not None
             ):
                 raise ValueError("needs_approval requires only an approval request")
-        elif self.status is FleetOpsResponseStatus.NEEDS_PLAN_APPROVAL:
-            if (
-                self.task_plan is None
-                or self.answer is not None
-                or self.user_input_request is not None
-                or self.approval_request is not None
-            ):
-                raise ValueError("needs_plan_approval requires only a TaskPlan")
         elif (
             self.answer is None
-            or self.user_input_request is not None
-            or self.approval_request is not None
-            or self.task_plan is not None
+            or self.interaction_request is not None
         ):
             raise ValueError("terminal responses require only an answer")
         if self.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE:
@@ -165,7 +148,13 @@ class ToolErrorPayload(BaseModel):
 
     code: str = Field(min_length=1)
     category: ToolErrorCategory
-    retryable: bool
+    failed_precondition: str
+    repair_owner: RepairOwner
+    retry_policy: RetryPolicy
+    required_change: str
+    fact_ref: str | None = None
+    observed_version: str | None = None
+    correlation_id: str | None = None
     issues: tuple[ToolValidationIssuePayload, ...] = Field(default=(), max_length=5)
     stage: str | None = None
     batch_id: str | None = None
@@ -179,7 +168,6 @@ class CapabilityResultPayload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     status: ToolStatus
-    directive: ToolDirective
     summary: str
     data: dict[str, Any] = Field(default_factory=dict)
     error: ToolErrorPayload | None = None

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from enum import StrEnum
 import re
 import hashlib
 import json
-from typing import Any, Protocol
+from typing import Any, Callable, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -18,6 +19,13 @@ from fleetops.agent_runtime.run_context import CancellationToken
 from fleetops.llm.types import LLMToolSpec
 from fleetops.application.ports.policy import CapabilityProtocol
 from fleetops.application.ports.local_execution import FrozenLocalExecution
+from fleetops.application.services.interaction_service import InteractionIntent
+from fleetops.application.services.prepared_action_service import (
+    ActionPreview,
+    EffectDescriptor,
+    ReplaySemantics,
+)
+from fleetops.application.services.verification_service import VerificationContract
 
 
 class ToolStatus(StrEnum):
@@ -40,20 +48,10 @@ class ToolTargetKind(StrEnum):
     HOST_SET = "host_set"
 
 
-class ToolDirective(StrEnum):
-    CONTINUE_REASONING = "continue_reasoning"
-    REQUEST_TASK_PLAN = "request_task_plan"
-    RESUME_TASK_PLAN = "resume_task_plan"
-    AWAIT_USER_INPUT = "await_user_input"
-    AWAIT_APPROVAL = "await_approval"
-    AWAIT_PLAN_APPROVAL = "await_plan_approval"
-
-
 class SessionAuthorizationDecision(StrEnum):
     ALLOW = "allow"
     ASK = "ask"
     DENY = "deny"
-    REPLAN = "replan"
 
 
 class ToolErrorCategory(StrEnum):
@@ -65,6 +63,21 @@ class ToolErrorCategory(StrEnum):
     LOCAL_EXECUTION = "local_execution"
     INTERNAL = "internal"
     CANCELLED = "cancelled"
+
+
+class RepairOwner(StrEnum):
+    RUNTIME = "runtime"
+    MODEL = "model"
+    USER = "user"
+    NONE = "none"
+
+
+class RetryPolicy(StrEnum):
+    AFTER_INPUT_CHANGE = "after_input_change"
+    AFTER_FACT_CHANGE = "after_fact_change"
+    AFTER_USER_ACTION = "after_user_action"
+    RUNTIME_BOUNDED = "runtime_bounded"
+    NEVER = "never"
 
 
 class UserInputRequest(BaseModel):
@@ -102,7 +115,13 @@ class ToolErrorInfo:
     code: str
     category: ToolErrorCategory
     safe_message: str
-    retryable: bool
+    failed_precondition: str = "operation_completed_without_error"
+    repair_owner: RepairOwner = RepairOwner.NONE
+    retry_policy: RetryPolicy = RetryPolicy.NEVER
+    required_change: str = "No retry is required."
+    fact_ref: str | None = None
+    observed_version: str | None = None
+    correlation_id: str | None = None
     issues: tuple[ToolValidationIssue, ...] = ()
     stage: str | None = None
     batch_id: str | None = None
@@ -119,6 +138,27 @@ class ToolErrorInfo:
             raise ValueError("tool error location requires a stage")
         if self.stage is not None and not all(location):
             raise ValueError("tool error stage requires a complete location")
+
+
+ToolFailure = ToolErrorInfo
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderFailure:
+    code: str
+    safe_message: str
+    retry_policy: RetryPolicy
+    correlation_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeFailure:
+    code: str
+    safe_message: str
+    correlation_id: str
+    stage: str
+    source_call_id: str | None
+    effect_state: Literal["not_started", "known", "unknown"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,9 +361,9 @@ class ToolDefinition:
     target_kind: ToolTargetKind = ToolTargetKind.HOST_SET
     operation_family: str = "generic"
     scope_description: str = ""
-    allowed_directives: frozenset[ToolDirective] = frozenset(
-        {ToolDirective.CONTINUE_REASONING}
-    )
+    may_suspend: bool = False
+    replay_semantics: ReplaySemantics = ReplaySemantics.REPLAY_SAFE
+    verification_factory: VerificationFactory | None = None
     max_attempts: int = 1
     validation_error_projector: ValidationErrorProjector | None = None
 
@@ -345,8 +385,6 @@ class ToolDefinition:
             raise TypeError("convergence_group must be ToolConvergenceGroup")
         if not self.operation_family.strip():
             raise ValueError("operation_family must not be blank")
-        if not self.allowed_directives:
-            raise ValueError("allowed_directives must not be empty")
         if not 1 <= self.max_attempts <= 3:
             raise ValueError("max_attempts must be between 1 and 3")
         if not self.read_only and (
@@ -357,13 +395,10 @@ class ToolDefinition:
             )
         if self.max_attempts > 1 and not (self.read_only and self.idempotent):
             raise ValueError("retries require a read-only idempotent tool")
-
-    @property
-    def may_suspend(self) -> bool:
-        return any(
-            directive is not ToolDirective.CONTINUE_REASONING
-            for directive in self.allowed_directives
-        )
+        if not self.read_only and self.verification_factory is None:
+            raise ValueError("side-effecting Tools require a verification factory")
+        if self.may_suspend and self.concurrency_safe:
+            raise ValueError("suspending Tools cannot be concurrency-safe")
 
     @property
     def schema_hash(self) -> str:
@@ -392,7 +427,23 @@ class SessionToolAuthorizer(Protocol):
         *,
         session_id: str | None,
         workspace_root: str | None,
+        actor_id: str,
+        policy_version: str,
+        identity_refs: tuple[str, ...] = (),
     ) -> SessionAuthorizationDecision: ...
+
+    async def matching_grant_id(
+        self,
+        definition: ToolDefinition,
+        arguments: Mapping[str, Any],
+        target_ids: tuple[str, ...],
+        *,
+        session_id: str | None,
+        workspace_root: str | None,
+        actor_id: str,
+        policy_version: str,
+        identity_refs: tuple[str, ...] = (),
+    ) -> str | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,8 +468,10 @@ class ToolExecutionContext:
     call_id: str | None = None
     session_id: str | None = None
     session_revision: int | None = None
-    plan_id: str | None = None
-    action_plan_hash: str | None = None
+    root_user_message_id: str | None = None
+    prepared_action_id: str | None = None
+    prepared_action_hash: str | None = None
+    dispatch_token: str | None = None
     approval_id: str | None = None
     authorization_id: str | None = None
     cancellation: CancellationToken | None = None
@@ -435,20 +488,84 @@ class ToolHandlerOutput:
     target_results: tuple[TargetResult, ...] = ()
     status: ToolStatus | None = None
     error: ToolErrorInfo | None = None
+    verification: "ToolVerification | None" = None
 
 
 @dataclass(frozen=True, slots=True)
-class ToolHandlerOutcome:
-    output: ToolHandlerOutput
-    directive: ToolDirective
-    directive_payload: BaseModel | None = None
+class ToolVerification:
+    disposition: Literal["passed", "failed", "unavailable"]
+    safe_summary: str
+
+    def __post_init__(self) -> None:
+        if not self.safe_summary.strip():
+            raise ValueError("verification summary must not be blank")
+
+
+class ToolReceipt(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    receipt_id: str = Field(min_length=1)
+    prepared_action_id: str = Field(min_length=1)
+    prepared_action_hash: str = Field(min_length=64, max_length=64)
+    source_call_id: str = Field(min_length=1)
+    dispatch_token: str = Field(min_length=1)
+    result_status: ToolStatus
+    result_digest: str = Field(min_length=64, max_length=64)
+    evidence_refs: tuple[str, ...]
+    committed_at: datetime
+
+    @field_validator("committed_at")
+    @classmethod
+    def require_utc(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise ValueError("receipt timestamp must be UTC aware")
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPrepareContext:
+    actor_id: str
+    session_id: str
+    root_user_message_id: str
+    source_run_id: str
+    source_call_id: str
+    environment_id: str
+    workspace_root: str | None
+    resolved_targets: tuple[str, ...] = ()
+
+
+VerificationFactory = Callable[[BaseModel, ToolPrepareContext], VerificationContract]
+
+
+class PreparedOperation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    normalized_arguments: Mapping[str, Any]
+    resolved_targets: tuple[str, ...]
+    effect: EffectDescriptor
+    preview: ActionPreview
+    replay_semantics: ReplaySemantics
+    verification_contract: VerificationContract | None
 
 
 @dataclass(frozen=True, slots=True)
 class ToolOutcome:
     result: ToolResult
-    directive: ToolDirective
-    directive_payload: BaseModel | None = None
+    interaction: object | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReconcileContext:
+    run_id: str
+    session_id: str
+    source_call_id: str
+    correlation_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReconcileResult:
+    effect_state: Literal["known", "unknown"]
+    output: ToolHandlerOutput | None = None
 
 
 class TransportError(Exception):

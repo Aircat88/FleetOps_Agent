@@ -8,9 +8,7 @@ from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     ToolDefinition,
     ToolConvergenceGroup,
-    ToolDirective,
     ToolExecutionContext,
-    ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolRisk,
     ToolEffectKind,
@@ -98,14 +96,13 @@ class GetEnvironmentContextTool(FleetOpsTool):
             progress_kind=ToolProgressKind.ENVIRONMENT_CONTEXT,
             convergence_group=ToolConvergenceGroup.CONTEXT,
             target_kind=ToolTargetKind.ENVIRONMENT,
-            allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),
         )
 
     async def execute(
         self,
         request: BaseModel,
         context: ToolExecutionContext,
-    ) -> ToolHandlerOutcome:
+    ) -> ToolHandlerOutput:
         del request
         if context.environment_id != self._inventory.environment_id:
             raise ValueError("Tool environment is not in inventory")
@@ -135,16 +132,13 @@ class GetEnvironmentContextTool(FleetOpsTool):
                 for service in inventory.services
             ),
         )
-        return ToolHandlerOutcome(
-            output=ToolHandlerOutput(
-                data=output.model_dump(mode="json"),
-                model_text=(
-                    f"Loaded trusted context for environment {inventory.environment.id}: "
-                    f"{len(output.hosts)} hosts and {len(output.services)} services."
-                ),
-                status=ToolStatus.SUCCESS,
+        return ToolHandlerOutput(
+            data=output.model_dump(mode="json"),
+            model_text=(
+                f"Loaded trusted context for environment {inventory.environment.id}: "
+                f"{len(output.hosts)} hosts and {len(output.services)} services."
             ),
-            directive=ToolDirective.CONTINUE_REASONING,
+            status=ToolStatus.SUCCESS,
         )
 
 

@@ -13,22 +13,24 @@ from fleetops.application.ports.local_execution import (
     LocalProcessStatus,
 )
 from fleetops.application.ports.policy import CapabilityProtocol
+from fleetops.application.services.prepared_action_service import ReplaySemantics
+from fleetops.application.services.verification_service import VerificationContract
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     ToolDefinition,
     ToolConvergenceGroup,
-    ToolDirective,
     ToolErrorCategory,
     ToolErrorInfo,
     ToolExecutionContext,
-    ToolHandlerOutcome,
     ToolHandlerOutput,
+    ToolPrepareContext,
     ToolRisk,
     ToolEffectKind,
     ToolProgressKind,
     ToolStatus,
     ToolTargetKind,
+    ToolVerification,
 )
 
 
@@ -82,6 +84,18 @@ class LocalExecuteOutput(BaseModel):
     reason_code: str | None = None
 
 
+def _verification(request: BaseModel, context: ToolPrepareContext) -> VerificationContract:
+    assert isinstance(request, LocalExecuteInput)
+    action = request.action or ("observe" if request.process_id else "start")
+    return VerificationContract(
+        contract_id=f"local-process:{context.source_call_id}",
+        required=action != "observe", owner="tool", method="process_observation",
+        target_refs=((request.process_id or context.source_call_id),),
+        success_criteria={"operation": action, "known_exit_state": True},
+        unavailable_policy="block",
+    )
+
+
 class LocalExecuteCommandTool(FleetOpsTool):
     def __init__(self, execution: LocalExecutionPort) -> None:
         self._execution = execution
@@ -119,7 +133,8 @@ class LocalExecuteCommandTool(FleetOpsTool):
             convergence_group=ToolConvergenceGroup.LOCAL_EXECUTION,
             protocol=CapabilityProtocol.LOCAL_SHELL,
             target_kind=ToolTargetKind.NONE,
-            allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),
+            replay_semantics=ReplaySemantics.NON_REPLAYABLE,
+            verification_factory=_verification,
             max_attempts=1,
         )
 
@@ -127,7 +142,7 @@ class LocalExecuteCommandTool(FleetOpsTool):
         self,
         validated_input: BaseModel,
         context: ToolExecutionContext,
-    ) -> ToolHandlerOutcome:
+    ) -> ToolHandlerOutput:
         del validated_input
         execution = context.local_execution
         if execution is None:
@@ -149,7 +164,7 @@ class LocalExecuteCommandTool(FleetOpsTool):
         cls,
         action: LocalExecutionAction,
         observation: LocalProcessObservation,
-    ) -> ToolHandlerOutcome:
+    ) -> ToolHandlerOutput:
         output = LocalExecuteOutput(
             status=observation.status.value,
             exit_code=observation.exit_code,
@@ -162,15 +177,19 @@ class LocalExecuteCommandTool(FleetOpsTool):
             reason_code=observation.reason_code,
         )
         status, error = cls._operation_status(action, observation)
-        return ToolHandlerOutcome(
-            ToolHandlerOutput(
-                data=output.model_dump(mode="json"),
-                model_text=cls._format_model_text(output),
-                raw_output=cls._raw_output(output),
-                status=status,
-                error=error,
+        return ToolHandlerOutput(
+            data=output.model_dump(mode="json"),
+            model_text=cls._format_model_text(output),
+            raw_output=cls._raw_output(output),
+            status=status,
+            error=error,
+            verification=ToolVerification(
+                ("passed" if status is ToolStatus.SUCCESS
+                 and observation.status is not LocalProcessStatus.RUNNING
+                 else "unavailable" if observation.status is LocalProcessStatus.RUNNING
+                 else "failed"),
+                f"Local process observation status={observation.status.value}.",
             ),
-            ToolDirective.CONTINUE_REASONING,
         )
 
     @staticmethod
@@ -205,7 +224,10 @@ class LocalExecuteCommandTool(FleetOpsTool):
                 "local_process_cancelled",
                 ToolErrorCategory.CANCELLED,
                 "Local process was cancelled with its Run",
-                False,
+                failed_precondition="run_cancelled",
+                repair_owner="none",
+                retry_policy="never",
+                required_change="Start a new run only if the user still wants the action.",
             )
             return ToolStatus.CANCELLED, error
         code = observation.reason_code or "local_process_failed"
@@ -219,22 +241,25 @@ class LocalExecuteCommandTool(FleetOpsTool):
     def _error(
         code: str, category: ToolErrorCategory, message: str
     ) -> tuple[ToolStatus, ToolErrorInfo]:
-        return ToolStatus.FAILED, ToolErrorInfo(code, category, message, False)
+        return ToolStatus.FAILED, ToolErrorInfo(
+            code, category, message,
+            failed_precondition=code,
+            repair_owner="model",
+            retry_policy="after_fact_change",
+            required_change="Observe a changed process or environment fact before retrying.",
+        )
 
     @staticmethod
     def _failed(
         code: str, category: ToolErrorCategory, message: str
-    ) -> ToolHandlerOutcome:
+    ) -> ToolHandlerOutput:
         status, error = LocalExecuteCommandTool._error(code, category, message)
         output = LocalExecuteOutput(status="error", stderr=message, reason_code=code)
-        return ToolHandlerOutcome(
-            ToolHandlerOutput(
-                data=output.model_dump(mode="json"),
-                model_text=message,
-                status=status,
-                error=error,
-            ),
-            ToolDirective.CONTINUE_REASONING,
+        return ToolHandlerOutput(
+            data=output.model_dump(mode="json"),
+            model_text=message,
+            status=status,
+            error=error,
         )
 
     @staticmethod

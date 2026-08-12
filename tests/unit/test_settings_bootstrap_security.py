@@ -266,6 +266,7 @@ async def test_application_requires_persisted_session_scope_for_local_tool(tmp_p
         ),
         run_id="untrusted-actor",
     )
+    context.actor_id = "fleetops-console"
     context.workspace_root = str(application.default_workspace_root)
     context.session_id = "session-1"
     context.session_revision = 1

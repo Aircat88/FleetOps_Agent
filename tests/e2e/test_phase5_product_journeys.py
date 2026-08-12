@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 import json
 
 import pytest
@@ -11,16 +12,25 @@ from fleetops.config.application import FleetOpsSettings
 from fleetops.llm.types import (
     FinishReason,
     LLMResponse,
+    LLMRequest,
+    LLMRole,
     LLMToolCall,
     ModelCapabilities,
     TokenUsage,
 )
-from fleetops.testing.fake_llm import FakeLLM
+from fleetops.llm.events import LLMStreamEvent
+from fleetops.testing.fake_llm import FakeLLM, response_events
 
 
 def _response(
     *, text: str | None = None, calls: tuple[LLMToolCall, ...] = ()
 ) -> LLMResponse:
+    if text is not None and not calls:
+        calls = (LLMToolCall(
+            id=f"completion-{abs(hash(text))}",
+            name="fleetops_submit_completion",
+            arguments_json=json.dumps({"outcome": "success", "answer": text}),
+        ),)
     return LLMResponse(
         text=text,
         tool_calls=calls,
@@ -29,6 +39,39 @@ def _response(
         model="fake-model",
         latency_ms=1,
     )
+
+
+class CreateThenCompleteLLM:
+    model_id = "fake-model"
+    capabilities = ModelCapabilities(True, False, True, None)
+
+    def __init__(self, call: LLMToolCall) -> None:
+        self.call = call
+        self.requests: list[LLMRequest] = []
+
+    async def stream(self, request: LLMRequest) -> AsyncIterator[LLMStreamEvent]:
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            current = _response(calls=(self.call,))
+        else:
+            message = next(
+                item for item in reversed(request.messages)
+                if item.role is LLMRole.TOOL
+            )
+            payload = json.loads(message.content or "{}")
+            governance = payload["data"]["_fleetops"]
+            current = _response(calls=(LLMToolCall(
+                id="complete-create",
+                name="fleetops_submit_completion",
+                arguments_json=json.dumps({
+                    "outcome": "success",
+                    "answer": "Created and verified result.txt.",
+                    "claimed_action_ids": [governance["prepared_action_id"]],
+                    "evidence_refs": payload["evidence_refs"],
+                }),
+            ),))
+        for event in response_events(current):
+            yield event
 
 
 def _settings(tmp_path) -> FleetOpsSettings:
@@ -71,30 +114,8 @@ async def test_direct_question_uses_persistent_product_session(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_full_auto_coding_executes_only_the_frozen_workspace_plan(tmp_path):
+async def test_full_auto_coding_executes_one_frozen_prepared_action(tmp_path):
     workspace = (tmp_path / "workspace").resolve()
-    present = LLMToolCall(
-        id="plan",
-        name="fleetops_present_plan",
-        arguments_json=json.dumps(
-            {
-                "goal": "create result.txt",
-                "revision": 1,
-                "steps": [
-                    {
-                        "step_id": "create-result",
-                        "title": "Create result",
-                        "operation_family": "create_file",
-                        "files": ["result.txt"],
-                        "machine_ids": [],
-                        "effect_class": "write",
-                        "verification": "read result.txt",
-                        "requires_effect_approval": True,
-                    }
-                ],
-            }
-        ),
-    )
     create = LLMToolCall(
         id="create-result",
         name="create_file",
@@ -103,15 +124,7 @@ async def test_full_auto_coding_executes_only_the_frozen_workspace_plan(tmp_path
         ),
     )
     application = build_fleetops_application(
-        FakeLLM(
-            (
-                _response(calls=(create,)),
-                _response(calls=(present,)),
-                _response(text="Created and verified result.txt."),
-            ),
-            model_id="fake-model",
-            capabilities=ModelCapabilities(True, False, False, None),
-        ),
+        CreateThenCompleteLLM(create),
         application_settings=_settings(tmp_path),
     )
     await application.start()
@@ -119,22 +132,22 @@ async def test_full_auto_coding_executes_only_the_frozen_workspace_plan(tmp_path
         turn = await application.sessions.start_session(
             query="create result.txt",
             environment_id="demo",
-            actor_id="operator",
+            actor_id="fleetops-console",
             mode=SessionMode.FULL_AUTO,
         )
         calls = await application.session_store.list_tool_calls(turn.session_id)
-        plan = await application.session_store.get_task_plan(turn.session_id)
+        snapshot = await application.session_store.export_session_snapshot(turn.session_id)
     finally:
         await application.close()
 
     assert turn.response.status is FleetOpsResponseStatus.ANSWERED
     assert (workspace / "result.txt").read_text(encoding="utf-8") == "phase5\n"
-    assert [item.status.value for item in calls] == ["completed", "completed"]
-    frozen = next(item for item in calls if item.source_call_id == create.id)
-    assert plan is not None
-    assert frozen.task_plan_id == plan.plan_id
-    assert frozen.task_plan_revision == plan.revision
-    assert plan.workspace_root == str(workspace)
-    assert plan.machine_scope == ()
+    assert [item.status.value for item in calls] == ["succeeded"]
+    frozen = calls[0]
+    assert frozen.prepared_action_id is not None
+    assert frozen.prepared_action_hash is not None
+    assert snapshot is not None
+    assert len(snapshot["prepared_actions"]) == 1
+    assert snapshot["legacy_task_plans"] == []
     assert turn.response.change_ledger.files == ("result.txt",)
     assert turn.response.change_ledger.lines_added == 1

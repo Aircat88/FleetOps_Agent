@@ -60,8 +60,9 @@ async def test_runtime_projection_produces_typed_safe_correlated_events():
             RuntimeEventType.APPROVAL_REQUESTED,
             5,
             {
-                "plan_id": "plan-1",
-                "action_plan_hash": "a" * 64,
+                "interaction_id": "interaction-1",
+                "prepared_action_id": "action-1",
+                "prepared_action_hash": "a" * 64,
                 "expires_at": "2026-07-24T00:10:00+00:00",
                 "command": "must not appear in event",
             },
@@ -72,7 +73,7 @@ async def test_runtime_projection_produces_typed_safe_correlated_events():
             RuntimeEventType.ACTION_STEP_COMPLETED,
             6,
             {
-                "plan_id": "plan-1",
+                "prepared_action_id": "action-1",
                 "batch_id": "canary",
                 "step_id": "write-1",
                 "target_id": "app-01",
@@ -98,6 +99,8 @@ async def test_runtime_projection_produces_typed_safe_correlated_events():
     assert all(event.run_id == "run-1" for event in sink.events)
     serialized = str([event.to_dict() for event in sink.events])
     assert sink.events[5].to_dict()["type"] == "action_step_completed"
+    assert sink.events[4].interaction_id == "interaction-1"
+    assert sink.events[4].prepared_action_id == "action-1"
     assert "do not expose" not in serialized
     assert "secret-model" not in serialized
     assert "must not appear" not in serialized

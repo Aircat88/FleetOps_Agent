@@ -31,8 +31,8 @@ class AuditRecord(BaseModel):
     arguments_digest: str = Field(min_length=64, max_length=64)
     status: str | None = None
     error_code: str | None = None
-    plan_id: str | None = None
-    action_plan_hash: str | None = None
+    prepared_action_id: str | None = None
+    prepared_action_hash: str | None = None
     approval_id: str | None = None
     authorization_id: str | None = None
     session_id: str | None = None
@@ -106,10 +106,8 @@ class SessionLifecycleAuditRecord(BaseModel):
         "session_expired",
         "stale_revision_rejected",
         "actor_mismatch_rejected",
-        "action_plan_approved",
-        "action_plan_denied",
-        "action_plan_step_approved",
-        "action_plan_step_rejected",
+        "prepared_action_approved",
+        "prepared_action_denied",
         "workspace_changed",
     ]
     occurred_at: datetime
@@ -143,8 +141,8 @@ class ControlledExecutionAuditRecord(BaseModel):
     session_revision: int = Field(ge=1)
     run_id: str = Field(min_length=1)
     call_id: str = Field(min_length=1)
-    plan_id: str = Field(min_length=1)
-    action_plan_hash: str = Field(min_length=64, max_length=64)
+    prepared_action_id: str = Field(min_length=1)
+    prepared_action_hash: str = Field(min_length=64, max_length=64)
     approval_id: str = Field(min_length=1)
     authorization_id: str = Field(min_length=1)
     actor_id: str = Field(min_length=1)

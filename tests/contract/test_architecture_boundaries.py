@@ -76,10 +76,9 @@ def test_session_boundaries_keep_runtime_agent_and_cli_responsibilities_separate
     assert {field.name for field in FleetOpsAgent.__dataclass_fields__.values()} == {
         "runtime",
         "tools",
-        "workflow",
+        "loop",
         "tool_names",
         "run_audit",
-        "assembler",
         "session_store",
     }
 
@@ -87,9 +86,10 @@ def test_session_boundaries_keep_runtime_agent_and_cli_responsibilities_separate
 def test_tool_runtime_nodes_and_workflow_never_route_by_concrete_tool_name():
     paths = (
         Path("fleetops/tools/core/runtime.py"),
-        Path("fleetops/agents/fleetops/nodes.py"),
+        Path("fleetops/agents/fleetops/agent_loop.py"),
         Path("fleetops/agents/fleetops/workflow.py"),
     )
+    assert not Path("fleetops/agents/fleetops/nodes.py").exists()
     source = "\n".join(path.read_text(encoding="utf-8") for path in paths)
     for name in (
         "fleetops_request_user_input",

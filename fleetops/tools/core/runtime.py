@@ -1,20 +1,27 @@
-"""Two-stage governed lifecycle for every model-visible FleetOps Tool."""
+"""Authoritative Phase 6 lifecycle for every model-visible FleetOps Tool."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
+from collections.abc import Mapping
+from dataclasses import asdict, replace
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from typing import Protocol
 from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError
 
 from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
+from fleetops.agents.fleetops.tool_calls import (
+    DispatchPhase,
+    ToolCallStatus,
+    ToolCallTransitionPort,
+)
 from fleetops.application.ports.audit import AuditEvent, AuditPort
 from fleetops.application.ports.artifact import ArtifactStore
-from fleetops.application.ports.local_execution import FrozenLocalExecution
 from fleetops.application.ports.policy import (
     CapabilityProtocol,
     PermissionRequest,
@@ -28,57 +35,96 @@ from fleetops.application.ports.target_resolver import (
     TargetResolutionRequest,
     TargetResolver,
 )
-from fleetops.application.services.action_plan_service import (
-    ActionPlan,
-    ActionPlanService,
-    ApprovalError,
-    ApprovalRecord,
-    ApprovalRequest,
-    ApprovalService,
-    ExecutionAuthorization,
-    LocalCallApprovalSubject,
-    RemoteActionPlanSubject,
-    StepApprovalStatus,
-)
 from fleetops.application.services.capability_analysis import (
     CapabilityAnalysisError,
     FleetOpsPermissionRequestFactory,
 )
-from fleetops.tools.core.audit import ToolAudit
-from fleetops.tools.core.execution import (
-    HandlerExecutor,
-    OutputProcessor,
-    ProcessedHandlerOutput,
+from fleetops.application.services.interaction_service import (
+    InteractionIntent,
+    InteractionKind,
+    InteractionRequest,
+    InteractionService,
 )
-from fleetops.tools.core.preparation import PreparedExecution, ValidatedCall
-from fleetops.tools.core.registry import ToolRegistration, ToolRegistry
+from fleetops.application.services.verification_service import (
+    VerificationDisposition,
+    VerificationFact,
+)
+from fleetops.application.services.prepared_action_service import (
+    GovernanceDecision,
+    PolicySnapshot,
+    PreparedAction,
+    PreparedActionService,
+    ReusableGrant,
+    SingleUseAuthorization,
+)
+from fleetops.tools.core.audit import ToolAudit
+from fleetops.tools.core.execution import HandlerExecutor, OutputProcessor, ProcessedHandlerOutput
+from fleetops.tools.core.preparation import ValidatedCall
+from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.types import (
+    PreparedOperation,
+    RepairOwner,
+    RetryPolicy,
+    SessionAuthorizationDecision,
+    SessionToolAuthorizer,
     ToolCallIntent,
     ToolDefinition,
-    ToolDirective,
     ToolErrorCategory,
     ToolErrorInfo,
     ToolOutcome,
+    ToolPrepareContext,
     ToolResult,
+    ToolReceipt,
     ToolStatus,
     ToolTargetKind,
     ToolValidationIssue,
-    SessionAuthorizationDecision,
-    SessionToolAuthorizer,
-)
-from fleetops.agents.fleetops.tool_calls import (
-    ToolCallStatus,
-    ToolCallTransitionPort,
 )
 
 
-_MAX_VALIDATION_ISSUES = 5
-_MAX_VALIDATION_PATH_SEGMENTS = 12
-_MAX_VALIDATION_TEXT_CHARS = 256
+class Phase6ToolPersistence(ToolCallTransitionPort, Protocol):
+    async def get_session(self, session_id: str): ...
+    async def list_tool_calls(self, session_id: str): ...
+    async def save_prepared_action(self, action: PreparedAction) -> None: ...
+    async def get_prepared_action(self, action_id: str) -> PreparedAction | None: ...
+    async def save_governance_decision(
+        self, session_id: str, decision: GovernanceDecision
+    ) -> None: ...
+    async def save_authorization(
+        self, authorization: SingleUseAuthorization
+    ) -> None: ...
+    async def save_reusable_grant(self, grant: ReusableGrant) -> None: ...
+    async def save_interaction(self, request: InteractionRequest) -> None: ...
+    async def get_interaction(self, interaction_id: str) -> InteractionRequest | None: ...
+    async def compare_and_set_interaction(
+        self, replacement: InteractionRequest, *, expected_record_revision: int
+    ) -> bool: ...
+
+
+def _grant_paths(arguments: Mapping[str, object] | object) -> tuple[str, ...]:
+    if not isinstance(arguments, Mapping):
+        return ()
+    values: list[str] = []
+    for key in ("path", "local_path", "remote_path"):
+        value = arguments.get(key)
+        if isinstance(value, str):
+            values.append(value)
+    files = arguments.get("files")
+    if isinstance(files, (list, tuple)):
+        for item in files:
+            if isinstance(item, Mapping) and isinstance(item.get("path"), str):
+                values.append(item["path"])
+            elif isinstance(item, str):
+                values.append(item)
+    return tuple(dict.fromkeys(values))
+    async def finalize_effect_tool_call(
+        self, session_id: str, source_call_id: str, *, status: ToolCallStatus,
+        result, error, artifact_ids: tuple[str, ...], receipt: ToolReceipt,
+        verification_fact: VerificationFact,
+    ) -> bool: ...
 
 
 class ToolRuntime:
-    """Prepare model proposals and execute only allowed or authorized work."""
+    """Validate semantic calls, freeze effects, govern, dispatch, and finalize."""
 
     def __init__(
         self,
@@ -92,10 +138,10 @@ class ToolRuntime:
         environment_id: str,
         max_concurrent_tools: int,
         permission_requests: FleetOpsPermissionRequestFactory,
-        action_plans: ActionPlanService,
-        approvals: ApprovalService,
         session_authorizer: SessionToolAuthorizer | None = None,
         tool_call_transitions: ToolCallTransitionPort | None = None,
+        persistence: Phase6ToolPersistence | None = None,
+        prepared_actions: PreparedActionService | None = None,
     ) -> None:
         if not registry.frozen:
             raise ValueError("Tool registry must be frozen")
@@ -105,872 +151,983 @@ class ToolRuntime:
         self._redactor = redactor
         self._environment_id = environment_id
         self._permission_requests = permission_requests
-        self._action_plans = action_plans
-        self._approvals = approvals
         self._session_authorizer = session_authorizer
-        self._tool_call_transitions = tool_call_transitions
+        self._transitions = tool_call_transitions or persistence
+        self._persistence = persistence
+        self._prepared_actions = prepared_actions or PreparedActionService()
+        self._interactions = InteractionService(persistence) if persistence else None
         self._audit = ToolAudit(audit)
         self._executor = HandlerExecutor(max_concurrent_tools)
         self._outputs = OutputProcessor(artifacts, redactor)
 
-    async def invoke_many(
-        self,
-        intents: tuple[ToolCallIntent, ...],
-        context: RunContext,
-    ) -> tuple[ToolOutcome, ...]:
-        """Preflight the complete batch before starting any Handler."""
-
-        prepared = await self.prepare_many(intents, context)
-        outcomes: list[ToolOutcome] = []
-        for item in prepared:
-            if isinstance(item, ToolOutcome):
-                outcome = item
-            else:
-                outcome = await self._execute_prepared(item, context)
-            if outcome.directive not in {
-                ToolDirective.AWAIT_APPROVAL,
-                ToolDirective.REQUEST_TASK_PLAN,
-            }:
-                await self._settle_tool_call(outcome, item.intent if isinstance(item, PreparedExecution) else intents[len(outcomes)], context)
-            outcomes.append(outcome)
-        return tuple(outcomes)
-
     def get_definition(self, name: str) -> ToolDefinition | None:
         registration = self._registry.resolve(name)
-        return registration.definition if registration is not None else None
+        return registration.definition if registration else None
 
-    async def prepare_many(
-        self,
-        intents: tuple[ToolCallIntent, ...],
-        context: RunContext,
-    ) -> tuple[PreparedExecution | ToolOutcome, ...]:
-        """Resolve, validate, analyze, and authorize a complete proposal batch."""
-
+    async def invoke_many(
+        self, intents: tuple[ToolCallIntent, ...], context: RunContext
+    ) -> tuple[ToolOutcome, ...]:
         if not intents:
             return ()
-        if len({intent.call_id for intent in intents}) != len(intents):
-            return await self._reject_batch(
-                intents,
-                context,
-                "duplicate_tool_call_id",
-                "Tool call IDs must be unique within one response",
+        if len({item.call_id for item in intents}) != len(intents):
+            return tuple(
+                [await self._early_failure(
+                    item, context, self._failure(
+                        "duplicate_tool_call_id", ToolErrorCategory.VALIDATION,
+                        "Tool call IDs must be unique within one model response.",
+                        failed_precondition="unique_source_call_id",
+                        required_change="Generate one unique call ID per Tool call.",
+                    )
+                ) for item in intents]
             )
 
-        validated = tuple(self._validate(intent, context) for intent in intents)
+        validated = tuple(self._validate(item, context) for item in intents)
         definitions = tuple(
-            item.registration.definition
-            for item in validated
+            item.registration.definition for item in validated
             if isinstance(item, ValidatedCall)
         )
         if len(intents) > 1 and any(
             definition.may_suspend or not definition.read_only
             for definition in definitions
         ):
-            return await self._reject_batch(
-                intents,
-                context,
-                "mixed_suspending_or_effectful_tools",
-                "A suspending or effectful Tool must be proposed alone",
+            return tuple(
+                [await self._early_failure(
+                    item, context, self._failure(
+                        "mixed_suspending_or_effectful_tools",
+                        ToolErrorCategory.VALIDATION,
+                        "A suspending or effectful Tool must be proposed alone.",
+                        failed_precondition="serial_effect_batch",
+                        required_change="Submit the effectful or suspending call by itself.",
+                    )
+                ) for item in intents]
             )
 
-        results: list[PreparedExecution | ToolOutcome] = []
+        outcomes: list[ToolOutcome] = []
         for intent, item in zip(intents, validated, strict=True):
             if isinstance(item, ToolOutcome):
-                await self._record_preflight_failure(intent, context, item.result)
-                results.append(item)
+                outcomes.append(await self._early_failure(intent, context, item))
             else:
-                results.append(await self._govern(item, context))
-        return tuple(results)
+                outcomes.append(await self._invoke_validated(item, context))
+        return tuple(outcomes)
 
-    async def approve_plan(
-        self,
-        plan: ActionPlan,
-        *,
-        actor_id: str,
-        action_plan_hash: str,
-        session_revision: int,
-    ) -> tuple[ApprovalRecord, ExecutionAuthorization]:
-        return await self._approvals.approve(
-            plan,
-            actor_id=actor_id,
-            action_plan_hash=action_plan_hash,
-            session_revision=session_revision,
-        )
-
-    async def deny_plan(
-        self,
-        plan: ActionPlan,
-        *,
-        actor_id: str,
-        action_plan_hash: str,
-        session_revision: int,
-    ) -> ApprovalRecord:
-        return await self._approvals.deny(
-            plan,
-            actor_id=actor_id,
-            action_plan_hash=action_plan_hash,
-            session_revision=session_revision,
-        )
-
-    async def decide_plan_step(
-        self,
-        plan: ActionPlan,
-        *,
-        step_id: str,
-        approved: bool,
-        actor_id: str,
-        action_plan_hash: str,
-        session_revision: int,
-    ):
-        return await self._approvals.decide_step(
-            plan,
-            step_id=step_id,
-            approved=approved,
-            actor_id=actor_id,
-            action_plan_hash=action_plan_hash,
-            session_revision=session_revision,
-        )
-
-    async def execute_authorized_plan(
-        self,
-        plan: ActionPlan,
-        approval: ApprovalRecord,
-        authorization: ExecutionAuthorization,
-        context: RunContext,
+    async def resume_interaction(
+        self, request: InteractionRequest, run: RunContext
     ) -> ToolOutcome:
-        """Execute the exact frozen proposal through the same governance boundary."""
-
-        try:
-            self._action_plans.verify(plan)
-            self._validate_resume_scope(plan, context)
-            intent = ToolCallIntent(
-                plan.source_call_id,
-                plan.tool_name,
-                json.dumps(
-                    plan.validated_arguments,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                ),
-                requested_by_model=False,
-            )
-            validated = self._validate(intent, context)
-            if isinstance(validated, ToolOutcome):
-                return validated
-            target_ids = await self._resolve_targets(
-                validated.registration.definition, validated.input, context
-            )
-            permission = self._permission(validated, target_ids, context)
-            if isinstance(plan.subject, LocalCallApprovalSubject):
-                current_execution = permission.local_execution
-                if current_execution is None:
-                    raise ApprovalError(
-                        "local_execution_not_normalized",
-                        "Current local execution environment is unavailable",
-                    )
-                self._validate_local_resume_environment(
-                    plan.subject.execution,
-                    current_execution,
-                )
-                permission = replace(
-                    permission,
-                    local_execution=plan.subject.execution,
-                )
-            self._validate_frozen_plan(plan, validated, target_ids, permission)
-            session_decision = None
-            if self._session_authorizer is not None:
-                session_decision = await self._session_authorizer.authorize(
-                    validated.registration.definition,
-                    validated.input.model_dump(mode="json"),
-                    target_ids,
-                    session_id=context.session_id,
-                    workspace_root=context.workspace_root,
-                )
-            if session_decision is SessionAuthorizationDecision.ASK:
-                decision = PolicyDecision(
-                    PolicyDisposition.REQUIRE_APPROVAL,
-                    "session_effect_approval_required",
-                    "The frozen TaskPlan requires exact effect approval",
-                    matched_rule_ids=("session:task-plan",),
-                )
-            elif session_decision is not None:
-                return self._failure(
-                    f"authorized_session_{session_decision.value}",
-                    ToolErrorCategory.PERMISSION,
-                    "Authorized write no longer matches the frozen Session scope",
+        if request.status.value not in {"answered", "approved", "rejected", "expired"}:
+            raise ValueError("Interaction must be decided before resume")
+        if request.source_call_id is None or run.session_id != request.session_id:
+            raise ValueError("Interaction continuation scope does not match")
+        if request.kind is not InteractionKind.APPROVAL:
+            if request.status.value != "answered":
+                outcome = self._failure(
+                    "interaction_not_answered", ToolErrorCategory.PERMISSION,
+                    "The user interaction was not answered.",
+                    failed_precondition="user_response",
+                    required_change="The user must answer the pending interaction.",
+                    repair_owner=RepairOwner.USER,
+                    retry_policy=RetryPolicy.AFTER_USER_ACTION,
                 )
             else:
-                decision = await self._policy.evaluate(permission)
-            if decision.disposition is not PolicyDisposition.REQUIRE_APPROVAL:
-                return self._failure(
-                    "write_policy_must_require_approval",
-                    ToolErrorCategory.PERMISSION,
-                    "Authorized write no longer matches an approval-required policy rule",
+                outcome = ToolOutcome(ToolResult.success(
+                    "User supplied the requested information.",
+                    data={"response": dict(request.response or {})},
+                ))
+            return await self._settle(
+                outcome, ToolCallIntent(request.source_call_id, "interaction_result", "{}", False), run
+            )
+        if request.status.value != "approved":
+            return await self._settle(
+                self._failure(
+                    "prepared_action_rejected", ToolErrorCategory.PERMISSION,
+                    "The user rejected or did not approve the prepared action.",
+                    failed_precondition="user_approval",
+                    required_change="Only a new user decision may authorize a new action.",
+                    repair_owner=RepairOwner.USER,
+                    retry_policy=RetryPolicy.AFTER_USER_ACTION,
+                ), ToolCallIntent(request.source_call_id, "prepared_action", "{}", False), run
+            )
+        assert request.prepared_action_id and self._persistence
+        action = await self._persistence.get_prepared_action(request.prepared_action_id)
+        if action is None or action.action_hash != request.prepared_action_hash:
+            raise ValueError("approved Interaction does not bind a PreparedAction")
+        self._prepared_actions.verify(action)
+        now = datetime.now(timezone.utc)
+        if action.expires_at <= now:
+            raise ValueError("PreparedAction has expired")
+        if action.actor_id != run.actor_id or action.session_id != run.session_id:
+            raise ValueError("PreparedAction continuation scope does not match")
+        session = await self._persistence.get_session(request.session_id)
+        if session is None or (
+            session.scope_revision != action.session_scope_revision
+            or session.config_revision != action.config_revision
+            or session.workspace_root != action.workspace_root
+            or session.policy_version != action.policy_snapshot.policy_version
+        ):
+            raise ValueError("PreparedAction Session snapshot changed")
+        registration = self._registry.resolve(action.tool_name)
+        if registration is None or registration.definition.schema_hash != action.tool_schema_hash:
+            raise ValueError("PreparedAction Tool snapshot changed")
+        value = registration.definition.input_model.model_validate(action.normalized_arguments)
+        call = ValidatedCall(
+            ToolCallIntent(action.source_call_id, action.tool_name,
+                           json.dumps(action.normalized_arguments), False),
+            registration, value,
+        )
+        permission = self._permission(call, action.resolved_targets, run)
+        current = await self._govern(call, action.resolved_targets, permission, run)
+        if isinstance(current, ToolOutcome) or current.disposition is PolicyDisposition.DENY:
+            return await self._settle(
+                current if isinstance(current, ToolOutcome) else self._failure(
+                    "prepared_action_policy_changed", ToolErrorCategory.PERMISSION,
+                    "Policy no longer allows the approved prepared action.",
+                    failed_precondition="current_policy_snapshot",
+                    required_change="Prepare and approve a new action under current policy.",
+                ), call.intent, run,
+            )
+        operation = PreparedOperation(
+            normalized_arguments=action.normalized_arguments,
+            resolved_targets=action.resolved_targets, effect=action.effect,
+            preview=action.preview, replay_semantics=action.replay_semantics,
+            verification_contract=action.verification_contract,
+        )
+        authorization = SingleUseAuthorization(
+            authorization_id=f"authorization-{request.interaction_id}",
+            interaction_id=request.interaction_id,
+            prepared_action_id=action.action_id,
+            prepared_action_hash=action.action_hash,
+            actor_id=run.actor_id,
+            session_id=request.session_id,
+            issued_at=request.decided_at or now,
+            expires_at=min(
+                action.expires_at,
+                request.expires_at or action.expires_at,
+            ),
+        )
+        await self._persistence.save_authorization(authorization)
+        if (request.response or {}).get("decision") == "approve_for_session":
+            if not current.grantable:
+                raise ValueError("Policy does not allow a reusable grant for this action")
+            await self._persistence.save_reusable_grant(
+                await self._create_reusable_grant(
+                    action,
+                    registration.definition,
+                    run,
+                    interaction_id=request.interaction_id,
+                    created_at=request.decided_at or now,
                 )
-            if (
-                decision.matched_rule_ids != plan.policy_rule_ids
-                or decision.disposition.value != plan.policy_disposition
-            ):
-                return self._failure(
-                    "policy_rule_changed",
-                    ToolErrorCategory.PERMISSION,
-                    "Authorized write policy rule changed after approval",
-                )
-            await self._approvals.consume(plan, approval, authorization)
+            )
+        return await self._execute(
+            call, operation, run, self._audit.input_digest(value),
+            action=action, approval_id=request.interaction_id,
+            authorization_id=authorization.authorization_id,
+        )
+
+    async def _invoke_validated(
+        self, call: ValidatedCall, run: RunContext
+    ) -> ToolOutcome:
+        intent = call.intent
+        definition = call.registration.definition
+        await self._propose(intent, run)
+        unchanged = await self._unchanged_failure(call, run)
+        if unchanged is not None:
+            await run.events.emit(RuntimeEventType.TOOL_STALLED, {
+                "call_id": intent.call_id,
+                "tool_name": intent.tool_name,
+                "failed_precondition": unchanged.result.error.failed_precondition,
+            })
+            return await self._settle(unchanged, intent, run)
+        digest = self._audit.input_digest(call.input)
+        try:
+            target_ids = await self._resolve_targets(definition, call.input, run)
+            permission = self._permission(call, target_ids, run)
+            prepare_context = await self._prepare_context(call, run, target_ids)
+            operation = await call.registration.tool.prepare(call.input, prepare_context)
         except asyncio.CancelledError:
             raise
-        except (ApprovalError, CapabilityAnalysisError, TargetResolutionError) as exc:
-            return self._failure(
-                getattr(exc, "code", "authorized_resume_denied"),
-                ToolErrorCategory.PERMISSION,
-                getattr(exc, "safe_message", "Authorized plan failed final validation"),
+        except (TargetResolutionError, CapabilityAnalysisError) as exc:
+            return await self._settle(
+                self._failure(
+                    getattr(exc, "code", "preparation_denied"),
+                    ToolErrorCategory.PERMISSION,
+                    getattr(exc, "safe_message", "Tool preparation was denied."),
+                    repair_owner=RepairOwner.MODEL,
+                    retry_policy=RetryPolicy.AFTER_INPUT_CHANGE,
+                    failed_precondition="governed_preparation",
+                    required_change="Change the semantic input or requested scope.",
+                ), intent, run
             )
-        except Exception:
-            return self._failure(
-                "authorized_resume_failed",
-                ToolErrorCategory.INTERNAL,
-                "Authorized plan failed final validation",
+        except Exception as exc:
+            return await self._settle(
+                self._failure(
+                    "tool_prepare_unexpected_exception", ToolErrorCategory.INTERNAL,
+                    "Tool preparation failed unexpectedly.",
+                    repair_owner=RepairOwner.RUNTIME,
+                    failed_precondition="tool_prepare_contract",
+                    required_change="Inspect the correlated preparation exception.",
+                    correlation_id=f"{intent.call_id}:{type(exc).__name__}",
+                ), intent, run
             )
 
-        digest = self._audit.input_digest(validated.input)
-        if not await self._audit.append(
-            AuditEvent.AUTHORIZED,
-            intent,
-            context,
-            target_ids,
-            digest,
-            plan_id=plan.plan_id,
-            action_plan_hash=plan.action_plan_hash,
-            approval_id=approval.approval_id,
-            authorization_id=authorization.authorization_id,
-        ):
-            return self._failure(
-                "audit_authorized_failed",
-                ToolErrorCategory.INTERNAL,
-                "Mandatory authorization audit failed; authorization was consumed",
+        if isinstance(operation, InteractionIntent):
+            return await self._suspend_for_semantic_interaction(
+                call, operation, run, digest
             )
-        execution_input, execution_targets = self._authorized_input(
-            validated, target_ids, authorization
-        )
-        prepared = PreparedExecution(
-            intent,
-            validated.registration,
-            execution_input,
-            execution_targets,
-            permission,
-            digest,
-        )
-        outcome = await self._execute_prepared(
-            prepared,
-            context,
-            plan=plan,
-            approval=approval,
-            authorization=authorization,
-        )
-        await self._settle_tool_call(outcome, intent, context)
-        if (
-            isinstance(authorization.subject, RemoteActionPlanSubject)
-            and any(
-                item.approval is StepApprovalStatus.USER_REJECTED
-                for item in authorization.subject.step_approvals
+        if not isinstance(operation, PreparedOperation):
+            return await self._settle(
+                self._failure(
+                    "invalid_prepare_result", ToolErrorCategory.INTERNAL,
+                    "Tool prepare returned an unsupported result.",
+                    repair_owner=RepairOwner.RUNTIME,
+                    failed_precondition="prepare_result_type",
+                    required_change="Tool prepare must return PreparedOperation or InteractionIntent.",
+                ), intent, run
             )
-            and outcome.result.status is ToolStatus.SUCCESS
-        ):
-            outcome = replace(
-                outcome,
-                result=replace(
-                    outcome.result,
-                    status=ToolStatus.PARTIAL,
-                    summary=f"{outcome.result.summary} Some steps were rejected and skipped.",
+        if operation.resolved_targets != target_ids:
+            return await self._settle(
+                self._failure(
+                    "prepared_targets_changed", ToolErrorCategory.INTERNAL,
+                    "Tool prepare changed the Runtime-resolved targets.",
+                    repair_owner=RepairOwner.RUNTIME,
+                    failed_precondition="runtime_owned_targets",
+                    required_change="Tool prepare must preserve Runtime-resolved targets.",
+                ), intent, run
+            )
+
+        decision = await self._govern(call, target_ids, permission, run)
+        if isinstance(decision, ToolOutcome):
+            return await self._settle(decision, intent, run)
+        if definition.read_only:
+            return await self._execute(call, operation, run, digest)
+        if decision.disposition is PolicyDisposition.DENY:
+            return await self._settle(
+                self._failure(
+                    decision.reason_code, ToolErrorCategory.PERMISSION,
+                    decision.safe_reason,
+                    failed_precondition="policy_allowance",
+                    required_change="The requested action or governing policy must change.",
+                    repair_owner=RepairOwner.USER,
+                    retry_policy=RetryPolicy.AFTER_USER_ACTION,
+                ), intent, run,
+            )
+        if self._persistence is None:
+            return await self._settle(
+                self._failure(
+                    "effect_requires_persistence", ToolErrorCategory.INTERNAL,
+                    "Effectful Tool execution requires persistent Phase 6 state.",
+                    repair_owner=RepairOwner.RUNTIME,
+                    failed_precondition="prepared_action_persistence",
+                    required_change="Configure Phase 6 Tool persistence.",
+                ), intent, run
+            )
+        try:
+            action = await self._freeze_action(call, operation, permission, run)
+            governance = self._governance_decision(action, decision, run)
+            await self._persistence.save_prepared_action(action)
+            await self._persistence.save_governance_decision(action.session_id, governance)
+            await self._persistence.bind_prepared_action(
+                action.session_id, action.source_call_id,
+                prepared_action_id=action.action_id,
+                prepared_action_hash=action.action_hash,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return await self._settle(
+                self._failure(
+                    "prepared_action_persistence_failed",
+                    ToolErrorCategory.INTERNAL,
+                    "The exact prepared action could not be persisted safely.",
+                    repair_owner=RepairOwner.RUNTIME,
+                    failed_precondition="prepared_action_persistence",
+                    required_change="Restore the persistent Session and retry with a new action.",
+                    correlation_id=f"{intent.call_id}:{type(exc).__name__}",
                 ),
+                intent,
+                run,
+            )
+        if decision.disposition is PolicyDisposition.REQUIRE_APPROVAL:
+            return await self._suspend_for_approval(call, action, governance, run, digest)
+        grant_id = None
+        if decision.reason_code == "session_grant_allowed" and self._session_authorizer:
+            grant_id = await self._session_authorizer.matching_grant_id(
+                definition, call.input.model_dump(mode="json"), target_ids,
+                session_id=run.session_id, workspace_root=run.workspace_root,
+                actor_id=run.actor_id, policy_version=permission.policy_version,
+                identity_refs=permission.service_ids,
+            )
+        return await self._execute(
+            call, operation, run, digest, action=action, grant_id=grant_id
+        )
+
+    async def _govern(
+        self, call: ValidatedCall, targets: tuple[str, ...], permission: PermissionRequest,
+        run: RunContext,
+    ) -> PolicyDecision | ToolOutcome:
+        definition = call.registration.definition
+        try:
+            policy_decision = await self._policy.evaluate(permission)
+            if policy_decision.disposition is PolicyDisposition.DENY:
+                return policy_decision
+            session_decision = (
+                await self._session_authorizer.authorize(
+                    definition, call.input.model_dump(mode="json"), targets,
+                    session_id=run.session_id, workspace_root=run.workspace_root,
+                    actor_id=run.actor_id, policy_version=permission.policy_version,
+                    identity_refs=permission.service_ids,
+            ) if self._session_authorizer else None
+            )
+            if session_decision is SessionAuthorizationDecision.ALLOW:
+                grant_id = await self._session_authorizer.matching_grant_id(
+                    definition, call.input.model_dump(mode="json"), targets,
+                    session_id=run.session_id, workspace_root=run.workspace_root,
+                    actor_id=run.actor_id, policy_version=permission.policy_version,
+                    identity_refs=permission.service_ids,
+                ) if self._session_authorizer else None
+                if grant_id is None:
+                    return PolicyDecision(
+                        PolicyDisposition.ALLOW,
+                        "session_scope_allowed",
+                        "The frozen Full-auto Session scope allows this operation.",
+                        matched_rule_ids=("session:scope",),
+                    )
+                if (
+                    policy_decision.disposition is PolicyDisposition.ALLOW
+                    or (
+                        policy_decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
+                        and policy_decision.grantable
+                    )
+                ):
+                    return PolicyDecision(
+                        PolicyDisposition.ALLOW,
+                        "session_grant_allowed",
+                        "A matching reusable Session grant allows this operation under current Policy.",
+                        matched_rule_ids=(f"session:grant:{grant_id}",),
+                        grantable=policy_decision.grantable,
+                    )
+                return policy_decision
+            if session_decision is SessionAuthorizationDecision.ASK:
+                if policy_decision.disposition is PolicyDisposition.REQUIRE_APPROVAL:
+                    return policy_decision
+                return PolicyDecision(
+                    PolicyDisposition.REQUIRE_APPROVAL,
+                    "session_effect_approval_required",
+                    "The exact frozen effect requires approval.",
+                    matched_rule_ids=("session:scope",),
+                )
+            if session_decision is SessionAuthorizationDecision.DENY:
+                return self._failure(
+                    "session_scope_denied", ToolErrorCategory.PERMISSION,
+                    "Operation is outside the frozen Session scope.",
+                    repair_owner=RepairOwner.USER,
+                    retry_policy=RetryPolicy.AFTER_USER_ACTION,
+                    failed_precondition="session_scope",
+                    required_change="The user must expand the Session scope.",
+                )
+            return policy_decision
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return self._failure(
+                "policy_evaluation_failed", ToolErrorCategory.INTERNAL,
+                "Tool policy evaluation failed closed.",
+                repair_owner=RepairOwner.RUNTIME,
+                failed_precondition="policy_evaluation",
+                required_change="Restore policy evaluation before retrying.",
+                correlation_id=f"{call.intent.call_id}:{type(exc).__name__}",
+            )
+
+    async def _freeze_action(
+        self, call: ValidatedCall, operation: PreparedOperation,
+        permission: PermissionRequest, run: RunContext,
+    ) -> PreparedAction:
+        if run.session_id is None or run.session_revision is None or self._persistence is None:
+            raise RuntimeError("PreparedAction requires a persistent Session")
+        session = await self._persistence.get_session(run.session_id)
+        if session is None:
+            raise RuntimeError("PreparedAction Session is missing")
+        context = await self._prepare_context(call, run, operation.resolved_targets)
+        clauses = tuple(
+            json.loads(json.dumps(asdict(item), ensure_ascii=False))
+            for item in permission.clauses
+        )
+        return self._prepared_actions.create(
+            actor_id=run.actor_id, session_id=run.session_id,
+            session_scope_revision=session.scope_revision,
+            config_revision=session.config_revision,
+            environment_id=run.spec.environment_id,
+            root_user_message_id=context.root_user_message_id,
+            source_run_id=run.run_id, source_call_id=call.intent.call_id,
+            requested_by="model" if call.intent.requested_by_model else "runtime",
+            tool_name=call.intent.tool_name, tool_version="1",
+            tool_schema_hash=call.registration.definition.schema_hash,
+            parser_id=permission.parser_id, parser_version=permission.parser_version,
+            executor_version=permission.executor_version, adapter_version=None,
+            normalized_arguments=operation.normalized_arguments,
+            resolved_targets=operation.resolved_targets, workspace_root=run.workspace_root,
+            identity_refs=permission.service_ids,
+            inventory_snapshot_id=permission.inventory_snapshot_id,
+            execution_snapshot=(
+                asdict(permission.local_execution)
+                if permission.local_execution is not None else {}
+            ),
+            effect=operation.effect, preview=operation.preview,
+            verification_contract=operation.verification_contract,
+            replay_semantics=operation.replay_semantics, idempotency_key=None,
+            policy_snapshot=PolicySnapshot(
+                policy_version=permission.policy_version,
+                config_revision=session.config_revision,
+                session_scope_revision=session.scope_revision,
+                capability_clauses=clauses, rule_set_refs=(),
+            ),
+        )
+
+    def _governance_decision(
+        self, action: PreparedAction, decision: PolicyDecision, run: RunContext
+    ) -> GovernanceDecision:
+        source = (
+            "session_grant" if decision.reason_code == "session_grant_allowed"
+            else "full_auto" if decision.reason_code == "session_scope_allowed"
+            else "policy"
+        )
+        return GovernanceDecision(
+            decision_id=f"decision-{uuid4().hex}",
+            prepared_action_id=action.action_id,
+            prepared_action_hash=action.action_hash,
+            disposition=("ask" if decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
+                         else "deny" if decision.disposition is PolicyDisposition.DENY else "allow"),
+            reason_code=decision.reason_code, matched_rule_ids=decision.matched_rule_ids,
+            grantable=decision.grantable,
+            authorization_source=source, evaluated_at=datetime.now(timezone.utc),
+        )
+
+    async def _create_reusable_grant(
+        self, action: PreparedAction, definition: ToolDefinition, run: RunContext,
+        *, interaction_id: str, created_at: datetime,
+    ) -> ReusableGrant:
+        if self._persistence is None:
+            raise RuntimeError("Session grant requires persistent Phase 6 state")
+        session = await self._persistence.get_session(action.session_id)
+        if session is None or session.actor_id != run.actor_id:
+            raise RuntimeError("Session grant scope changed before persistence")
+        paths = tuple(sorted(_grant_paths(action.normalized_arguments)))
+        return ReusableGrant(
+            grant_id=f"grant-{interaction_id}",
+            actor_id=run.actor_id,
+            session_id=action.session_id,
+            tool_name=action.tool_name,
+            tool_schema_hash=action.tool_schema_hash,
+            operation_family=definition.operation_family,
+            workspace_root=action.workspace_root,
+            path_scope=paths,
+            machine_scope=tuple(sorted(action.resolved_targets)),
+            identity_refs=tuple(sorted(action.identity_refs)),
+            effect_class=action.effect.effect_class,
+            policy_version=action.policy_snapshot.policy_version,
+            config_revision=action.config_revision,
+            session_scope_revision=action.session_scope_revision,
+            created_at=created_at,
+            expires_at=created_at + timedelta(hours=1),
+        )
+
+    async def _suspend_for_semantic_interaction(
+        self, call: ValidatedCall, intent: InteractionIntent, run: RunContext, digest: str
+    ) -> ToolOutcome:
+        if self._interactions is None or self._persistence is None or run.session_id is None:
+            return await self._settle(
+                self._failure(
+                    "interaction_requires_session", ToolErrorCategory.INTERNAL,
+                    "User interaction requires persistent Session state.",
+                    repair_owner=RepairOwner.RUNTIME,
+                    failed_precondition="interaction_persistence",
+                    required_change="Configure a persistent Session.",
+                ), call.intent, run
+            )
+        root = (await self._prepare_context(call, run, ())).root_user_message_id
+        request = self._interactions.create(
+            kind=InteractionKind(intent.kind), session_id=run.session_id,
+            root_user_message_id=root, source_run_id=run.run_id,
+            source_call_id=call.intent.call_id, requested_actor_id=run.actor_id,
+            response_schema=intent.response_schema,
+            safe_payload={"prompt": intent.prompt, "choices": list(intent.choices),
+                          "model_projection_fields": list(intent.model_projection_fields)},
+        )
+        await self._persistence.save_interaction(request)
+        await self._persistence.bind_interaction(
+            run.session_id, call.intent.call_id, interaction_id=request.interaction_id
+        )
+        await run.events.emit(RuntimeEventType.USER_INPUT_REQUESTED, {
+            "interaction_id": request.interaction_id, "call_id": call.intent.call_id,
+        })
+        return ToolOutcome(ToolResult.success("Waiting for user interaction."), request)
+
+    async def _suspend_for_approval(
+        self, call: ValidatedCall, action: PreparedAction,
+        decision: GovernanceDecision, run: RunContext, digest: str,
+    ) -> ToolOutcome:
+        assert self._interactions and self._persistence and run.session_id
+        request = self._interactions.create(
+            kind=InteractionKind.APPROVAL, session_id=run.session_id,
+            root_user_message_id=action.root_user_message_id,
+            source_run_id=run.run_id, source_call_id=call.intent.call_id,
+            requested_actor_id=run.actor_id,
+            prepared_action_id=action.action_id,
+            prepared_action_hash=action.action_hash,
+            response_schema={"type": "object", "required": ["decision"],
+                             "properties": {"decision": {"enum": (
+                                 ["approve_once", "approve_for_session", "reject"]
+                                 if decision.grantable else ["approve_once", "reject"]
+                             )}}},
+            safe_payload={"preview": action.preview.model_dump(mode="json"),
+                          "reason_code": decision.reason_code},
+        )
+        await self._persistence.save_interaction(request)
+        await self._persistence.bind_interaction(
+            run.session_id, call.intent.call_id, interaction_id=request.interaction_id
+        )
+        await self._audit.append(
+            AuditEvent.AWAITING_APPROVAL, call.intent, run, action.resolved_targets, digest,
+            prepared_action_id=action.action_id,
+            prepared_action_hash=action.action_hash,
+        )
+        await run.events.emit(RuntimeEventType.APPROVAL_REQUESTED, {
+            "interaction_id": request.interaction_id,
+            "prepared_action_id": action.action_id,
+            "prepared_action_hash": action.action_hash,
+            "expires_at": request.expires_at.isoformat() if request.expires_at else "",
+        })
+        return ToolOutcome(ToolResult.success("Exact prepared action is waiting for approval."), request)
+
+    async def _execute(
+        self, call: ValidatedCall, operation: PreparedOperation, run: RunContext,
+        digest: str, *, action: PreparedAction | None = None,
+        approval_id: str | None = None,
+        authorization_id: str | None = None,
+        grant_id: str | None = None,
+    ) -> ToolOutcome:
+        dispatch_token = f"dispatch-{uuid4().hex}"
+        operation_call_id = f"op-{uuid4().hex}"
+        action_id = action.action_id if action else None
+        action_hash = action.action_hash if action else None
+        recovered_claim = None
+        if (
+            authorization_id is not None
+            and self._persistence is not None
+            and run.session_id is not None
+        ):
+            calls = await self._persistence.list_tool_calls(run.session_id)
+            recovered_claim = next(
+                (
+                    item for item in calls
+                    if item.source_call_id == call.intent.call_id
+                    and item.status is ToolCallStatus.RUNNING
+                    and item.dispatch_phase is DispatchPhase.CLAIMED
+                    and item.authorization_id == authorization_id
+                    and item.approval_id == approval_id
+                    and item.prepared_action_id == action_id
+                    and item.prepared_action_hash == action_hash
+                ),
+                None,
+            )
+            if recovered_claim is not None:
+                assert recovered_claim.dispatch_token is not None
+                dispatch_token = recovered_claim.dispatch_token
+                operation_call_id = recovered_claim.operation_call_id or operation_call_id
+        if authorization_id is not None and recovered_claim is None:
+            authorized = await self._audit.append(
+                AuditEvent.AUTHORIZED, call.intent, run, operation.resolved_targets, digest,
+                prepared_action_id=action_id,
+                prepared_action_hash=action_hash,
+                approval_id=approval_id,
+                authorization_id=authorization_id,
+            )
+            if not authorized:
+                return await self._settle(
+                    self._failure(
+                        "authorized_audit_failed", ToolErrorCategory.INTERNAL,
+                        "The authorization audit record could not be committed.",
+                        repair_owner=RepairOwner.RUNTIME,
+                        retry_policy=RetryPolicy.NEVER,
+                        failed_precondition="authorized_audit_committed",
+                        required_change="Repair the audit sink before creating a new approval.",
+                        correlation_id=f"{call.intent.call_id}:authorized-audit",
+                    ), call.intent, run,
+                )
+        if self._transitions is not None and run.session_id is not None:
+            if recovered_claim is not None:
+                claimed = True
+            elif authorization_id is not None:
+                assert approval_id is not None and action_id is not None and action_hash is not None
+                claimed = await self._transitions.consume_authorization_and_mark_running(
+                    run.session_id, call.intent.call_id,
+                    authorization_id=authorization_id,
+                    interaction_id=approval_id,
+                    prepared_action_id=action_id,
+                    prepared_action_hash=action_hash,
+                    actor_id=run.actor_id,
+                    operation_run_id=run.run_id,
+                    operation_call_id=operation_call_id,
+                    dispatch_token=dispatch_token,
+                )
+            else:
+                claimed = await self._transitions.mark_tool_call_running(
+                    run.session_id, call.intent.call_id,
+                    operation_run_id=run.run_id, operation_call_id=operation_call_id,
+                    dispatch_token=dispatch_token,
+                    grant_id=grant_id,
+                )
+            if not claimed:
+                return await self._settle(
+                    self._failure(
+                        "tool_call_claim_conflict", ToolErrorCategory.INTERNAL,
+                        "The authoritative ToolCall could not be claimed.",
+                        repair_owner=RepairOwner.RUNTIME,
+                        failed_precondition="tool_call_cas",
+                        required_change=(
+                            "Create a new approval if the single-use authorization was already "
+                            "consumed; otherwise reload the authoritative ToolCall."
+                        ),
+                    ), call.intent, run,
+                )
+        started = await self._audit.append(
+            AuditEvent.STARTED, call.intent, run, operation.resolved_targets, digest,
+            prepared_action_id=action_id,
+            prepared_action_hash=action_hash,
+            approval_id=approval_id,
+            authorization_id=authorization_id,
+        )
+        if not started:
+            return await self._settle(
+                self._failure(
+                    "execution_started_audit_failed", ToolErrorCategory.INTERNAL,
+                    "The execution-start audit record could not be committed.",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.NEVER,
+                    failed_precondition="execution_started_audit_committed",
+                    required_change="Repair the audit sink before creating a new action.",
+                    correlation_id=f"{call.intent.call_id}:started-audit",
+                ), call.intent, run,
+            )
+        if self._transitions is not None and run.session_id is not None:
+            if not await self._transitions.mark_adapter_started(
+                run.session_id, call.intent.call_id, dispatch_token=dispatch_token
+            ):
+                return await self._settle(
+                    self._failure(
+                        "adapter_start_cas_conflict", ToolErrorCategory.INTERNAL,
+                        "Adapter dispatch could not be recorded.",
+                        repair_owner=RepairOwner.RUNTIME,
+                        retry_policy=RetryPolicy.NEVER,
+                        failed_precondition="adapter_started_cas",
+                        required_change="Reconcile the claimed call; do not replay it.",
+                    ), call.intent, run,
+                )
+        try:
+            execution_root = (
+                action.root_user_message_id
+                if action is not None
+                else (await self._prepare_context(
+                    call, run, operation.resolved_targets
+                )).root_user_message_id
+            )
+            execution = await self._executor.execute(
+                call.registration, call.input, operation.resolved_targets, run,
+                intent=call.intent,
+                prepared_action_id=action.action_id if action else None,
+                prepared_action_hash=action.action_hash if action else None,
+                dispatch_token=dispatch_token, approval_id=approval_id,
+                authorization_id=authorization_id,
+                root_user_message_id=execution_root,
+                local_execution=self._permission(call, operation.resolved_targets, run).local_execution,
+            )
+        except asyncio.CancelledError:
+            if action is not None:
+                await self._settle_unknown(call.intent, run, "adapter_cancelled_after_start")
+            raise
+        if execution.error is not None:
+            if action is not None:
+                return await self._settle_unknown(
+                    call.intent, run, execution.error.code, execution.error
+                )
+            outcome = ToolOutcome(ToolResult.failed(execution.error, timing=execution.timing))
+            verification = None
+        else:
+            assert execution.output is not None
+            processed = self._outputs.validate(
+                execution.output, call.registration.definition, execution.timing
+            )
+            if isinstance(processed, ToolOutcome):
+                outcome = processed
+                verification = None
+            else:
+                assert isinstance(processed, ProcessedHandlerOutput)
+                outcome = ToolOutcome(await self._outputs.build_result(
+                    call.intent, operation.resolved_targets, processed.output,
+                    execution.timing, run,
+                ))
+                verification = processed.output.verification
+        if action is not None:
+            return await self._settle_effect(
+                outcome, call.intent, run, action, dispatch_token, verification
+            )
+        return await self._settle(outcome, call.intent, run)
+
+    async def _settle_unknown(
+        self, intent: ToolCallIntent, run: RunContext, code: str,
+        error: ToolErrorInfo | None = None,
+    ) -> ToolOutcome:
+        outcome = ToolOutcome(ToolResult.failed(error or ToolErrorInfo(
+            code=code, category=ToolErrorCategory.INTERNAL,
+            safe_message="The effect may have started but no deterministic receipt was committed.",
+            failed_precondition="known_effect_state", repair_owner=RepairOwner.RUNTIME,
+            retry_policy=RetryPolicy.NEVER,
+            required_change="Reconcile the prepared action or inspect external state; do not replay.",
+        )))
+        run.usage.record_tool(latency_ms=outcome.result.timing.duration_ms)
+        if self._transitions is not None and run.session_id is not None:
+            await self._transitions.finish_tool_call(
+                run.session_id, intent.call_id, status=ToolCallStatus.UNKNOWN,
+                result=None, error=self._error_payload(outcome.result.error),
+                artifact_ids=(),
             )
         return outcome
 
-    @staticmethod
-    def _authorized_input(
-        validated: ValidatedCall,
-        target_ids: tuple[str, ...],
-        authorization: ExecutionAuthorization,
-    ) -> tuple[BaseModel, tuple[str, ...]]:
-        if not isinstance(authorization.subject, RemoteActionPlanSubject):
-            return validated.input, target_ids
-        approvals = authorization.subject.step_approvals
-        approved_ids = {
-            item.step_id
-            for item in approvals
-            if item.approval is StepApprovalStatus.USER_APPROVED
+    async def _settle_effect(
+        self, outcome: ToolOutcome, intent: ToolCallIntent, run: RunContext,
+        action: PreparedAction, dispatch_token: str, verification,
+    ) -> ToolOutcome:
+        if self._persistence is None or run.session_id is None:
+            raise RuntimeError("effect finalization requires Phase 6 persistence")
+        now = datetime.now(timezone.utc)
+        result_payload = {
+            "status": outcome.result.status.value,
+            "summary": outcome.result.summary,
+            "data": dict(outcome.result.data),
         }
-        payload = validated.input.model_dump(mode="json")
-        batches = payload.get("batches")
-        if not isinstance(batches, list):
-            return validated.input, target_ids
-        kept_batches = []
-        kept_targets: list[str] = []
-        for batch in batches:
-            if not isinstance(batch, dict):
-                continue
-            writes = [
-                step
-                for step in batch.get("write_steps", [])
-                if isinstance(step, dict) and step.get("step_id") in approved_ids
-            ]
-            if not writes:
-                continue
-            active_targets = tuple(
-                dict.fromkeys(str(step["target_id"]) for step in writes)
-            )
-            approved_write_ids = {
-                str(step["step_id"])
-                for step in writes
-            }
-            verifications = [
-                step
-                for step in batch.get("verification_steps", [])
-                if (
-                    isinstance(step, dict)
-                    and step.get("target_id") in active_targets
-                    and (
-                        step.get("kind") != "step_result"
-                        or step.get("source_step_id") in approved_write_ids
-                    )
-                )
-            ]
-            kept_batches.append(
-                {
-                    **batch,
-                    "target_ids": list(active_targets),
-                    "write_steps": writes,
-                    "verification_steps": verifications,
-                }
-            )
-            kept_targets.extend(active_targets)
-        payload["batches"] = kept_batches
-        if "target_ids" in payload:
-            payload["target_ids"] = list(dict.fromkeys(kept_targets))
-        return (
-            validated.registration.definition.input_model.model_validate(payload),
-            tuple(dict.fromkeys(kept_targets)),
+        error_payload = (
+            self._error_payload(outcome.result.error)
+            if outcome.result.error is not None else None
         )
+        receipt = ToolReceipt(
+            receipt_id=f"receipt-{uuid4().hex}",
+            prepared_action_id=action.action_id,
+            prepared_action_hash=action.action_hash,
+            source_call_id=intent.call_id, dispatch_token=dispatch_token,
+            result_status=outcome.result.status,
+            result_digest=hashlib.sha256(json.dumps(
+                result_payload, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")).hexdigest(),
+            evidence_refs=outcome.result.artifact_refs, committed_at=now,
+        )
+        disposition = (
+            VerificationDisposition(verification.disposition)
+            if verification is not None else VerificationDisposition.UNAVAILABLE
+        )
+        fact = VerificationFact(
+            fact_id=f"verification-{uuid4().hex}",
+            contract_id=action.verification_contract.contract_id,
+            prepared_action_id=action.action_id,
+            prepared_action_hash=action.action_hash,
+            source_call_id=intent.call_id, disposition=disposition,
+            observed_at=now, evidence_refs=outcome.result.artifact_refs,
+            safe_summary=(verification.safe_summary if verification is not None
+                          else "The Tool returned no deterministic verification result."),
+        )
+        status = {
+            ToolStatus.SUCCESS: ToolCallStatus.SUCCEEDED,
+            ToolStatus.PARTIAL: ToolCallStatus.PARTIAL,
+            ToolStatus.DENIED: ToolCallStatus.DENIED,
+            ToolStatus.CANCELLED: ToolCallStatus.CANCELLED,
+        }.get(outcome.result.status, ToolCallStatus.FAILED)
+        projected_data = dict(outcome.result.data)
+        projected_data["_fleetops"] = {
+            "prepared_action_id": action.action_id,
+            "prepared_action_hash": action.action_hash,
+            "receipt_id": receipt.receipt_id,
+            "verification_fact_id": fact.fact_id,
+            "verification_contract_id": fact.contract_id,
+        }
+        outcome = ToolOutcome(replace(outcome.result, data=projected_data))
+        result_payload = {
+            "status": outcome.result.status.value,
+            "summary": outcome.result.summary,
+            "data": projected_data,
+        }
+        receipt = receipt.model_copy(update={
+            "result_digest": hashlib.sha256(json.dumps(
+                result_payload, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")).hexdigest()
+        })
+        committed = await self._persistence.finalize_effect_tool_call(
+            run.session_id, intent.call_id, status=status, result=result_payload,
+            error=error_payload, artifact_ids=outcome.result.artifact_refs,
+            receipt=receipt, verification_fact=fact,
+        )
+        if not committed:
+            return await self._settle_unknown(intent, run, "effect_finalization_cas_conflict")
+        run.usage.record_tool(latency_ms=outcome.result.timing.duration_ms)
+        await run.events.emit(RuntimeEventType.TOOL_COMPLETED, {
+            "call_id": intent.call_id, "tool_name": intent.tool_name,
+            "status": outcome.result.status.value,
+            "receipt_id": receipt.receipt_id,
+            "verification_fact_id": fact.fact_id,
+        })
+        return outcome
 
-    def _validate(
-        self,
-        intent: ToolCallIntent,
-        run: RunContext,
-    ) -> ValidatedCall | ToolOutcome:
+    async def _settle(
+        self, outcome: ToolOutcome, intent: ToolCallIntent, run: RunContext
+    ) -> ToolOutcome:
+        run.usage.record_tool(latency_ms=outcome.result.timing.duration_ms)
+        if outcome.interaction is not None:
+            return outcome
+        if self._transitions is not None and run.session_id is not None:
+            status = {
+                ToolStatus.SUCCESS: ToolCallStatus.SUCCEEDED,
+                ToolStatus.PARTIAL: ToolCallStatus.PARTIAL,
+                ToolStatus.DENIED: ToolCallStatus.DENIED,
+                ToolStatus.CANCELLED: ToolCallStatus.CANCELLED,
+            }.get(outcome.result.status, ToolCallStatus.FAILED)
+            error = None
+            if outcome.result.error is not None:
+                error = self._error_payload(outcome.result.error)
+            await self._transitions.finish_tool_call(
+                run.session_id, intent.call_id, status=status,
+                result={"status": outcome.result.status.value,
+                        "summary": outcome.result.summary,
+                        "data": dict(outcome.result.data)},
+                error=error, artifact_ids=outcome.result.artifact_refs,
+            )
+        await run.events.emit(RuntimeEventType.TOOL_COMPLETED, {
+            "call_id": intent.call_id, "tool_name": intent.tool_name,
+            "status": outcome.result.status.value,
+            "error_code": outcome.result.error.code if outcome.result.error else None,
+            "evidence_refs": list(outcome.result.artifact_refs),
+        })
+        return outcome
+
+    async def _early_failure(
+        self, intent: ToolCallIntent, run: RunContext, outcome: ToolOutcome
+    ) -> ToolOutcome:
+        await self._propose(intent, run)
+        return await self._settle(outcome, intent, run)
+
+    async def _propose(self, intent: ToolCallIntent, run: RunContext) -> None:
+        run.cancellation.raise_if_cancelled()
+        run.budget.check_wall_time()
+        run.budget.consume_tool_call()
+        await run.events.emit(RuntimeEventType.TOOL_PROPOSED, {
+            "call_id": intent.call_id, "tool_name": intent.tool_name,
+            "requested_by_model": intent.requested_by_model,
+        })
+
+    def _validate(self, intent: ToolCallIntent, run: RunContext) -> ValidatedCall | ToolOutcome:
         if intent.tool_name not in run.spec.tool_names:
             return self._failure(
-                "tool_not_visible", ToolErrorCategory.PERMISSION, "Tool is not visible in this run"
+                "tool_not_visible", ToolErrorCategory.PERMISSION,
+                "Tool is not visible in this run.",
+                failed_precondition="visible_toolset",
+                required_change="Choose a Tool in the current Tool registry snapshot.",
             )
         registration = self._registry.resolve(intent.tool_name)
         if registration is None:
             return self._failure(
-                "tool_not_found", ToolErrorCategory.VALIDATION, "Tool is not registered"
+                "tool_not_found", ToolErrorCategory.VALIDATION,
+                "Tool is not registered.", failed_precondition="registered_tool",
+                required_change="Choose a registered Tool.",
             )
         try:
             raw = json.loads(intent.arguments_json)
+            if not isinstance(raw, dict):
+                raise TypeError
+            value = registration.definition.input_model.model_validate(raw)
         except (json.JSONDecodeError, TypeError):
-            return self._validation_failure(
-                "invalid_json",
-                "Tool arguments are not valid JSON",
-                (
-                    ToolValidationIssue(
-                        code="invalid_json",
-                        path=(),
-                        message="tool arguments must be valid JSON",
-                        correction="Rewrite the arguments as one valid JSON object.",
-                    ),
-                ),
+            return self._failure(
+                "invalid_json", ToolErrorCategory.VALIDATION,
+                "Tool arguments must be one JSON object.",
+                failed_precondition="valid_json_object",
+                required_change="Rewrite arguments as one valid JSON object.",
             )
-        if not isinstance(raw, dict):
-            return self._validation_failure(
-                "arguments_not_object",
-                "Tool arguments must be a JSON object",
-                (
-                    ToolValidationIssue(
-                        code="arguments_not_object",
-                        path=(),
-                        message="the top-level tool arguments must be an object",
-                        correction="Wrap named tool fields in a JSON object.",
-                    ),
-                ),
-            )
-        try:
-            validated = registration.definition.input_model.model_validate(raw)
         except ValidationError as exc:
-            return self._validation_failure(
-                "invalid_arguments",
-                "Tool arguments failed validation",
-                self._project_validation_issues(registration.definition, exc),
-            )
-        return ValidatedCall(intent, registration, validated)
-
-    def _project_validation_issues(
-        self,
-        definition: ToolDefinition,
-        error: ValidationError,
-    ) -> tuple[ToolValidationIssue, ...]:
-        projected = (
-            definition.validation_error_projector(error)
-            if definition.validation_error_projector is not None
-            else ()
-        )
-        custom_codes = {issue.code for issue in projected}
-        issues = list(projected)
-        for item in error.errors(
-            include_url=False,
-            include_input=False,
-            include_context=False,
-        ):
-            error_type = str(item["type"])
-            if error_type in custom_codes:
-                continue
-            code, message, correction = self._default_validation_guidance(error_type)
-            issues.append(
+            issues = tuple(
                 ToolValidationIssue(
-                    code=code,
-                    path=tuple(item["loc"]),
-                    message=message,
-                    correction=correction,
-                )
+                    code=str(item["type"]), path=tuple(item["loc"]),
+                    message=str(item["msg"])[:256],
+                    correction="Correct this field to match the Tool schema.",
+                ) for item in exc.errors(include_url=False, include_input=False)[:5]
             )
-        return self._bound_validation_issues(tuple(issues))
+            return ToolOutcome(ToolResult.failed(ToolErrorInfo(
+                code="invalid_arguments", category=ToolErrorCategory.VALIDATION,
+                safe_message="Tool arguments failed validation.",
+                failed_precondition="tool_input_schema",
+                repair_owner=RepairOwner.MODEL,
+                retry_policy=RetryPolicy.AFTER_INPUT_CHANGE,
+                required_change="Change the reported fields before retrying.", issues=issues,
+            )))
+        return ValidatedCall(intent, registration, value)
 
-    @staticmethod
-    def _default_validation_guidance(error_type: str) -> tuple[str, str, str]:
-        if error_type == "missing":
-            return (
-                "missing_field",
-                "a required field is missing",
-                "Add the required field at the reported path.",
-            )
-        if error_type == "extra_forbidden":
-            return (
-                "extra_field_not_allowed",
-                "an unrecognized field is not allowed",
-                "Remove the field at the reported path.",
-            )
-        return (
-            "invalid_field",
-            "a field does not satisfy the Tool schema",
-            "Correct the value at the reported path to match the Tool schema.",
-        )
-
-    def _bound_validation_issues(
-        self, issues: tuple[ToolValidationIssue, ...]
-    ) -> tuple[ToolValidationIssue, ...]:
-        bounded = []
-        for issue in issues[:_MAX_VALIDATION_ISSUES]:
-            path = tuple(
-                segment if isinstance(segment, (str, int)) else str(segment)
-                for segment in issue.path[:_MAX_VALIDATION_PATH_SEGMENTS]
-            )
-            if issue.code == "extra_field_not_allowed" and path:
-                path = (*path[:-1], "*")
-            bounded.append(
-                ToolValidationIssue(
-                    code=self._bounded_text(issue.code),
-                    path=path,
-                    message=self._bounded_text(issue.message),
-                    correction=(
-                        self._bounded_text(issue.correction)
-                        if issue.correction is not None
-                        else None
-                    ),
-                )
-            )
-        return tuple(bounded)
-
-    def _bounded_text(self, value: str) -> str:
-        return self._redactor.redact(value)[:_MAX_VALIDATION_TEXT_CHARS]
-
-    async def _govern(
+    async def _unchanged_failure(
         self, call: ValidatedCall, run: RunContext
-    ) -> PreparedExecution | ToolOutcome:
-        intent = call.intent
-        definition = call.registration.definition
-        await self._propose(intent, run)
-        digest = self._audit.input_digest(call.input)
-        try:
-            target_ids = await self._resolve_targets(definition, call.input, run)
-        except TargetResolutionError as exc:
-            return await self._deny_prepared(
-                intent, run, (), digest, "target_not_allowed", exc.safe_message
+    ) -> ToolOutcome | None:
+        if self._persistence is None or run.session_id is None:
+            return None
+        calls = await self._persistence.list_tool_calls(run.session_id)
+        current_index = next(
+            (index for index, item in enumerate(calls)
+             if item.source_call_id == call.intent.call_id),
+            None,
+        )
+        if current_index is None:
+            return None
+        current = calls[current_index]
+        current_arguments = json.dumps(
+            call.input.model_dump(mode="json"),
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        )
+        for index in range(current_index - 1, -1, -1):
+            previous = calls[index]
+            if previous.root_user_message_id != current.root_user_message_id:
+                break
+            if previous.tool_name != call.intent.tool_name or previous.error is None:
+                continue
+            previous_arguments = json.dumps(
+                previous.arguments,
+                ensure_ascii=False, sort_keys=True, separators=(",", ":"),
             )
-        if not await self._audit.append(
-            AuditEvent.PROPOSED, intent, run, target_ids, digest
-        ):
-            return await self._finish_early(
-                intent,
-                run,
-                self._error(
-                    "audit_proposed_failed",
-                    ToolErrorCategory.INTERNAL,
-                    "Mandatory audit write failed",
-                ),
-            )
-        try:
-            permission = self._permission(call, target_ids, run)
-            session_decision = None
-            if self._session_authorizer is not None:
-                session_decision = await self._session_authorizer.authorize(
-                    definition,
-                    call.input.model_dump(mode="json"),
-                    target_ids,
-                    session_id=run.session_id,
-                    workspace_root=run.workspace_root,
-                )
-            if session_decision is SessionAuthorizationDecision.ALLOW:
-                decision = PolicyDecision(
-                    PolicyDisposition.ALLOW,
-                    "session_scope_allowed",
-                    "Frozen Session scope and TaskPlan allow this operation",
-                    matched_rule_ids=("session:task-plan",),
-                )
-            elif session_decision is SessionAuthorizationDecision.ASK:
-                decision = PolicyDecision(
-                    PolicyDisposition.REQUIRE_APPROVAL,
-                    "session_effect_approval_required",
-                    "The frozen TaskPlan requires exact effect approval",
-                    matched_rule_ids=("session:task-plan",),
-                )
-            elif session_decision in {
-                SessionAuthorizationDecision.DENY,
-                SessionAuthorizationDecision.REPLAN,
-            }:
-                code = (
-                    "task_plan_revision_required"
-                    if session_decision is SessionAuthorizationDecision.REPLAN
-                    else "session_scope_denied"
-                )
-                return await self._deny_prepared(
-                    intent, run, target_ids, digest, code,
-                    (
-                        "A matching approved TaskPlan is required. Call "
-                        "fleetops_present_plan with a complete plan for the user's "
-                        "original requested change."
-                        if session_decision is SessionAuthorizationDecision.REPLAN
-                        else "Operation is outside the approved Session scope or TaskPlan"
-                    ),
-                    retryable=session_decision is SessionAuthorizationDecision.REPLAN,
-                    directive=(
-                        ToolDirective.REQUEST_TASK_PLAN
-                        if session_decision is SessionAuthorizationDecision.REPLAN
-                        else ToolDirective.CONTINUE_REASONING
-                    ),
+            retry_policy = previous.error.get("retry_policy")
+            if retry_policy == RetryPolicy.AFTER_INPUT_CHANGE.value:
+                unchanged = previous_arguments == current_arguments
+            elif retry_policy == RetryPolicy.AFTER_FACT_CHANGE.value:
+                unchanged = not any(
+                    item.status is ToolCallStatus.SUCCEEDED
+                    for item in calls[index + 1:current_index]
                 )
             else:
-                decision = await self._policy.evaluate(permission)
-        except asyncio.CancelledError:
-            raise
-        except CapabilityAnalysisError as exc:
-            return await self._deny_prepared(
-                intent, run, target_ids, digest, exc.code, exc.safe_message
-            )
-        except Exception:
-            error = self._error(
-                "policy_evaluation_failed",
-                ToolErrorCategory.INTERNAL,
-                "Tool policy evaluation failed closed",
-            )
-            await self._audit.append(
-                AuditEvent.FAILED,
-                intent,
-                run,
-                target_ids,
-                digest,
-                status=ToolStatus.FAILED.value,
-                error_code=error.code,
-            )
-            return await self._finish_early(intent, run, error)
-
-        if decision.disposition is PolicyDisposition.DENY:
-            return await self._deny_prepared(
-                intent,
-                run,
-                target_ids,
-                digest,
-                decision.reason_code,
-                decision.safe_reason,
-                stage=decision.stage.value if decision.stage else None,
-                batch_id=decision.batch_id,
-                step_id=decision.step_id,
-                target_id=decision.target_id,
-            )
-        if decision.disposition is PolicyDisposition.REQUIRE_APPROVAL:
-            return await self._await_approval(
-                call, target_ids, digest, permission, decision, run
-            )
-        if (
-            not definition.read_only
-            and permission.protocol is not CapabilityProtocol.LOCAL_SHELL
-            and session_decision is not SessionAuthorizationDecision.ALLOW
-        ):
-            return await self._deny_prepared(
-                intent,
-                run,
-                target_ids,
-                digest,
-                "write_policy_must_require_approval",
-                "Write execution requires an explicit approval decision",
-            )
-        return PreparedExecution(
-            intent, call.registration, call.input, target_ids, permission, digest
-        )
-
-    def _permission(
-        self,
-        call: ValidatedCall,
-        target_ids: tuple[str, ...],
-        run: RunContext,
-    ) -> PermissionRequest:
-        definition = call.registration.definition
-        return self._permission_requests.build(
-            actor_id=run.actor_id,
-            environment_id=run.spec.environment_id,
-            protocol=definition.protocol,
-            target_ids=target_ids,
-            validated_input=call.input,
-            read_only=definition.read_only,
-            risk=definition.risk.value,
-            timeout_seconds=definition.timeout_seconds,
-            concurrency_safe=definition.concurrency_safe,
-            tool_name=definition.name,
-            tool_schema_hash=definition.schema_hash,
-            workspace_root=run.workspace_root,
-            session_id=run.session_id,
-            source_run_id=run.run_id,
-            source_call_id=call.intent.call_id,
-        )
-
-    async def _await_approval(
-        self,
-        call: ValidatedCall,
-        target_ids: tuple[str, ...],
-        digest: str,
-        permission: PermissionRequest,
-        decision,
-        run: RunContext,
-    ) -> ToolOutcome:
-        definition = call.registration.definition
-        if definition.read_only:
-            return await self._deny_prepared(
-                call.intent,
-                run,
-                target_ids,
-                digest,
-                "read_approval_not_supported",
-                "Read-only capability cannot create a write approval plan",
-            )
-        if run.session_id is None or run.session_revision is None:
-            return await self._deny_prepared(
-                call.intent,
-                run,
-                target_ids,
-                digest,
-                "approval_requires_session",
-                "Write proposal requires a typed Session",
-            )
-        plan = self._action_plans.create(
-            actor_id=run.actor_id,
-            session_id=run.session_id,
-            session_revision=run.session_revision,
-            environment_id=run.spec.environment_id,
-            source_run_id=run.run_id,
-            source_call_id=call.intent.call_id,
-            tool_name=call.intent.tool_name,
-            target_ids=target_ids,
-            validated_arguments=call.input.model_dump(mode="json"),
-            permission=permission,
-            decision=decision,
-        )
-        if self._tool_call_transitions is not None:
-            save_plan = getattr(self._tool_call_transitions, "save_action_plan", None)
-            if save_plan is not None:
-                await save_plan(plan)
-        if not await self._audit.append(
-            AuditEvent.AWAITING_APPROVAL,
-            call.intent,
-            run,
-            target_ids,
-            digest,
-            status=ToolStatus.SUCCESS.value,
-            plan_id=plan.plan_id,
-            action_plan_hash=plan.action_plan_hash,
-        ):
-            return await self._finish_early(
-                call.intent,
-                run,
-                self._error(
-                    "audit_approval_request_failed",
-                    ToolErrorCategory.INTERNAL,
-                    "Mandatory approval-request audit failed",
+                continue
+            if not unchanged:
+                return None
+            return self._failure(
+                "unchanged_failed_precondition",
+                ToolErrorCategory.VALIDATION,
+                "The previous failed precondition has not changed.",
+                failed_precondition=str(
+                    previous.error.get("failed_precondition") or "unknown"
                 ),
-            )
-        result = ToolResult.success(
-            "Exact action plan is waiting for approval",
-            data={
-                "plan_id": plan.plan_id,
-                "action_plan_hash": plan.action_plan_hash,
-                "expires_at": plan.expires_at.isoformat(),
-            },
-        )
-        await run.events.emit(
-            RuntimeEventType.APPROVAL_REQUESTED,
-            {
-                "call_id": call.intent.call_id,
-                "tool_name": call.intent.tool_name,
-                "status": result.status.value,
-                "directive": ToolDirective.AWAIT_APPROVAL.value,
-                "plan_id": plan.plan_id,
-                "action_plan_hash": plan.action_plan_hash,
-                "expires_at": plan.expires_at.isoformat(),
-            },
-        )
-        return ToolOutcome(
-            result,
-            ToolDirective.AWAIT_APPROVAL,
-            ApprovalRequest(plan=plan, subject=plan.subject),
-        )
-
-    async def _execute_prepared(
-        self,
-        prepared: PreparedExecution,
-        run: RunContext,
-        *,
-        plan: ActionPlan | None = None,
-        approval: ApprovalRecord | None = None,
-        authorization: ExecutionAuthorization | None = None,
-    ) -> ToolOutcome:
-        if not await self._audit.append(
-            AuditEvent.STARTED,
-            prepared.intent,
-            run,
-            prepared.target_ids,
-            prepared.input_digest,
-            plan_id=plan.plan_id if plan else None,
-            action_plan_hash=plan.action_plan_hash if plan else None,
-            approval_id=approval.approval_id if approval else None,
-            authorization_id=authorization.authorization_id if authorization else None,
-        ):
-            return await self._finish_early(
-                prepared.intent,
-                run,
-                self._error(
-                    "audit_started_failed",
-                    ToolErrorCategory.INTERNAL,
-                    "Mandatory audit write failed before execution",
+                repair_owner=RepairOwner.MODEL,
+                retry_policy=RetryPolicy(retry_policy),
+                required_change=str(
+                    previous.error.get("required_change")
+                    or "Change the required input or establish a newer fact."
                 ),
+                fact_ref=(str(previous.error["fact_ref"])
+                          if previous.error.get("fact_ref") is not None else None),
+                observed_version=(str(previous.error["observed_version"])
+                                  if previous.error.get("observed_version") is not None else None),
             )
-        if self._tool_call_transitions is not None and run.session_id is not None:
-            await self._tool_call_transitions.mark_tool_call_running(
-                run.session_id,
-                prepared.intent.call_id,
-                operation_run_id=run.run_id,
-                operation_call_id=f"op-{uuid4().hex}",
-            )
-        execution = await self._executor.execute(
-            prepared.registration,
-            prepared.input,
-            prepared.target_ids,
-            run,
-            intent=prepared.intent,
-            plan=plan,
-            approval=approval,
-            authorization=authorization,
-            local_execution=prepared.permission.local_execution,
-        )
-        if execution.error is not None:
-            return await self._finish_result(
-                prepared,
-                run,
-                ToolResult.failed(execution.error, timing=execution.timing),
-                ToolDirective.CONTINUE_REASONING,
-                plan=plan,
-                approval=approval,
-                authorization=authorization,
-            )
-        assert execution.outcome is not None
-        processed = self._outputs.validate(
-            execution.outcome, prepared.registration.definition, execution.timing
-        )
-        if isinstance(processed, ToolOutcome):
-            return await self._finish_result(
-                prepared,
-                run,
-                processed.result,
-                processed.directive,
-                processed.directive_payload,
-                plan=plan,
-                approval=approval,
-                authorization=authorization,
-            )
-        assert isinstance(processed, ProcessedHandlerOutput)
-        result = await self._outputs.build_result(
-            prepared.intent,
-            prepared.target_ids,
-            processed.output,
-            execution.timing,
-            run,
-        )
-        directive = processed.directive
-        payload = processed.directive_payload
-        if result.status not in (ToolStatus.SUCCESS, ToolStatus.PARTIAL):
-            directive = ToolDirective.CONTINUE_REASONING
-            payload = None
-        return await self._finish_result(
-            prepared,
-            run,
-            result,
-            directive,
-            payload,
-            plan=plan,
-            approval=approval,
-            authorization=authorization,
-        )
-
-    async def _settle_tool_call(
-        self,
-        outcome: ToolOutcome,
-        intent: ToolCallIntent,
-        run: RunContext,
-    ) -> None:
-        run.usage.record_tool(latency_ms=outcome.result.timing.duration_ms)
-        if self._tool_call_transitions is None or run.session_id is None:
-            return
-        result = outcome.result
-        status = (
-            ToolCallStatus.COMPLETED
-            if result.status in {ToolStatus.SUCCESS, ToolStatus.PARTIAL}
-            else ToolCallStatus.ERROR
-        )
-        error = None
-        if result.error is not None:
-            error = {
-                "code": result.error.code,
-                "category": result.error.category.value,
-                "safe_message": result.error.safe_message,
-                "retryable": result.error.retryable,
-            }
-        await self._tool_call_transitions.finish_tool_call(
-            run.session_id,
-            intent.call_id,
-            status=status,
-            result={
-                "status": result.status.value,
-                "summary": result.summary,
-                "data": dict(result.data),
-                "duration_ms": result.timing.duration_ms,
-                "attempts": result.timing.attempts,
-            },
-            error=error,
-            artifact_ids=result.artifact_refs,
-        )
+        return None
 
     async def _resolve_targets(
-        self,
-        definition: ToolDefinition,
-        validated_input: BaseModel,
-        run: RunContext,
+        self, definition: ToolDefinition, value: BaseModel, run: RunContext
     ) -> tuple[str, ...]:
         if run.spec.environment_id != self._environment_id:
             raise TargetResolutionError("Tool environment is not in inventory")
@@ -978,274 +1135,70 @@ class ToolRuntime:
             return ()
         if definition.target_kind is ToolTargetKind.ENVIRONMENT:
             return (f"environment:{self._environment_id}",)
-        target_ids = await self._targets.resolve(
-            TargetResolutionRequest(
-                environment_id=run.spec.environment_id,
-                validated_input=validated_input,
-            )
-        )
-        if not target_ids or any(not item for item in target_ids):
+        targets = await self._targets.resolve(TargetResolutionRequest(
+            environment_id=run.spec.environment_id, validated_input=value
+        ))
+        if not targets or len(set(targets)) != len(targets):
             raise TargetResolutionError("Tool target set is empty or unstable")
-        if len(set(target_ids)) != len(target_ids):
-            raise TargetResolutionError("Tool target set is not unique")
-        return target_ids
+        return targets
 
-    def _validate_resume_scope(self, plan: ActionPlan, run: RunContext) -> None:
-        if (
-            plan.actor_id != run.actor_id
-            or plan.environment_id != run.spec.environment_id
-            or plan.session_id != run.session_id
-        ):
-            raise ApprovalError("authorized_resume_scope_mismatch", "Resume scope does not match plan")
+    def _permission(
+        self, call: ValidatedCall, targets: tuple[str, ...], run: RunContext
+    ) -> PermissionRequest:
+        definition = call.registration.definition
+        return self._permission_requests.build(
+            actor_id=run.actor_id, environment_id=run.spec.environment_id,
+            protocol=definition.protocol, target_ids=targets, validated_input=call.input,
+            read_only=definition.read_only, risk=definition.risk.value,
+            timeout_seconds=definition.timeout_seconds,
+            concurrency_safe=definition.concurrency_safe, tool_name=definition.name,
+            tool_schema_hash=definition.schema_hash, workspace_root=run.workspace_root,
+            session_id=run.session_id, source_run_id=run.run_id,
+            source_call_id=call.intent.call_id,
+        )
 
-    def _validate_frozen_plan(
-        self,
-        plan: ActionPlan,
-        call: ValidatedCall,
-        target_ids: tuple[str, ...],
-        permission: PermissionRequest,
-    ) -> None:
-        if call.registration.definition.schema_hash != plan.tool_schema_hash:
-            raise ApprovalError("tool_schema_changed", "Tool schema changed after approval")
-        if call.input.model_dump(mode="json") != plan.validated_arguments:
-            raise ApprovalError("action_plan_arguments_changed", "Action plan arguments changed")
-        if target_ids != plan.target_ids:
-            raise ApprovalError("action_plan_targets_changed", "Action plan targets changed")
-        if self._action_plans.permission_snapshot(permission) != plan.permission_snapshot:
-            raise ApprovalError("permission_scope_changed", "Permission scope changed after approval")
+    async def _prepare_context(
+        self, call: ValidatedCall, run: RunContext, targets: tuple[str, ...]
+    ) -> ToolPrepareContext:
+        root = call.intent.call_id
+        if self._persistence is not None and run.session_id is not None:
+            calls = await self._persistence.list_tool_calls(run.session_id)  # type: ignore[attr-defined]
+            record = next((item for item in calls if item.source_call_id == call.intent.call_id), None)
+            if record is not None:
+                root = record.root_user_message_id
+        return ToolPrepareContext(
+            actor_id=run.actor_id, session_id=run.session_id or run.run_id,
+            root_user_message_id=root, source_run_id=run.run_id,
+            source_call_id=call.intent.call_id,
+            environment_id=run.spec.environment_id,
+            workspace_root=run.workspace_root, resolved_targets=targets,
+        )
+
+    def _failure(
+        self, code: str, category: ToolErrorCategory, message: str, *,
+        failed_precondition: str, required_change: str,
+        repair_owner: RepairOwner = RepairOwner.MODEL,
+        retry_policy: RetryPolicy = RetryPolicy.AFTER_INPUT_CHANGE,
+        correlation_id: str | None = None,
+    ) -> ToolOutcome:
+        error = ToolErrorInfo(
+            code=code, category=category, safe_message=self._redactor.redact(message),
+            failed_precondition=failed_precondition, repair_owner=repair_owner,
+            retry_policy=retry_policy, required_change=required_change,
+            correlation_id=correlation_id,
+        )
+        result = ToolResult.denied(error) if category is ToolErrorCategory.PERMISSION else ToolResult.failed(error)
+        return ToolOutcome(result)
 
     @staticmethod
-    def _validate_local_resume_environment(
-        frozen: FrozenLocalExecution,
-        current: FrozenLocalExecution,
-    ) -> None:
-        if (
-            frozen.parser_id != current.parser_id
-            or frozen.parser_version != current.parser_version
-            or frozen.policy_version != current.policy_version
-            or frozen.executor_version != current.executor_version
-            or frozen.settings != current.settings
-        ):
-            raise ApprovalError(
-                "local_execution_environment_changed",
-                "Local execution environment changed after approval",
-            )
-
-    async def _finish_result(
-        self,
-        prepared: PreparedExecution,
-        run: RunContext,
-        result: ToolResult,
-        directive: ToolDirective,
-        payload: BaseModel | None = None,
-        *,
-        plan: ActionPlan | None = None,
-        approval: ApprovalRecord | None = None,
-        authorization: ExecutionAuthorization | None = None,
-    ) -> ToolOutcome:
-        event = (
-            AuditEvent.COMPLETED
-            if result.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
-            else AuditEvent.FAILED
-        )
-        if not await self._audit.append(
-            event,
-            prepared.intent,
-            run,
-            prepared.target_ids,
-            prepared.input_digest,
-            status=result.status.value,
-            error_code=result.error.code if result.error else None,
-            plan_id=plan.plan_id if plan else None,
-            action_plan_hash=plan.action_plan_hash if plan else None,
-            approval_id=approval.approval_id if approval else None,
-            authorization_id=authorization.authorization_id if authorization else None,
-        ) and result.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL):
-            result = ToolResult.partial(
-                result.summary,
-                data=result.data,
-                error=self._error(
-                    "audit_outcome_failed",
-                    ToolErrorCategory.INTERNAL,
-                    "Tool completed but outcome audit failed",
-                ),
-                timing=result.timing,
-                target_results=result.target_results,
-                artifact_refs=result.artifact_refs,
-            )
-        if directive is ToolDirective.AWAIT_USER_INPUT and result.status is not ToolStatus.SUCCESS:
-            directive = ToolDirective.CONTINUE_REASONING
-            payload = None
-        await run.events.emit(
-            RuntimeEventType.TOOL_COMPLETED,
-            {
-                "call_id": prepared.intent.call_id,
-                "tool_name": prepared.intent.tool_name,
-                "status": result.status.value,
-                "error_code": result.error.code if result.error else None,
-                "evidence_refs": list(result.artifact_refs),
-            },
-        )
-        return ToolOutcome(result, directive, payload)
-
-    async def _deny_prepared(
-        self,
-        intent: ToolCallIntent,
-        run: RunContext,
-        target_ids: tuple[str, ...],
-        digest: str,
-        code: str,
-        message: str,
-        *,
-        stage: str | None = None,
-        batch_id: str | None = None,
-        step_id: str | None = None,
-        target_id: str | None = None,
-        retryable: bool = False,
-        directive: ToolDirective = ToolDirective.CONTINUE_REASONING,
-    ) -> ToolOutcome:
-        error = ToolErrorInfo(
-            code=code,
-            category=ToolErrorCategory.PERMISSION,
-            safe_message=self._redactor.redact(message),
-            retryable=retryable,
-            stage=stage,
-            batch_id=batch_id,
-            step_id=step_id,
-            target_id=target_id,
-        )
-        await self._audit.append(
-            AuditEvent.DENIED,
-            intent,
-            run,
-            target_ids,
-            digest,
-            status=ToolStatus.DENIED.value,
-            error_code=error.code,
-        )
-        return await self._finish_early(intent, run, error, directive=directive)
-
-    async def _reject_batch(
-        self,
-        intents: tuple[ToolCallIntent, ...],
-        run: RunContext,
-        code: str,
-        message: str,
-    ) -> tuple[ToolOutcome, ...]:
-        outcomes = []
-        for intent in intents:
-            outcome = self._failure(code, ToolErrorCategory.PERMISSION, message)
-            await self._record_preflight_failure(intent, run, outcome.result)
-            outcomes.append(outcome)
-        return tuple(outcomes)
-
-    async def _record_preflight_failure(
-        self, intent: ToolCallIntent, run: RunContext, result: ToolResult
-    ) -> None:
-        await self._propose(intent, run)
-        digest = hashlib.sha256(intent.arguments_json.encode("utf-8")).hexdigest()
-        await self._audit.append(
-            AuditEvent.DENIED if result.status is ToolStatus.DENIED else AuditEvent.FAILED,
-            intent,
-            run,
-            (),
-            digest,
-            status=result.status.value,
-            error_code=result.error.code if result.error else None,
-        )
-        await self._emit_early(
-            intent,
-            run,
-            result.error.code if result.error else "tool_preflight_failed",
-            result.status,
-        )
-
-    async def _propose(self, intent: ToolCallIntent, run: RunContext) -> None:
-        run.cancellation.raise_if_cancelled()
-        run.budget.check_wall_time()
-        run.budget.consume_tool_call()
-        await run.events.emit(
-            RuntimeEventType.TOOL_PROPOSED,
-            {
-                "call_id": intent.call_id,
-                "tool_name": intent.tool_name,
-                "requested_by_model": intent.requested_by_model,
-            },
-        )
-
-    async def _finish_early(
-        self,
-        intent: ToolCallIntent,
-        run: RunContext,
-        error: ToolErrorInfo,
-        *,
-        directive: ToolDirective = ToolDirective.CONTINUE_REASONING,
-    ) -> ToolOutcome:
-        status = (
-            ToolStatus.DENIED
-            if error.category is ToolErrorCategory.PERMISSION
-            else ToolStatus.FAILED
-        )
-        await self._emit_early(intent, run, error.code, status)
-        result = (
-            ToolResult.denied(error)
-            if status is ToolStatus.DENIED
-            else ToolResult.failed(error)
-        )
-        return ToolOutcome(result, directive)
-
-    async def _emit_early(
-        self, intent: ToolCallIntent, run: RunContext, code: str, status: ToolStatus
-    ) -> None:
-        event = RuntimeEventType.TOOL_DENIED if status is ToolStatus.DENIED else RuntimeEventType.TOOL_COMPLETED
-        await run.events.emit(
-            event,
-            {
-                "call_id": intent.call_id,
-                "tool_name": intent.tool_name,
-                "status": status.value,
-                "error_code": code,
-            },
-        )
-
-    def _failure(self, code: str, category: ToolErrorCategory, message: str) -> ToolOutcome:
-        error = self._error(code, category, message)
-        result = ToolResult.denied(error) if category is ToolErrorCategory.PERMISSION else ToolResult.failed(error)
-        return ToolOutcome(result, ToolDirective.CONTINUE_REASONING)
-
-    def _validation_failure(
-        self,
-        code: str,
-        message: str,
-        issues: tuple[ToolValidationIssue, ...],
-    ) -> ToolOutcome:
-        error = ToolErrorInfo(
-            code=code,
-            category=ToolErrorCategory.VALIDATION,
-            safe_message=self._redactor.redact(message),
-            retryable=True,
-            issues=self._bound_validation_issues(issues),
-        )
-        return ToolOutcome(ToolResult.failed(error), ToolDirective.CONTINUE_REASONING)
-
-    def _error(
-        self,
-        code: str,
-        category: ToolErrorCategory,
-        message: str,
-        *,
-        stage: str | None = None,
-        batch_id: str | None = None,
-        step_id: str | None = None,
-        target_id: str | None = None,
-    ) -> ToolErrorInfo:
-        return ToolErrorInfo(
-            code,
-            category,
-            self._redactor.redact(message),
-            False,
-            stage=stage,
-            batch_id=batch_id,
-            step_id=step_id,
-            target_id=target_id,
-        )
+    def _error_payload(error: ToolErrorInfo) -> dict[str, object]:
+        return {
+            "code": error.code, "category": error.category.value,
+            "safe_message": error.safe_message,
+            "failed_precondition": error.failed_precondition,
+            "repair_owner": error.repair_owner.value,
+            "retry_policy": error.retry_policy.value,
+            "required_change": error.required_change,
+            "fact_ref": error.fact_ref, "observed_version": error.observed_version,
+            "correlation_id": error.correlation_id,
+        }

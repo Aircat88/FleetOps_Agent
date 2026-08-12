@@ -13,10 +13,8 @@ from secrets import token_urlsafe
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.agents.fleetops.agent import FleetOpsAgent
 from fleetops.agents.fleetops.active_runs import ActiveRunRegistry
-from fleetops.agents.fleetops.plan import TaskPlanDecision
 from fleetops.agents.fleetops.run_service import PersistentRunCoordinator
 from fleetops.agents.fleetops.session_schemas import (
-    SessionApprovalUpdate,
     SessionCancelResult,
     SessionErrorCode,
     SessionMetadata,
@@ -29,11 +27,13 @@ from fleetops.agents.fleetops.session_store import (
     SessionMode, SessionPhase, SessionRecord, SessionStatus, SessionStore, SessionUsage,
     SessionStorageUsage,
 )
+from fleetops.agents.fleetops.tool_calls import DispatchPhase, ToolCallStatus
 from fleetops.application.ports.artifact import ArtifactStore
 from fleetops.application.services.inventory_service import InventoryService
-from fleetops.application.services.action_plan_service import (
-    ApprovalRequest,
-    RemoteActionPlanSubject,
+from fleetops.application.services.interaction_service import (
+    InteractionConflict,
+    InteractionService,
+    InteractionStatus,
 )
 
 
@@ -66,6 +66,7 @@ class PersistentFleetOpsSessionService:
         self._inventory = inventory
         self._idle_ttl = idle_ttl
         self._accepting = True
+        self._interactions = InteractionService(store)
 
     async def stop_accepting(self) -> None:
         self._accepting = False
@@ -137,64 +138,11 @@ class PersistentFleetOpsSessionService:
     ) -> SessionTurnResult:
         self._require_accepting()
         record = await self._require(session_id, actor_id, expected_revision)
-        if record.phase in {
-            SessionPhase.AWAITING_PLAN_APPROVAL,
-            SessionPhase.AWAITING_EFFECT_APPROVAL,
-        }:
+        if record.phase is SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.APPROVAL_REQUIRED)
         spec = self._spec(record)
         outcome, updated, run_id = await self._runs.execute(
             record, actor_id=actor_id, spec=spec, query=user_input
-        )
-        if outcome.state.response is None:
-            raise SessionServiceError(SessionErrorCode.RUN_FAILED)
-        return SessionTurnResult(
-            session_id=session_id, revision=updated.revision, run_id=run_id,
-            session_status=SessionStatus.OPEN, response=outcome.state.response,
-        )
-
-    async def decide_task_plan(
-        self,
-        *,
-        session_id: str,
-        plan_revision: int,
-        decision: TaskPlanDecision,
-        actor_id: str,
-        expected_revision: int,
-    ) -> SessionMetadata:
-        await self._require(session_id, actor_id, expected_revision)
-        decide = getattr(self._store, "decide_task_plan")
-        plan = await decide(
-            session_id, plan_revision, decision,
-            expected_session_revision=expected_revision,
-        )
-        if plan is None:
-            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        current = await self._store.get_session(session_id)
-        assert current is not None
-        return self._metadata(current)
-
-    async def approve_task_plan(
-        self,
-        *,
-        session_id: str,
-        plan_revision: int,
-        actor_id: str,
-        expected_revision: int,
-    ) -> SessionTurnResult:
-        await self._require(session_id, actor_id, expected_revision)
-        decide = getattr(self._store, "decide_task_plan")
-        plan = await decide(
-            session_id, plan_revision, TaskPlanDecision.APPROVE,
-            expected_session_revision=expected_revision,
-        )
-        if plan is None:
-            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        record = await self._store.get_session(session_id)
-        assert record is not None
-        outcome, updated, run_id = await self._runs.execute(
-            record, actor_id=actor_id, spec=self._spec(record),
-            query=plan.goal, approved_plan=(plan.plan_id, plan.revision),
         )
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
@@ -208,124 +156,76 @@ class PersistentFleetOpsSessionService:
     ) -> SessionMetadata:
         record = await self._require(session_id, actor_id, expected_revision)
         updated = replace(
-            record, mode=mode, revision=record.revision + 1,
+            record, mode=mode, config_revision=record.config_revision + 1,
+            revision=record.revision + 1,
             updated_at=datetime.now(timezone.utc),
         )
         if not await self._store.compare_and_set_session(updated, expected_revision=record.revision):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        await self._store.revoke_reusable_grants(
+            session_id, revoked_at=updated.updated_at
+        )
         return self._metadata(updated)
 
-    async def approve_action(
-        self,
-        *,
-        session_id: str,
-        plan_id: str,
-        action_plan_hash: str,
-        actor_id: str,
+    async def reply_interaction(
+        self, *, session_id: str, interaction_id: str,
+        interaction_revision: int, response: dict[str, object],
+        prepared_action_hash: str | None, actor_id: str,
         expected_revision: int,
     ) -> SessionTurnResult:
         record = await self._require(session_id, actor_id, expected_revision)
-        if record.phase is not SessionPhase.AWAITING_EFFECT_APPROVAL:
+        if record.phase is not SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.APPROVAL_REQUIRED)
-        plan = await self._store.get_action_plan(session_id, plan_id)
-        if plan is None or plan.action_plan_hash != action_plan_hash:
-            raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH)
-        approval, authorization = await self._agent.tools.approve_plan(
-            plan,
-            actor_id=actor_id,
-            action_plan_hash=action_plan_hash,
-            session_revision=plan.session_revision,
-        )
-        await self._store.update_action_plan(plan, status="approved")
-        outcome, updated, run_id = await self._runs.resume_action(
-            record,
-            actor_id=actor_id,
-            spec=self._spec(record),
-            plan=plan,
-            approval=approval,
-            authorization=authorization,
+        try:
+            decided = await self._interactions.reply(
+                interaction_id, response,
+                expected_record_revision=interaction_revision,
+                actor_id=actor_id, session_id=session_id,
+                prepared_action_hash=prepared_action_hash,
+                now=datetime.now(timezone.utc),
+            )
+        except InteractionConflict as exc:
+            # A crash can occur after the approval CAS but before the continuation
+            # Run is claimed. Replaying the same approval resumes that exact call;
+            # ToolCall/authorization CAS still prevents a second Adapter dispatch.
+            if (
+                str(exc) != "interaction_already_decided"
+                or response.get("decision") not in {"approve_once", "approve_for_session"}
+            ):
+                raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
+            decided = await self._store.get_interaction(interaction_id)
+            if (
+                decided is None
+                or decided.status is not InteractionStatus.APPROVED
+                or decided.session_id != session_id
+                or decided.requested_actor_id != actor_id
+                or decided.decided_by != actor_id
+                or decided.prepared_action_hash != prepared_action_hash
+                or decided.response != response
+            ):
+                raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
+            calls = await self._store.list_tool_calls(session_id)
+            if not any(
+                call.interaction_id == interaction_id
+                and (
+                    call.status is ToolCallStatus.AWAITING_INTERACTION
+                    or (
+                        call.status is ToolCallStatus.RUNNING
+                        and call.dispatch_phase is DispatchPhase.CLAIMED
+                    )
+                )
+                for call in calls
+            ):
+                raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
+        outcome, updated, run_id = await self._runs.execute(
+            record, actor_id=actor_id, spec=self._spec(record),
+            query=str(response), interaction=decided,
         )
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
-        await self._store.update_action_plan(plan, status="executed")
         return SessionTurnResult(
-            session_id=session_id,
-            revision=updated.revision,
-            run_id=run_id,
-            session_status=SessionStatus.OPEN,
-            response=outcome.state.response,
-        )
-
-    async def deny_action(
-        self,
-        *,
-        session_id: str,
-        plan_id: str,
-        action_plan_hash: str,
-        actor_id: str,
-        expected_revision: int,
-    ) -> SessionMetadata:
-        record = await self._require(session_id, actor_id, expected_revision)
-        plan = await self._store.get_action_plan(session_id, plan_id)
-        if plan is None or plan.action_plan_hash != action_plan_hash:
-            raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH)
-        await self._agent.tools.deny_plan(
-            plan,
-            actor_id=actor_id,
-            action_plan_hash=action_plan_hash,
-            session_revision=plan.session_revision,
-        )
-        await self._store.update_action_plan(plan, status="denied")
-        updated = replace(
-            record,
-            phase=SessionPhase.PLANNING,
-            revision=record.revision + 1,
-            updated_at=datetime.now(timezone.utc),
-        )
-        if not await self._store.compare_and_set_session(
-            updated, expected_revision=record.revision
-        ):
-            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        return self._metadata(updated)
-
-    async def decide_action_step(
-        self,
-        *,
-        session_id: str,
-        plan_id: str,
-        action_plan_hash: str,
-        step_id: str,
-        approved: bool,
-        actor_id: str,
-        expected_revision: int,
-    ) -> SessionApprovalUpdate:
-        record = await self._require(session_id, actor_id, expected_revision)
-        plan = await self._store.get_action_plan(session_id, plan_id)
-        if plan is None or plan.action_plan_hash != action_plan_hash:
-            raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH)
-        subject = await self._agent.tools.decide_plan_step(
-            plan,
-            step_id=step_id,
-            approved=approved,
-            actor_id=actor_id,
-            action_plan_hash=action_plan_hash,
-            session_revision=plan.session_revision,
-        )
-        if not isinstance(subject, RemoteActionPlanSubject):
-            raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH)
-        updated = replace(
-            record,
-            revision=record.revision + 1,
-            updated_at=datetime.now(timezone.utc),
-        )
-        if not await self._store.compare_and_set_session(
-            updated, expected_revision=record.revision
-        ):
-            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        return SessionApprovalUpdate(
-            session_id=session_id,
-            revision=updated.revision,
-            approval_request=ApprovalRequest(plan=plan, subject=subject),
+            session_id=session_id, revision=updated.revision, run_id=run_id,
+            session_status=SessionStatus.OPEN, response=outcome.state.response,
         )
 
     async def set_workspace(
@@ -342,6 +242,9 @@ class PersistentFleetOpsSessionService:
         )
         if not await self._store.compare_and_set_session(updated, expected_revision=record.revision):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        await self._store.revoke_reusable_grants(
+            session_id, revoked_at=updated.updated_at
+        )
         return self._metadata(updated)
 
     def list_machines(self) -> tuple[dict[str, object], ...]:
@@ -374,6 +277,9 @@ class PersistentFleetOpsSessionService:
             updated, expected_revision=record.revision
         ):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        await self._store.revoke_reusable_grants(
+            session_id, revoked_at=updated.updated_at
+        )
         return self._metadata(updated)
 
     async def get_session(self, *, session_id: str, actor_id: str) -> SessionMetadata:
@@ -397,24 +303,16 @@ class PersistentFleetOpsSessionService:
         runs = await self._store.list_runs(session_id)
         messages = await self._store.list_messages(session_id)
         tool_calls = await self._store.list_tool_calls(session_id)
-        task_plan = None
-        approval_request = None
-        if record.phase is SessionPhase.AWAITING_PLAN_APPROVAL:
-            task_plan = await self._store.get_task_plan(session_id)
-        elif record.phase is SessionPhase.AWAITING_EFFECT_APPROVAL:
-            pending = await self._store.get_pending_action_plan(session_id)
-            if pending is not None:
-                plan, state = pending
-                approval_request = ApprovalRequest(
-                    plan=plan, subject=state.subject
-                )
+        interaction = (
+            await self._store.get_pending_interaction(session_id)
+            if record.phase is SessionPhase.AWAITING_INTERACTION else None
+        )
         return SessionResumeResult(
             metadata=self._metadata(
                 record, run_ids=tuple(item.run_id for item in runs)
             ),
             replay=self._session_replay(messages, tool_calls),
-            task_plan=task_plan,
-            approval_request=approval_request,
+            interaction_request=interaction,
         )
 
     @staticmethod
@@ -438,7 +336,10 @@ class PersistentFleetOpsSessionService:
                     "created_at": message.created_at,
                 },
             ))
-        terminal = {"completed", "error", "interrupted", "unknown"}
+        terminal = {
+            "succeeded", "partial", "failed", "denied", "cancelled",
+            "interrupted", "unknown",
+        }
         for call in tool_calls:
             if call.status.value not in terminal:
                 continue

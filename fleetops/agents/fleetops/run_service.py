@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
-from fleetops.agent_runtime.workflow.types import RunOutcome
+from fleetops.agent_runtime.outcome import RunOutcome, RunStatus as AgentRunStatus
 from fleetops.agents.fleetops.agent import FleetOpsAgent
 from fleetops.agents.fleetops.active_runs import ActiveRunRegistry
 from fleetops.agents.fleetops.session_store import (
@@ -17,12 +17,7 @@ from fleetops.agents.fleetops.session_store import (
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.llm.types import LLMMessage, LLMRole
-from fleetops.application.services.action_plan_service import (
-    ActionPlan,
-    ApprovalRecord,
-    ApprovalRequest,
-    ExecutionAuthorization,
-)
+from fleetops.application.services.interaction_service import InteractionRequest
 
 
 _CANCELLED_ASSISTANT_CONTENT = (
@@ -54,7 +49,7 @@ class PersistentRunCoordinator:
         actor_id: str,
         spec: RunSpec,
         query: str,
-        approved_plan: tuple[str, int] | None = None,
+        interaction: InteractionRequest | None = None,
     ) -> tuple[RunOutcome[FleetOpsAgentState], SessionRecord, str]:
         now = datetime.now(timezone.utc)
         run_id = f"r-{uuid4().hex}"
@@ -81,20 +76,17 @@ class PersistentRunCoordinator:
         )
         existing = await self._store.list_messages(session.session_id)
         history = _llm_messages(existing)
-        if approved_plan is None:
+        if interaction is None:
             await self._append_trigger_message(
                 session.session_id, run_id, MessageRole.USER, query
             )
         try:
-            if approved_plan is not None:
+            if interaction is not None:
                 state = FleetOpsAgentState(
                     query=query, environment_id=session.environment_id,
                     messages=history, workspace_root=session.workspace_root,
                 )
-                outcome = await self._agent.resume_task_plan(
-                    state, plan_id=approved_plan[0], plan_revision=approved_plan[1],
-                    context=context,
-                )
+                outcome = await self._agent.resume_interaction(state, interaction, context)
             elif history:
                 state = FleetOpsAgentState(
                     query=query, environment_id=session.environment_id,
@@ -107,8 +99,11 @@ class PersistentRunCoordinator:
                     FleetOpsRequest(query=query, environment_id=session.environment_id),
                     context,
                 )
+            agent_completed = outcome.status is AgentRunStatus.COMPLETED
             finished = replace(
-                run, status=RunStatus.COMPLETED, completed_at=datetime.now(timezone.utc),
+                run, status=(RunStatus.COMPLETED if agent_completed else RunStatus.FAILED),
+                completed_at=datetime.now(timezone.utc),
+                cancel_reason=(None if agent_completed else outcome.error_code),
                 llm_calls=outcome.budget.llm_calls,
                 tool_calls=outcome.budget.tool_calls,
                 input_tokens=context.usage.input_tokens,
@@ -149,114 +144,6 @@ class PersistentRunCoordinator:
             current,
             status=SessionStatus.OPEN,
             phase=phase,
-            revision=current.revision + 1,
-            updated_at=datetime.now(timezone.utc),
-        )
-        if not await self._store.compare_and_set_session(
-            updated, expected_revision=current.revision
-        ):
-            raise RuntimeError("Session completion CAS failed")
-        return outcome, updated, run_id
-
-    async def resume_action(
-        self,
-        session: SessionRecord,
-        *,
-        actor_id: str,
-        spec: RunSpec,
-        plan: ActionPlan,
-        approval: ApprovalRecord,
-        authorization: ExecutionAuthorization,
-    ) -> tuple[RunOutcome[FleetOpsAgentState], SessionRecord, str]:
-        now = datetime.now(timezone.utc)
-        run_id = f"r-{uuid4().hex}"
-        run = RunRecord(
-            run_id=run_id,
-            session_id=session.session_id,
-            trigger="effect_approval",
-            status=RunStatus.RUNNING,
-            model_id=spec.model_id,
-            agent_snapshot={"id": spec.agent_id, "version": spec.agent_version},
-            workflow_snapshot={
-                "id": spec.workflow_id,
-                "version": spec.workflow_version,
-            },
-            prompt_snapshot={"version": spec.prompt_version},
-            toolset_snapshot={"names": spec.tool_names},
-            policy_snapshot={"version": spec.policy_version},
-            started_at=now,
-            completed_at=None,
-        )
-        if not await self._store.claim_run(
-            run, expected_session_revision=session.revision
-        ):
-            raise RuntimeError(
-                "Session already has an active Run or its revision is stale"
-            )
-        claimed = await self._store.get_session(session.session_id)
-        assert claimed is not None
-        context = self._context_factory(
-            actor_id, spec, session.session_id, claimed.revision, run_id
-        )
-        context.workspace_root = session.workspace_root
-        self._active_runs.register(
-            session.session_id, run_id, actor_id, context.cancellation
-        )
-        state = FleetOpsAgentState(
-            query=str(plan.validated_arguments.get("goal", plan.tool_name)),
-            environment_id=session.environment_id,
-            messages=_llm_messages(
-                await self._store.list_messages(session.session_id)
-            ),
-            workspace_root=session.workspace_root,
-            awaiting_approval=ApprovalRequest(plan=plan, subject=plan.subject),
-        )
-        try:
-            outcome = await self._agent.resume_authorized_plan(
-                state, approval, authorization, context
-            )
-            finished = replace(
-                run,
-                status=RunStatus.COMPLETED,
-                completed_at=datetime.now(timezone.utc),
-                llm_calls=outcome.budget.llm_calls,
-                tool_calls=outcome.budget.tool_calls,
-                input_tokens=context.usage.input_tokens,
-                output_tokens=context.usage.output_tokens,
-                cached_tokens=context.usage.cached_tokens,
-                llm_latency_ms=context.usage.llm_latency_ms,
-                tool_latency_ms=context.usage.tool_latency_ms,
-            )
-            if not await self._store.finish_run(finished):
-                raise RuntimeError("Run terminal state could not be committed")
-            self._active_runs.unregister(session.session_id, run_id)
-        except BaseException:
-            cancelled = context.cancellation.is_cancelled
-            await self._store.finish_run(
-                replace(
-                    run,
-                    status=(
-                        RunStatus.CANCELLED
-                        if cancelled
-                        else RunStatus.INTERRUPTED
-                    ),
-                    completed_at=datetime.now(timezone.utc),
-                    cancel_reason="user_requested" if cancelled else None,
-                )
-            )
-            if cancelled:
-                await self._append_cancelled_assistant_message(
-                    session.session_id, run_id
-                )
-            self._active_runs.unregister(session.session_id, run_id)
-            await self._restore_open_session(session.session_id)
-            raise
-        current = await self._store.get_session(session.session_id)
-        assert current is not None
-        updated = replace(
-            current,
-            status=SessionStatus.OPEN,
-            phase=_response_phase(outcome.state.response),
             revision=current.revision + 1,
             updated_at=datetime.now(timezone.utc),
         )
@@ -328,43 +215,12 @@ class PersistentRunCoordinator:
 
 
 def _llm_messages(records: tuple[MessageRecord, ...]) -> tuple[LLMMessage, ...]:
-    tool_results: dict[str, list[int]] = {}
-    plan_call_ids: set[str] = set()
-    for index, record in enumerate(records):
-        tool_call_id = record.protocol.get("tool_call_id")
-        if isinstance(tool_call_id, str):
-            tool_results.setdefault(tool_call_id, []).append(index)
-        calls = tuple(record.protocol.get("tool_calls", ()))
-        for call in calls:
-            if isinstance(call, dict) and call.get("name") == "fleetops_present_plan":
-                call_id = call.get("id")
-                if isinstance(call_id, str):
-                    plan_call_ids.add(call_id)
-    resumed_results = {
-        call_id: positions[-1]
-        for call_id, positions in tool_results.items()
-        if len(positions) > 1
-    }
     result = []
-    for index, record in enumerate(records):
+    for record in records:
         if record.kind is MessageKind.COMPACTION:
             continue
         calls = tuple(record.protocol.get("tool_calls", ()))
         tool_call_id = record.protocol.get("tool_call_id")
-        if (
-            isinstance(tool_call_id, str)
-            and tool_call_id in resumed_results
-            and index != resumed_results[tool_call_id]
-        ):
-            continue
-        if isinstance(tool_call_id, str) and tool_call_id in plan_call_ids:
-            continue
-        if calls and all(
-            isinstance(call, dict)
-            and call.get("name") == "fleetops_present_plan"
-            for call in calls
-        ):
-            continue
         result.append(
             LLMMessage(
                 role=LLMRole(record.role.value),
@@ -379,8 +235,8 @@ def _llm_messages(records: tuple[MessageRecord, ...]) -> tuple[LLMMessage, ...]:
 def _response_phase(response) -> SessionPhase:
     if response is None:
         return SessionPhase.DISCUSSION
-    return {
-        "needs_plan_approval": SessionPhase.AWAITING_PLAN_APPROVAL,
-        "needs_approval": SessionPhase.AWAITING_EFFECT_APPROVAL,
-        "needs_user_input": SessionPhase.AWAITING_USER_INPUT,
-    }.get(response.status.value, SessionPhase.DISCUSSION)
+    return (
+        SessionPhase.AWAITING_INTERACTION
+        if response.status.value in {"needs_approval", "needs_user_input"}
+        else SessionPhase.DISCUSSION
+    )

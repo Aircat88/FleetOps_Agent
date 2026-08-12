@@ -10,10 +10,11 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
+import shutil
 from threading import RLock
 from typing import Any, Iterator
+from uuid import uuid4
 
-from pydantic import TypeAdapter
 
 from fleetops.application.ports.artifact import ArtifactMetadata, RedactionClass
 
@@ -31,24 +32,29 @@ from fleetops.agents.fleetops.session_store import (
     SessionUsage,
     TERMINAL_RUN_STATUSES,
 )
+from fleetops.agents.fleetops.plan import (
+    PersistedTaskRecord,
+    UpdateTaskRecordInput,
+)
 from fleetops.agents.fleetops.tool_calls import (
+    DispatchPhase,
     TERMINAL_TOOL_CALL_STATUSES,
     ToolCallRecord,
     ToolCallStatus,
     require_tool_call_transition,
 )
-from fleetops.agents.fleetops.plan import TaskPlan, TaskPlanDecision, TaskPlanStatus
-from fleetops.application.services.action_plan_service import (
-    ActionPlan,
-    ApprovalRecord,
-    ApprovalSubject,
-    ExecutionAuthorization,
+from fleetops.application.services.interaction_service import InteractionRequest
+from fleetops.application.services.prepared_action_service import (
+    GovernanceDecision,
+    PreparedAction,
+    ReusableGrant,
+    SingleUseAuthorization,
 )
-from fleetops.application.services.approval_service import PersistedApprovalState
+from fleetops.application.services.verification_service import VerificationFact
+from fleetops.tools.core.types import ToolReceipt
 
 
-SCHEMA_VERSION = 5
-_APPROVAL_SUBJECT_ADAPTER = TypeAdapter(ApprovalSubject)
+SCHEMA_VERSION = 6
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -71,6 +77,9 @@ class SQLiteSessionStore:
         return None
 
     def _initialize_sync(self) -> None:
+        version = self._schema_version_sync()
+        if version == 5:
+            self.create_migration_backup()
         with self._thread_lock, self._transaction() as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS schema_meta "
@@ -88,6 +97,7 @@ class SQLiteSessionStore:
                 self._migration_3,
                 self._migration_4,
                 self._migration_5,
+                self._migration_6,
             )
             for next_version in range(version + 1, SCHEMA_VERSION + 1):
                 migrations[next_version - 1](connection)
@@ -95,6 +105,26 @@ class SQLiteSessionStore:
                     "INSERT INTO schema_meta(version, applied_at) VALUES (?, ?)",
                     (next_version, _dump_datetime(datetime.now(timezone.utc))),
                 )
+            self._ensure_phase6_tables(connection)
+
+    @staticmethod
+    def _ensure_phase6_tables(connection: sqlite3.Connection) -> None:
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS receipts (
+                receipt_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                prepared_action_id TEXT NOT NULL REFERENCES prepared_actions(action_id) ON DELETE CASCADE,
+                prepared_action_hash TEXT NOT NULL,
+                source_call_id TEXT NOT NULL,
+                dispatch_token TEXT NOT NULL,
+                receipt_json TEXT NOT NULL,
+                committed_at TEXT NOT NULL,
+                UNIQUE(session_id, source_call_id),
+                UNIQUE(session_id, dispatch_token)
+            );
+            """
+        )
 
     @staticmethod
     def _migration_1(connection: sqlite3.Connection) -> None:
@@ -290,6 +320,189 @@ class SQLiteSessionStore:
             ALTER TABLE runs ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0;
             """
         )
+
+    @staticmethod
+    def _migration_6(connection: sqlite3.Connection) -> None:
+        SQLiteSessionStore._validate_v5_for_migration(connection)
+        connection.executescript(
+            """
+            ALTER TABLE task_plans RENAME TO legacy_task_plans;
+            ALTER TABLE action_plans RENAME TO legacy_action_plans;
+
+            ALTER TABLE tool_calls ADD COLUMN root_user_message_id TEXT;
+            ALTER TABLE tool_calls ADD COLUMN dispatch_phase TEXT;
+            ALTER TABLE tool_calls ADD COLUMN dispatch_token TEXT;
+            ALTER TABLE tool_calls ADD COLUMN prepared_action_id TEXT;
+            ALTER TABLE tool_calls ADD COLUMN prepared_action_hash TEXT;
+            ALTER TABLE tool_calls ADD COLUMN interaction_id TEXT;
+            ALTER TABLE tool_calls ADD COLUMN receipt_id TEXT;
+            ALTER TABLE tool_calls ADD COLUMN verification_fact_ids_json TEXT;
+
+            CREATE TABLE prepared_actions (
+                action_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                source_call_id TEXT NOT NULL,
+                action_hash TEXT NOT NULL,
+                status TEXT NOT NULL,
+                action_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(session_id, source_call_id),
+                UNIQUE(session_id, action_hash)
+            );
+            CREATE TABLE governance_decisions (
+                decision_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                prepared_action_id TEXT NOT NULL REFERENCES prepared_actions(action_id) ON DELETE CASCADE,
+                prepared_action_hash TEXT NOT NULL,
+                disposition TEXT NOT NULL,
+                decision_json TEXT NOT NULL,
+                evaluated_at TEXT NOT NULL
+            );
+            CREATE TABLE interactions (
+                interaction_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                source_call_id TEXT,
+                prepared_action_id TEXT REFERENCES prepared_actions(action_id) ON DELETE CASCADE,
+                prepared_action_hash TEXT,
+                kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                interaction_json TEXT NOT NULL,
+                expires_at TEXT,
+                record_revision INTEGER NOT NULL CHECK(record_revision >= 1)
+            );
+            CREATE UNIQUE INDEX one_pending_interaction_per_session
+                ON interactions(session_id) WHERE status='pending';
+            CREATE TABLE verification_facts (
+                fact_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                prepared_action_id TEXT NOT NULL REFERENCES prepared_actions(action_id) ON DELETE CASCADE,
+                prepared_action_hash TEXT NOT NULL,
+                source_call_id TEXT NOT NULL,
+                disposition TEXT NOT NULL,
+                fact_json TEXT NOT NULL,
+                observed_at TEXT NOT NULL
+            );
+            CREATE TABLE receipts (
+                receipt_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                prepared_action_id TEXT NOT NULL REFERENCES prepared_actions(action_id) ON DELETE CASCADE,
+                prepared_action_hash TEXT NOT NULL,
+                source_call_id TEXT NOT NULL,
+                dispatch_token TEXT NOT NULL,
+                receipt_json TEXT NOT NULL,
+                committed_at TEXT NOT NULL,
+                UNIQUE(session_id, source_call_id),
+                UNIQUE(session_id, dispatch_token)
+            );
+            CREATE TABLE task_records (
+                task_record_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                root_user_message_id TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                record_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(session_id, root_user_message_id, revision)
+            );
+
+            UPDATE tool_calls SET
+                root_user_message_id=source_message_id,
+                status=CASE
+                    WHEN status='running' AND dispatch_started=1 AND effect_kind NOT IN ('none','read') THEN 'unknown'
+                    WHEN status IN ('pending','running') THEN 'interrupted'
+                    WHEN status='completed' THEN 'succeeded'
+                    WHEN status='error' THEN 'failed'
+                    ELSE status
+                END,
+                dispatch_phase=CASE
+                    WHEN dispatch_started=1 THEN 'adapter_started' ELSE 'not_claimed' END,
+                dispatch_token=CASE
+                    WHEN dispatch_started=1 THEN 'migration-' || part_id ELSE NULL END,
+                verification_fact_ids_json='[]',
+                error_json=CASE
+                    WHEN status='pending' AND task_plan_id IS NOT NULL THEN
+                        '{"code":"migration_task_plan_retired","safe_message":"Legacy TaskPlan authorization was retired during migration"}'
+                    WHEN status IN ('pending','running') THEN
+                        '{"code":"migration_incomplete_call","safe_message":"Incomplete legacy call was closed during migration"}'
+                    ELSE error_json
+                END,
+                completed_at=CASE
+                    WHEN status IN ('pending','running') THEN CURRENT_TIMESTAMP ELSE completed_at END,
+                record_revision=record_revision + CASE
+                    WHEN status IN ('pending','running') THEN 1 ELSE 0 END;
+
+            UPDATE authorizations
+            SET status='revoked'
+            WHERE status IN ('active','consumed');
+            UPDATE reusable_grants
+            SET status='revoked', revoked_at=COALESCE(revoked_at, CURRENT_TIMESTAMP)
+            WHERE status!='revoked';
+            UPDATE sessions
+            SET phase='discussion', status=CASE WHEN status='running' THEN 'open' ELSE status END,
+                revision=revision+1, updated_at=CURRENT_TIMESTAMP
+            WHERE phase IN ('awaiting_plan_approval','awaiting_effect_approval') OR status='running';
+            """
+        )
+
+    @staticmethod
+    def _validate_v5_for_migration(connection: sqlite3.Connection) -> None:
+        duplicate = connection.execute(
+            """SELECT session_id, source_call_id, COUNT(*) AS count
+            FROM tool_calls GROUP BY session_id, source_call_id HAVING count > 1 LIMIT 1"""
+        ).fetchone()
+        if duplicate is not None:
+            raise SessionStoreSchemaError("v5 contains duplicate ToolCall identity")
+        missing = connection.execute(
+            """SELECT tc.part_id FROM tool_calls AS tc
+            LEFT JOIN action_plans AS ap ON ap.action_plan_id=tc.action_plan_id
+            WHERE tc.action_plan_id IS NOT NULL AND ap.action_plan_id IS NULL LIMIT 1"""
+        ).fetchone()
+        if missing is not None:
+            raise SessionStoreSchemaError("v5 ToolCall references a missing ActionPlan")
+        for row in connection.execute("SELECT plan_json FROM action_plans"):
+            try:
+                value = json.loads(row["plan_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise SessionStoreSchemaError("v5 ActionPlan JSON is invalid") from exc
+            if not isinstance(value, dict):
+                raise SessionStoreSchemaError("v5 ActionPlan JSON must be an object")
+
+    def create_migration_backup(self, destination: Path | None = None) -> Path:
+        version = self._schema_version_sync()
+        if version <= 0:
+            raise SessionStoreSchemaError("cannot back up an uninitialized database")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        target = destination or self.path.with_name(
+            f"{self.path.name}.schema-v{version}.{timestamp}.backup"
+        )
+        target = Path(target).expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.path) as source, sqlite3.connect(target) as backup:
+            source.backup(backup)
+        return target
+
+    def restore_migration_backup(self, backup: Path) -> None:
+        source = Path(backup).expanduser().resolve()
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        if source == self.path:
+            raise ValueError("backup and active database paths must differ")
+        temporary = self.path.with_suffix(self.path.suffix + ".restore")
+        with sqlite3.connect(source) as backup, sqlite3.connect(temporary) as target:
+            backup.backup(target)
+        shutil.move(str(temporary), str(self.path))
+
+    def _schema_version_sync(self) -> int:
+        if not self.path.exists():
+            return 0
+        with sqlite3.connect(self.path) as connection:
+            row = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_meta'"
+            ).fetchone()
+            if row is None:
+                return 0
+            value = connection.execute("SELECT MAX(version) FROM schema_meta").fetchone()[0]
+            return int(value or 0)
 
     async def create_session(self, record: SessionRecord) -> None:
         await self._write(self._create_session_sync, record)
@@ -492,7 +705,15 @@ class SQLiteSessionStore:
             )
             for call in tool_calls:
                 connection.execute(
-                    "INSERT INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    """INSERT INTO tool_calls(
+                    part_id, session_id, source_run_id, source_message_id,
+                    root_user_message_id, source_call_id, tool_name, arguments_json,
+                    arguments_digest, status, effect_kind, dispatch_phase, dispatch_token,
+                    operation_run_id, operation_call_id, prepared_action_id,
+                    prepared_action_hash, interaction_id, approval_id, authorization_id,
+                    grant_id, receipt_id, verification_fact_ids_json, result_json, error_json,
+                    artifact_ids_json, created_at, started_at, completed_at, record_revision
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     _tool_call_values(call),
                 )
 
@@ -517,6 +738,94 @@ class SQLiteSessionStore:
             ).fetchall()
         return tuple(_tool_call_from_row(row) for row in rows)
 
+    async def update_task_record(
+        self,
+        session_id: str,
+        root_user_message_id: str,
+        content: UpdateTaskRecordInput,
+    ) -> PersistedTaskRecord:
+        return await self._write(
+            self._update_task_record_sync,
+            session_id,
+            root_user_message_id,
+            content,
+        )
+
+    def _update_task_record_sync(
+        self,
+        session_id: str,
+        root_user_message_id: str,
+        content: UpdateTaskRecordInput,
+    ) -> PersistedTaskRecord:
+        now = datetime.now(timezone.utc)
+        with self._transaction() as connection:
+            root = connection.execute(
+                """SELECT 1 FROM messages
+                WHERE message_id=? AND session_id=? AND role='user'""",
+                (root_user_message_id, session_id),
+            ).fetchone()
+            if root is None:
+                raise ValueError("TaskRecord root user message is not authoritative")
+            latest = connection.execute(
+                """SELECT record_json FROM task_records
+                WHERE session_id=? AND root_user_message_id=?
+                ORDER BY revision DESC LIMIT 1""",
+                (session_id, root_user_message_id),
+            ).fetchone()
+            previous = (
+                PersistedTaskRecord.model_validate_json(latest["record_json"])
+                if latest is not None
+                else None
+            )
+            record = PersistedTaskRecord(
+                task_record_id=f"task-record-{uuid4().hex}",
+                session_id=session_id,
+                root_user_message_id=root_user_message_id,
+                revision=(previous.revision + 1 if previous is not None else 1),
+                created_at=(previous.created_at if previous is not None else now),
+                updated_at=now,
+                content=content,
+            )
+            connection.execute(
+                """INSERT INTO task_records
+                (task_record_id,session_id,root_user_message_id,revision,
+                 record_json,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?)""",
+                (
+                    record.task_record_id,
+                    record.session_id,
+                    record.root_user_message_id,
+                    record.revision,
+                    record.model_dump_json(),
+                    _dump_datetime(record.created_at),
+                    _dump_datetime(record.updated_at),
+                ),
+            )
+        return record
+
+    async def get_latest_task_record(
+        self, session_id: str, root_user_message_id: str
+    ) -> PersistedTaskRecord | None:
+        return await self._read(
+            self._get_latest_task_record_sync, session_id, root_user_message_id
+        )
+
+    def _get_latest_task_record_sync(
+        self, session_id: str, root_user_message_id: str
+    ) -> PersistedTaskRecord | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """SELECT record_json FROM task_records
+                WHERE session_id=? AND root_user_message_id=?
+                ORDER BY revision DESC LIMIT 1""",
+                (session_id, root_user_message_id),
+            ).fetchone()
+        return (
+            PersistedTaskRecord.model_validate_json(row["record_json"])
+            if row is not None
+            else None
+        )
+
     async def transition_tool_call(
         self,
         part_id: str,
@@ -538,23 +847,26 @@ class SQLiteSessionStore:
             raise ValueError("replacement ToolCall identity does not match")
         with self._transaction() as connection:
             result = connection.execute(
-                """UPDATE tool_calls SET status=?, dispatch_started=?, operation_run_id=?,
-                operation_call_id=?, task_plan_id=?, task_plan_revision=?, action_plan_id=?,
-                action_plan_hash=?, approval_id=?, authorization_id=?, grant_id=?, result_json=?,
+                """UPDATE tool_calls SET status=?, dispatch_phase=?, dispatch_token=?,
+                operation_run_id=?, operation_call_id=?, prepared_action_id=?,
+                prepared_action_hash=?, interaction_id=?, approval_id=?, authorization_id=?,
+                grant_id=?, receipt_id=?, verification_fact_ids_json=?, result_json=?,
                 error_json=?, artifact_ids_json=?, started_at=?, completed_at=?, record_revision=?
                 WHERE part_id=? AND status=? AND record_revision=?""",
                 (
                     replacement.status.value,
-                    int(replacement.dispatch_started),
+                    replacement.dispatch_phase.value,
+                    replacement.dispatch_token,
                     replacement.operation_run_id,
                     replacement.operation_call_id,
-                    replacement.task_plan_id,
-                    replacement.task_plan_revision,
-                    replacement.action_plan_id,
-                    replacement.action_plan_hash,
+                    replacement.prepared_action_id,
+                    replacement.prepared_action_hash,
+                    replacement.interaction_id,
                     replacement.approval_id,
                     replacement.authorization_id,
                     replacement.grant_id,
+                    replacement.receipt_id,
+                    _dump_json(replacement.verification_fact_ids),
                     _dump_optional_json(replacement.result),
                     _dump_optional_json(replacement.error),
                     _dump_json(replacement.artifact_ids),
@@ -568,6 +880,310 @@ class SQLiteSessionStore:
             )
             return result.rowcount == 1
 
+    async def save_prepared_action(self, action: PreparedAction) -> None:
+        await self._write(self._save_prepared_action_sync, action)
+
+    def _save_prepared_action_sync(self, action: PreparedAction) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO prepared_actions
+                (action_id,session_id,source_call_id,action_hash,status,action_json,created_at)
+                VALUES (?,?,?,?,?,?,?)""",
+                (action.action_id, action.session_id, action.source_call_id,
+                 action.action_hash, "prepared", action.model_dump_json(),
+                 _dump_datetime(action.created_at)),
+            )
+
+    async def get_prepared_action(self, action_id: str) -> PreparedAction | None:
+        return await self._read(self._get_prepared_action_sync, action_id)
+
+    def _get_prepared_action_sync(self, action_id: str) -> PreparedAction | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT action_json FROM prepared_actions WHERE action_id=?", (action_id,)
+            ).fetchone()
+        return PreparedAction.model_validate_json(row["action_json"]) if row else None
+
+    async def save_governance_decision(
+        self, session_id: str, decision: GovernanceDecision
+    ) -> None:
+        await self._write(self._save_governance_decision_sync, session_id, decision)
+
+    def _save_governance_decision_sync(
+        self, session_id: str, decision: GovernanceDecision
+    ) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO governance_decisions
+                (decision_id,session_id,prepared_action_id,prepared_action_hash,
+                 disposition,decision_json,evaluated_at) VALUES (?,?,?,?,?,?,?)""",
+                (decision.decision_id, session_id, decision.prepared_action_id,
+                 decision.prepared_action_hash, decision.disposition,
+                 decision.model_dump_json(), _dump_datetime(decision.evaluated_at)),
+            )
+
+    async def save_authorization(
+        self, authorization: SingleUseAuthorization
+    ) -> None:
+        await self._write(self._save_authorization_sync, authorization)
+
+    def _save_authorization_sync(
+        self, authorization: SingleUseAuthorization
+    ) -> None:
+        with self._transaction() as connection:
+            existing = connection.execute(
+                "SELECT authorization_json FROM authorizations WHERE authorization_id=?",
+                (authorization.authorization_id,),
+            ).fetchone()
+            if existing is not None:
+                persisted = SingleUseAuthorization.model_validate_json(
+                    existing["authorization_json"]
+                )
+                if persisted.model_copy(update={"consumed_at": None}) != authorization:
+                    raise ValueError("authorization identity already binds different facts")
+                return
+            connection.execute(
+                """INSERT INTO authorizations
+                (authorization_id,session_id,approval_id,action_plan_id,subject_digest,
+                 max_uses,used_count,expires_at,status,created_at,authorization_json)
+                VALUES (?,?,?,?,?,1,0,?,'active',?,?)""",
+                (
+                    authorization.authorization_id,
+                    authorization.session_id,
+                    authorization.interaction_id,
+                    authorization.prepared_action_id,
+                    authorization.prepared_action_hash,
+                    _dump_datetime(authorization.expires_at),
+                    _dump_datetime(authorization.issued_at),
+                    authorization.model_dump_json(),
+                ),
+            )
+
+    async def save_reusable_grant(self, grant: ReusableGrant) -> None:
+        await self._write(self._save_reusable_grant_sync, grant)
+
+    def _save_reusable_grant_sync(self, grant: ReusableGrant) -> None:
+        with self._transaction() as connection:
+            existing = connection.execute(
+                "SELECT rule_json FROM reusable_grants WHERE grant_id=?",
+                (grant.grant_id,),
+            ).fetchone()
+            if existing is not None:
+                if ReusableGrant.model_validate_json(existing["rule_json"]) != grant:
+                    raise ValueError("reusable grant identity already binds different facts")
+                return
+            connection.execute(
+                """INSERT INTO reusable_grants
+                (grant_id,session_id,rule_json,scope_revision,config_revision,
+                 status,created_at,revoked_at) VALUES (?,?,?,?,?,'active',?,NULL)""",
+                (
+                    grant.grant_id,
+                    grant.session_id,
+                    grant.model_dump_json(),
+                    grant.session_scope_revision,
+                    grant.config_revision,
+                    _dump_datetime(grant.created_at),
+                ),
+            )
+
+    async def list_reusable_grants(
+        self, session_id: str
+    ) -> tuple[ReusableGrant, ...]:
+        return await self._read(self._list_reusable_grants_sync, session_id)
+
+    def _list_reusable_grants_sync(
+        self, session_id: str
+    ) -> tuple[ReusableGrant, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT rule_json FROM reusable_grants
+                WHERE session_id=? AND status='active' ORDER BY created_at,grant_id""",
+                (session_id,),
+            ).fetchall()
+        return tuple(ReusableGrant.model_validate_json(row["rule_json"]) for row in rows)
+
+    async def revoke_reusable_grants(
+        self, session_id: str, *, revoked_at: datetime
+    ) -> int:
+        return await self._write(
+            self._revoke_reusable_grants_sync, session_id, revoked_at
+        )
+
+    def _revoke_reusable_grants_sync(
+        self, session_id: str, revoked_at: datetime
+    ) -> int:
+        with self._transaction() as connection:
+            rows = connection.execute(
+                """SELECT grant_id,rule_json FROM reusable_grants
+                WHERE session_id=? AND status='active'""",
+                (session_id,),
+            ).fetchall()
+            for row in rows:
+                grant = ReusableGrant.model_validate_json(row["rule_json"]).model_copy(
+                    update={"revoked_at": revoked_at}
+                )
+                connection.execute(
+                    """UPDATE reusable_grants
+                    SET status='revoked',revoked_at=?,rule_json=? WHERE grant_id=?""",
+                    (
+                        _dump_datetime(revoked_at),
+                        grant.model_dump_json(),
+                        row["grant_id"],
+                    ),
+                )
+            return len(rows)
+
+    async def save_interaction(self, request: InteractionRequest) -> None:
+        await self._write(self._save_interaction_sync, request)
+
+    def _save_interaction_sync(self, request: InteractionRequest) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO interactions
+                (interaction_id,session_id,source_call_id,prepared_action_id,
+                 prepared_action_hash,kind,status,interaction_json,expires_at,record_revision)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (request.interaction_id, request.session_id, request.source_call_id,
+                 request.prepared_action_id, request.prepared_action_hash,
+                 request.kind.value, request.status.value, request.model_dump_json(),
+                 _dump_optional_datetime(request.expires_at), request.record_revision),
+            )
+
+    async def get_interaction(self, interaction_id: str) -> InteractionRequest | None:
+        return await self._read(self._get_interaction_sync, interaction_id)
+
+    def _get_interaction_sync(self, interaction_id: str) -> InteractionRequest | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT interaction_json FROM interactions WHERE interaction_id=?",
+                (interaction_id,),
+            ).fetchone()
+        return InteractionRequest.model_validate_json(row["interaction_json"]) if row else None
+
+    async def list_interactions(self, session_id: str) -> tuple[InteractionRequest, ...]:
+        return await self._read(self._list_interactions_sync, session_id)
+
+    def _list_interactions_sync(self, session_id: str) -> tuple[InteractionRequest, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT interaction_json FROM interactions WHERE session_id=? ORDER BY rowid",
+                (session_id,),
+            ).fetchall()
+        return tuple(InteractionRequest.model_validate_json(row["interaction_json"]) for row in rows)
+
+    async def get_pending_interaction(self, session_id: str) -> InteractionRequest | None:
+        return await self._read(self._get_pending_interaction_sync, session_id)
+
+    def _get_pending_interaction_sync(self, session_id: str) -> InteractionRequest | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """SELECT interaction_json FROM interactions
+                WHERE session_id=? AND (
+                    status='pending'
+                    OR (status='approved' AND EXISTS (
+                        SELECT 1 FROM tool_calls tc
+                        WHERE tc.interaction_id=interactions.interaction_id
+                        AND (
+                            tc.status='awaiting_interaction'
+                            OR (tc.status='running' AND tc.dispatch_phase='claimed')
+                        )
+                    ))
+                ) ORDER BY rowid DESC LIMIT 1""",
+                (session_id,),
+            ).fetchone()
+        return InteractionRequest.model_validate_json(row["interaction_json"]) if row else None
+
+    async def compare_and_set_interaction(
+        self, replacement: InteractionRequest, *, expected_record_revision: int
+    ) -> bool:
+        return await self._write(
+            self._compare_and_set_interaction_sync, replacement, expected_record_revision
+        )
+
+    def _compare_and_set_interaction_sync(
+        self, replacement: InteractionRequest, expected_record_revision: int
+    ) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE interactions SET status=?,interaction_json=?,expires_at=?,
+                record_revision=? WHERE interaction_id=? AND status='pending'
+                AND record_revision=?""",
+                (replacement.status.value, replacement.model_dump_json(),
+                 _dump_optional_datetime(replacement.expires_at), replacement.record_revision,
+                 replacement.interaction_id, expected_record_revision),
+            )
+            return result.rowcount == 1
+
+    async def save_verification_fact(
+        self, session_id: str, fact: VerificationFact
+    ) -> None:
+        await self._write(self._save_verification_fact_sync, session_id, fact)
+
+    def _save_verification_fact_sync(
+        self, session_id: str, fact: VerificationFact
+    ) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO verification_facts
+                (fact_id,session_id,prepared_action_id,prepared_action_hash,source_call_id,
+                 disposition,fact_json,observed_at) VALUES (?,?,?,?,?,?,?,?)""",
+                (fact.fact_id, session_id, fact.prepared_action_id,
+                 fact.prepared_action_hash, fact.source_call_id, fact.disposition.value,
+                 fact.model_dump_json(), _dump_datetime(fact.observed_at)),
+            )
+
+    async def list_verification_facts(
+        self, session_id: str
+    ) -> tuple[VerificationFact, ...]:
+        return await self._read(self._list_verification_facts_sync, session_id)
+
+    def _list_verification_facts_sync(
+        self, session_id: str
+    ) -> tuple[VerificationFact, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT fact_json FROM verification_facts WHERE session_id=? ORDER BY rowid",
+                (session_id,),
+            ).fetchall()
+        return tuple(VerificationFact.model_validate_json(row["fact_json"]) for row in rows)
+
+    async def bind_prepared_action(
+        self, session_id: str, source_call_id: str, *,
+        prepared_action_id: str, prepared_action_hash: str,
+    ) -> bool:
+        return await self._write(
+            self._bind_tool_call_sync, session_id, source_call_id,
+            "prepared_action_id=?, prepared_action_hash=?, status='preparing'",
+            (prepared_action_id, prepared_action_hash),
+        )
+
+    async def bind_interaction(
+        self, session_id: str, source_call_id: str, *, interaction_id: str,
+    ) -> bool:
+        return await self._write(
+            self._bind_tool_call_sync, session_id, source_call_id,
+            "interaction_id=?, status='awaiting_interaction'", (interaction_id,),
+        )
+
+    def _bind_tool_call_sync(
+        self, session_id: str, source_call_id: str, assignments: str,
+        values: tuple[object, ...],
+    ) -> bool:
+        with self._transaction() as connection:
+            row = connection.execute(
+                """SELECT part_id,status,record_revision FROM tool_calls
+                WHERE session_id=? AND source_call_id=? AND status IN ('proposed','preparing')
+                ORDER BY created_at DESC LIMIT 1""", (session_id, source_call_id)
+            ).fetchone()
+            if row is None:
+                return False
+            result = connection.execute(
+                f"UPDATE tool_calls SET {assignments}, record_revision=record_revision+1 "
+                "WHERE part_id=? AND status=? AND record_revision=?",
+                (*values, row["part_id"], row["status"], row["record_revision"]),
+            )
+            return result.rowcount == 1
+
     async def mark_tool_call_running(
         self,
         session_id: str,
@@ -575,6 +1191,8 @@ class SQLiteSessionStore:
         *,
         operation_run_id: str,
         operation_call_id: str,
+        dispatch_token: str,
+        grant_id: str | None = None,
     ) -> bool:
         return await self._write(
             self._mark_tool_call_running_sync,
@@ -582,6 +1200,8 @@ class SQLiteSessionStore:
             source_call_id,
             operation_run_id,
             operation_call_id,
+            dispatch_token,
+            grant_id,
         )
 
     def _mark_tool_call_running_sync(
@@ -590,38 +1210,212 @@ class SQLiteSessionStore:
         source_call_id: str,
         operation_run_id: str,
         operation_call_id: str,
+        dispatch_token: str,
+        grant_id: str | None,
     ) -> bool:
         now = datetime.now(timezone.utc)
         with self._transaction() as connection:
             row = connection.execute(
                 """SELECT * FROM tool_calls
-                WHERE session_id=? AND source_call_id=? AND status='pending'
+                WHERE session_id=? AND source_call_id=? AND status IN ('proposed','preparing','awaiting_interaction')
                 ORDER BY created_at DESC LIMIT 1""",
                 (session_id, source_call_id),
             ).fetchone()
             if row is None:
                 return False
             current = _tool_call_from_row(row)
+            preparing = (
+                current.transition(ToolCallStatus.PREPARING, now=now)
+                if current.status is ToolCallStatus.PROPOSED else current
+            )
+            replacement = preparing.transition(
+                ToolCallStatus.RUNNING,
+                now=now,
+                operation_run_id=operation_run_id,
+                operation_call_id=operation_call_id,
+                dispatch_phase=DispatchPhase.CLAIMED,
+                dispatch_token=dispatch_token,
+            )
+            result = connection.execute(
+                """UPDATE tool_calls SET status=?, dispatch_phase='claimed', dispatch_token=?,
+                operation_run_id=?, operation_call_id=?, grant_id=?, started_at=?, record_revision=?
+                WHERE part_id=? AND status=? AND record_revision=?""",
+                (
+                    replacement.status.value,
+                    dispatch_token,
+                    replacement.operation_run_id,
+                    replacement.operation_call_id,
+                    grant_id,
+                    _dump_datetime(now),
+                    replacement.record_revision,
+                    current.part_id,
+                    current.status.value,
+                    current.record_revision,
+                ),
+            )
+            return result.rowcount == 1
+
+    async def consume_authorization_and_mark_running(
+        self,
+        session_id: str,
+        source_call_id: str,
+        *,
+        authorization_id: str,
+        interaction_id: str,
+        prepared_action_id: str,
+        prepared_action_hash: str,
+        actor_id: str,
+        operation_run_id: str,
+        operation_call_id: str,
+        dispatch_token: str,
+    ) -> bool:
+        return await self._write(
+            self._consume_authorization_and_mark_running_sync,
+            session_id,
+            source_call_id,
+            authorization_id,
+            interaction_id,
+            prepared_action_id,
+            prepared_action_hash,
+            actor_id,
+            operation_run_id,
+            operation_call_id,
+            dispatch_token,
+        )
+
+    def _consume_authorization_and_mark_running_sync(
+        self,
+        session_id: str,
+        source_call_id: str,
+        authorization_id: str,
+        interaction_id: str,
+        prepared_action_id: str,
+        prepared_action_hash: str,
+        actor_id: str,
+        operation_run_id: str,
+        operation_call_id: str,
+        dispatch_token: str,
+    ) -> bool:
+        now = datetime.now(timezone.utc)
+        with self._transaction() as connection:
+            authorization_row = connection.execute(
+                """SELECT * FROM authorizations
+                WHERE authorization_id=? AND session_id=? AND approval_id=?
+                AND action_plan_id=? AND subject_digest=? AND status='active'
+                AND max_uses=1 AND used_count=0""",
+                (
+                    authorization_id,
+                    session_id,
+                    interaction_id,
+                    prepared_action_id,
+                    prepared_action_hash,
+                ),
+            ).fetchone()
+            if authorization_row is None or not authorization_row["authorization_json"]:
+                return False
+            authorization = SingleUseAuthorization.model_validate_json(
+                authorization_row["authorization_json"]
+            )
+            if (
+                authorization.session_id != session_id
+                or authorization.interaction_id != interaction_id
+                or authorization.prepared_action_id != prepared_action_id
+                or authorization.prepared_action_hash != prepared_action_hash
+                or authorization.actor_id != actor_id
+                or authorization.consumed_at is not None
+                or authorization.expires_at <= now
+            ):
+                return False
+            interaction_row = connection.execute(
+                """SELECT interaction_json FROM interactions
+                WHERE interaction_id=? AND session_id=? AND source_call_id=?
+                AND prepared_action_id=? AND prepared_action_hash=? AND status='approved'""",
+                (
+                    interaction_id,
+                    session_id,
+                    source_call_id,
+                    prepared_action_id,
+                    prepared_action_hash,
+                ),
+            ).fetchone()
+            if interaction_row is None:
+                return False
+            interaction = InteractionRequest.model_validate_json(
+                interaction_row["interaction_json"]
+            )
+            if interaction.decided_by != actor_id:
+                return False
+            call_row = connection.execute(
+                """SELECT * FROM tool_calls
+                WHERE session_id=? AND source_call_id=? AND status='awaiting_interaction'
+                AND interaction_id=? AND prepared_action_id=? AND prepared_action_hash=?
+                ORDER BY created_at DESC LIMIT 1""",
+                (
+                    session_id,
+                    source_call_id,
+                    interaction_id,
+                    prepared_action_id,
+                    prepared_action_hash,
+                ),
+            ).fetchone()
+            if call_row is None:
+                return False
+            current = _tool_call_from_row(call_row)
             replacement = current.transition(
                 ToolCallStatus.RUNNING,
                 now=now,
                 operation_run_id=operation_run_id,
                 operation_call_id=operation_call_id,
-                dispatch_started=True,
+                dispatch_phase=DispatchPhase.CLAIMED,
+                dispatch_token=dispatch_token,
             )
-            result = connection.execute(
-                """UPDATE tool_calls SET status=?, dispatch_started=1,
-                operation_run_id=?, operation_call_id=?, started_at=?, record_revision=?
-                WHERE part_id=? AND status='pending' AND record_revision=?""",
+            consumed = authorization.model_copy(update={"consumed_at": now})
+            authorization_update = connection.execute(
+                """UPDATE authorizations SET used_count=1,status='consumed',
+                authorization_json=? WHERE authorization_id=? AND status='active'
+                AND max_uses=1 AND used_count=0""",
+                (consumed.model_dump_json(), authorization_id),
+            )
+            if authorization_update.rowcount != 1:
+                return False
+            call_update = connection.execute(
+                """UPDATE tool_calls SET status='running',dispatch_phase='claimed',
+                dispatch_token=?,operation_run_id=?,operation_call_id=?,authorization_id=?,
+                approval_id=?,started_at=?,record_revision=?
+                WHERE part_id=? AND status='awaiting_interaction' AND record_revision=?""",
                 (
-                    replacement.status.value,
-                    replacement.operation_run_id,
-                    replacement.operation_call_id,
+                    dispatch_token,
+                    operation_run_id,
+                    operation_call_id,
+                    authorization_id,
+                    interaction_id,
                     _dump_datetime(now),
                     replacement.record_revision,
                     current.part_id,
                     current.record_revision,
                 ),
+            )
+            if call_update.rowcount != 1:
+                raise RuntimeError("authorization consumed without ToolCall claim")
+            return True
+
+    async def mark_adapter_started(
+        self, session_id: str, source_call_id: str, *, dispatch_token: str
+    ) -> bool:
+        return await self._write(
+            self._mark_adapter_started_sync, session_id, source_call_id, dispatch_token
+        )
+
+    def _mark_adapter_started_sync(
+        self, session_id: str, source_call_id: str, dispatch_token: str
+    ) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE tool_calls SET dispatch_phase='adapter_started',
+                record_revision=record_revision+1
+                WHERE session_id=? AND source_call_id=? AND status='running'
+                AND dispatch_phase='claimed' AND dispatch_token=?""",
+                (session_id, source_call_id, dispatch_token),
             )
             return result.rowcount == 1
 
@@ -645,6 +1439,103 @@ class SQLiteSessionStore:
             artifact_ids,
         )
 
+    async def finalize_effect_tool_call(
+        self,
+        session_id: str,
+        source_call_id: str,
+        *,
+        status: ToolCallStatus,
+        result: Mapping[str, Any] | None,
+        error: Mapping[str, Any] | None,
+        artifact_ids: tuple[str, ...],
+        receipt: ToolReceipt,
+        verification_fact: VerificationFact,
+    ) -> bool:
+        return await self._write(
+            self._finalize_effect_tool_call_sync,
+            session_id, source_call_id, status, result, error, artifact_ids,
+            receipt, verification_fact,
+        )
+
+    def _finalize_effect_tool_call_sync(
+        self,
+        session_id: str,
+        source_call_id: str,
+        status: ToolCallStatus,
+        result: Mapping[str, Any] | None,
+        error: Mapping[str, Any] | None,
+        artifact_ids: tuple[str, ...],
+        receipt: ToolReceipt,
+        verification_fact: VerificationFact,
+    ) -> bool:
+        if status not in TERMINAL_TOOL_CALL_STATUSES or status is ToolCallStatus.UNKNOWN:
+            raise ValueError("effect finalization requires a known terminal status")
+        if (
+            receipt.source_call_id != source_call_id
+            or verification_fact.source_call_id != source_call_id
+            or receipt.prepared_action_id != verification_fact.prepared_action_id
+            or receipt.prepared_action_hash != verification_fact.prepared_action_hash
+        ):
+            raise ValueError("receipt and verification identities must match")
+        now = receipt.committed_at
+        with self._transaction() as connection:
+            row = connection.execute(
+                """SELECT * FROM tool_calls WHERE session_id=? AND source_call_id=?
+                AND status='running' AND dispatch_phase='adapter_started'
+                AND dispatch_token=? ORDER BY created_at DESC LIMIT 1""",
+                (session_id, source_call_id, receipt.dispatch_token),
+            ).fetchone()
+            if row is None:
+                return False
+            current = _tool_call_from_row(row)
+            if (
+                current.prepared_action_id != receipt.prepared_action_id
+                or current.prepared_action_hash != receipt.prepared_action_hash
+            ):
+                raise ValueError("receipt does not bind the authoritative PreparedAction")
+            connection.execute(
+                """INSERT INTO receipts
+                (receipt_id,session_id,prepared_action_id,prepared_action_hash,
+                 source_call_id,dispatch_token,receipt_json,committed_at)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (receipt.receipt_id, session_id, receipt.prepared_action_id,
+                 receipt.prepared_action_hash, source_call_id, receipt.dispatch_token,
+                 receipt.model_dump_json(), _dump_datetime(now)),
+            )
+            connection.execute(
+                """INSERT INTO verification_facts
+                (fact_id,session_id,prepared_action_id,prepared_action_hash,
+                 source_call_id,disposition,fact_json,observed_at)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (verification_fact.fact_id, session_id,
+                 verification_fact.prepared_action_id,
+                 verification_fact.prepared_action_hash, source_call_id,
+                 verification_fact.disposition.value,
+                 verification_fact.model_dump_json(),
+                 _dump_datetime(verification_fact.observed_at)),
+            )
+            updated = connection.execute(
+                """UPDATE tool_calls SET status=?, dispatch_phase='receipt_committed',
+                receipt_id=?, verification_fact_ids_json=?, result_json=?, error_json=?,
+                artifact_ids_json=?, completed_at=?, record_revision=record_revision+1
+                WHERE part_id=? AND status='running' AND dispatch_phase='adapter_started'
+                AND dispatch_token=? AND record_revision=?""",
+                (status.value, receipt.receipt_id,
+                 _dump_json((verification_fact.fact_id,)),
+                 _dump_optional_json(result), _dump_optional_json(error),
+                 _dump_json(artifact_ids), _dump_datetime(now), current.part_id,
+                 receipt.dispatch_token, current.record_revision),
+            )
+            if updated.rowcount != 1:
+                raise sqlite3.IntegrityError("effect finalization CAS failed")
+            for reference in artifact_ids:
+                artifact_id = reference.removeprefix("artifact://")
+                connection.execute(
+                    "UPDATE artifacts SET tool_call_part_id=? WHERE artifact_id=? AND session_id=?",
+                    (current.part_id, artifact_id, session_id),
+                )
+            return True
+
     def _finish_tool_call_sync(
         self,
         session_id: str,
@@ -660,7 +1551,8 @@ class SQLiteSessionStore:
         with self._transaction() as connection:
             row = connection.execute(
                 """SELECT * FROM tool_calls
-                WHERE session_id=? AND source_call_id=? AND status IN ('pending','running')
+                WHERE session_id=? AND source_call_id=? AND status IN
+                ('proposed','preparing','awaiting_interaction','running')
                 ORDER BY created_at DESC LIMIT 1""",
                 (session_id, source_call_id),
             ).fetchone()
@@ -675,11 +1567,19 @@ class SQLiteSessionStore:
                 artifact_ids=artifact_ids,
             )
             updated = connection.execute(
-                """UPDATE tool_calls SET status=?, result_json=?, error_json=?,
+                """UPDATE tool_calls SET status=?, dispatch_phase=?, result_json=?, error_json=?,
                 artifact_ids_json=?, completed_at=?, record_revision=?
                 WHERE part_id=? AND status=? AND record_revision=?""",
                 (
                     replacement.status.value,
+                    (
+                        DispatchPhase.RECEIPT_COMMITTED.value
+                        if current.status is ToolCallStatus.RUNNING
+                        and current.dispatch_phase is DispatchPhase.ADAPTER_STARTED
+                        and current.effect_kind in {"none", "read"}
+                        and status is not ToolCallStatus.UNKNOWN
+                        else current.dispatch_phase.value
+                    ),
                     _dump_optional_json(replacement.result),
                     _dump_optional_json(replacement.error),
                     _dump_json(replacement.artifact_ids),
@@ -710,21 +1610,23 @@ class SQLiteSessionStore:
         recovered: list[ToolCallRecord] = []
         now = datetime.now(timezone.utc)
         with self._transaction() as connection:
+            connection.execute(
+                """UPDATE runs SET status='interrupted',completed_at=?,
+                cancel_reason='startup_recovery'
+                WHERE status IN ('pending','running')""",
+                (_dump_datetime(now),),
+            )
             rows = connection.execute(
                 """SELECT tc.* FROM tool_calls AS tc
                 JOIN sessions AS s ON s.session_id=tc.session_id
-                LEFT JOIN action_plans AS ap ON ap.action_plan_id=tc.action_plan_id
-                LEFT JOIN task_plans AS tp ON tp.plan_id=tc.task_plan_id
-                WHERE tc.status IN ('pending', 'running')
+                LEFT JOIN interactions AS i ON i.interaction_id=tc.interaction_id
+                WHERE tc.status IN ('proposed','preparing','awaiting_interaction','running')
                 AND NOT (
-                    tc.status='pending'
-                    AND s.phase='awaiting_effect_approval'
-                    AND ap.status IN ('pending', 'approved', 'executing')
+                    tc.status='awaiting_interaction' AND i.status IN ('pending','approved')
                 )
                 AND NOT (
-                    tc.status='pending'
-                    AND s.phase='awaiting_plan_approval'
-                    AND tp.status='proposed'
+                    tc.status='running' AND tc.dispatch_phase='claimed'
+                    AND i.status='approved'
                 )"""
             ).fetchall()
             for row in rows:
@@ -732,7 +1634,7 @@ class SQLiteSessionStore:
                 target = (
                     ToolCallStatus.UNKNOWN
                     if current.status is ToolCallStatus.RUNNING
-                    and current.dispatch_started
+                    and current.dispatch_phase is DispatchPhase.ADAPTER_STARTED
                     and current.effect_kind not in {"none", "read"}
                     else ToolCallStatus.INTERRUPTED
                 )
@@ -747,371 +1649,22 @@ class SQLiteSessionStore:
                     ),
                 )
                 recovered.append(replacement)
+            connection.execute(
+                """UPDATE sessions SET status='open',
+                phase=CASE WHEN EXISTS (
+                    SELECT 1 FROM tool_calls tc
+                    JOIN interactions i ON i.interaction_id=tc.interaction_id
+                    WHERE tc.session_id=sessions.session_id
+                    AND i.status IN ('pending','approved')
+                    AND (
+                        tc.status='awaiting_interaction'
+                        OR (tc.status='running' AND tc.dispatch_phase='claimed')
+                    )
+                ) THEN 'awaiting_interaction' ELSE 'discussion' END,
+                revision=revision+1,updated_at=? WHERE status='running'""",
+                (_dump_datetime(now),),
+            )
         return tuple(recovered)
-
-    async def present_task_plan(
-        self, plan: TaskPlan, *, source_run_id: str
-    ) -> TaskPlan:
-        return await self._write(
-            self._present_task_plan_sync, plan, source_run_id
-        )
-
-    def _present_task_plan_sync(
-        self, plan: TaskPlan, source_run_id: str
-    ) -> TaskPlan:
-        now = datetime.now(timezone.utc)
-        with self._transaction() as connection:
-            session = connection.execute(
-                "SELECT mode FROM sessions WHERE session_id=?", (plan.session_id,)
-            ).fetchone()
-            if session is None:
-                raise KeyError(plan.session_id)
-            pending = connection.execute(
-                """SELECT * FROM tool_calls
-                WHERE session_id=? AND source_run_id=? AND status='pending'
-                AND dispatch_started=0 AND effect_kind NOT IN ('none','read')
-                AND task_plan_id IS NULL AND action_plan_id IS NULL
-                ORDER BY created_at, part_id""",
-                (plan.session_id, source_run_id),
-            ).fetchall()
-            if len(pending) != 1:
-                raise RuntimeError(
-                    "TaskPlan must bind exactly one suspended write ToolCall"
-                )
-            mode = SessionMode(session["mode"])
-            status = TaskPlanStatus.APPROVED if mode is SessionMode.FULL_AUTO else TaskPlanStatus.PROPOSED
-            stored = plan.model_copy(
-                update={"status": status, "decided_at": (now if status is TaskPlanStatus.APPROVED else None)}
-            )
-            connection.execute(
-                "UPDATE task_plans SET status='superseded', decided_at=? "
-                "WHERE session_id=? AND status='proposed'",
-                (_dump_datetime(now), plan.session_id),
-            )
-            connection.execute(
-                "INSERT INTO task_plans VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    stored.plan_id,
-                    stored.session_id,
-                    stored.revision,
-                    stored.status.value,
-                    _dump_json(stored.model_dump(mode="json")),
-                    stored.content_hash,
-                    _dump_datetime(stored.created_at),
-                    _dump_optional_datetime(stored.decided_at),
-                ),
-            )
-            linked = connection.execute(
-                """UPDATE tool_calls SET task_plan_id=?, task_plan_revision=?,
-                record_revision=record_revision+1
-                WHERE part_id=? AND status='pending' AND dispatch_started=0
-                AND task_plan_id IS NULL AND action_plan_id IS NULL""",
-                (stored.plan_id, stored.revision, pending[0]["part_id"]),
-            )
-            if linked.rowcount != 1:
-                raise RuntimeError(
-                    "TaskPlan failed to bind its suspended write ToolCall"
-                )
-            phase = (
-                SessionPhase.EXECUTING
-                if mode is SessionMode.FULL_AUTO
-                else SessionPhase.AWAITING_PLAN_APPROVAL
-            )
-            connection.execute(
-                "UPDATE sessions SET phase=?, revision=revision+1, updated_at=? WHERE session_id=?",
-                (phase.value, _dump_datetime(now), plan.session_id),
-            )
-        return stored
-
-    async def save_action_plan(self, plan: ActionPlan) -> None:
-        await self._write(self._save_action_plan_sync, plan)
-
-    def _save_action_plan_sync(self, plan: ActionPlan) -> None:
-        with self._transaction() as connection:
-            connection.execute(
-                """INSERT INTO action_plans(
-                action_plan_id, session_id, source_tool_call_key, status,
-                plan_json, plan_hash, created_at, subject_json
-                ) VALUES (?,?,?,?,?,?,?,?)""",
-                (
-                    plan.plan_id,
-                    plan.session_id,
-                    f"{plan.source_run_id}:{plan.source_call_id}",
-                    "pending",
-                    plan.model_dump_json(),
-                    plan.action_plan_hash,
-                    _dump_datetime(plan.created_at),
-                    plan.subject.model_dump_json(),
-                ),
-            )
-            linked = connection.execute(
-                """UPDATE tool_calls SET action_plan_id=?, action_plan_hash=?,
-                record_revision=record_revision+1
-                WHERE part_id=(
-                    SELECT part_id FROM tool_calls
-                    WHERE session_id=? AND source_call_id=? AND status='pending'
-                    ORDER BY created_at DESC, part_id DESC LIMIT 1
-                ) AND status='pending' AND action_plan_id IS NULL""",
-                (
-                    plan.plan_id,
-                    plan.action_plan_hash,
-                    plan.session_id,
-                    plan.source_call_id,
-                ),
-            )
-            if linked.rowcount != 1:
-                raise RuntimeError("ActionPlan must link exactly one pending ToolCall")
-
-    async def get_action_plan(
-        self, session_id: str, plan_id: str
-    ) -> ActionPlan | None:
-        return await self._read(self._get_action_plan_sync, session_id, plan_id)
-
-    def _get_action_plan_sync(
-        self, session_id: str, plan_id: str
-    ) -> ActionPlan | None:
-        with self._connection() as connection:
-            row = connection.execute(
-                "SELECT plan_json FROM action_plans WHERE session_id=? AND action_plan_id=?",
-                (session_id, plan_id),
-            ).fetchone()
-        return ActionPlan.model_validate_json(row["plan_json"]) if row else None
-
-    async def update_action_plan(
-        self, plan: ActionPlan, *, status: str
-    ) -> bool:
-        return await self._write(self._update_action_plan_sync, plan, status)
-
-    def _update_action_plan_sync(self, plan: ActionPlan, status: str) -> bool:
-        with self._transaction() as connection:
-            result = connection.execute(
-                """UPDATE action_plans SET status=?, plan_json=?
-                WHERE action_plan_id=? AND session_id=? AND plan_hash=?""",
-                (
-                    status,
-                    plan.model_dump_json(),
-                    plan.plan_id,
-                    plan.session_id,
-                    plan.action_plan_hash,
-                ),
-            )
-            return result.rowcount == 1
-
-    async def get_action_plan_approval_state(
-        self, session_id: str, plan_id: str
-    ) -> PersistedApprovalState | None:
-        return await self._read(
-            self._get_action_plan_approval_state_sync, session_id, plan_id
-        )
-
-    def _get_action_plan_approval_state_sync(
-        self, session_id: str, plan_id: str
-    ) -> PersistedApprovalState | None:
-        with self._connection() as connection:
-            row = connection.execute(
-                """SELECT ap.status, ap.plan_json, ap.subject_json,
-                ap.approval_json, a.authorization_json
-                FROM action_plans AS ap
-                LEFT JOIN authorizations AS a
-                  ON a.action_plan_id=ap.action_plan_id
-                WHERE ap.session_id=? AND ap.action_plan_id=?""",
-                (session_id, plan_id),
-            ).fetchone()
-        if row is None:
-            return None
-        plan = ActionPlan.model_validate_json(row["plan_json"])
-        subject = (
-            _APPROVAL_SUBJECT_ADAPTER.validate_json(row["subject_json"])
-            if row["subject_json"]
-            else plan.subject
-        )
-        return PersistedApprovalState(
-            status=row["status"],
-            subject=subject,
-            approval=(
-                ApprovalRecord.model_validate_json(row["approval_json"])
-                if row["approval_json"]
-                else None
-            ),
-            authorization=(
-                ExecutionAuthorization.model_validate_json(
-                    row["authorization_json"]
-                )
-                if row["authorization_json"]
-                else None
-            ),
-        )
-
-    async def get_pending_action_plan(
-        self, session_id: str
-    ) -> tuple[ActionPlan, PersistedApprovalState] | None:
-        return await self._read(self._get_pending_action_plan_sync, session_id)
-
-    def _get_pending_action_plan_sync(
-        self, session_id: str
-    ) -> tuple[ActionPlan, PersistedApprovalState] | None:
-        with self._connection() as connection:
-            row = connection.execute(
-                """SELECT action_plan_id, plan_json FROM action_plans
-                WHERE session_id=? AND status IN ('pending','approved','executing')
-                ORDER BY created_at DESC LIMIT 1""",
-                (session_id,),
-            ).fetchone()
-        if row is None:
-            return None
-        plan = ActionPlan.model_validate_json(row["plan_json"])
-        state = self._get_action_plan_approval_state_sync(
-            session_id, row["action_plan_id"]
-        )
-        assert state is not None
-        return plan, state
-
-    async def save_action_step_subject(
-        self, plan: ActionPlan, subject: ApprovalSubject
-    ) -> bool:
-        return await self._write(
-            self._save_action_step_subject_sync, plan, subject
-        )
-
-    def _save_action_step_subject_sync(
-        self, plan: ActionPlan, subject: ApprovalSubject
-    ) -> bool:
-        with self._transaction() as connection:
-            result = connection.execute(
-                """UPDATE action_plans SET subject_json=?
-                WHERE action_plan_id=? AND session_id=? AND plan_hash=?
-                AND status='pending'""",
-                (
-                    subject.model_dump_json(),
-                    plan.plan_id,
-                    plan.session_id,
-                    plan.action_plan_hash,
-                ),
-            )
-            return result.rowcount == 1
-
-    async def save_action_plan_approval(
-        self,
-        plan: ActionPlan,
-        subject: ApprovalSubject,
-        approval: ApprovalRecord,
-        authorization: ExecutionAuthorization,
-    ) -> bool:
-        return await self._write(
-            self._save_action_plan_approval_sync,
-            plan,
-            subject,
-            approval,
-            authorization,
-        )
-
-    def _save_action_plan_approval_sync(
-        self,
-        plan: ActionPlan,
-        subject: ApprovalSubject,
-        approval: ApprovalRecord,
-        authorization: ExecutionAuthorization,
-    ) -> bool:
-        with self._transaction() as connection:
-            updated = connection.execute(
-                """UPDATE action_plans SET status='approved', subject_json=?,
-                approval_json=?, decided_at=?
-                WHERE action_plan_id=? AND session_id=? AND plan_hash=?
-                AND status='pending'""",
-                (
-                    subject.model_dump_json(),
-                    approval.model_dump_json(),
-                    _dump_datetime(approval.decided_at),
-                    plan.plan_id,
-                    plan.session_id,
-                    plan.action_plan_hash,
-                ),
-            )
-            if updated.rowcount != 1:
-                return False
-            connection.execute(
-                """INSERT INTO authorizations(
-                authorization_id, session_id, approval_id, action_plan_id,
-                subject_digest, max_uses, used_count, expires_at, status,
-                created_at, authorization_json
-                ) VALUES (?,?,?,?,?,?,0,?,'active',?,?)""",
-                (
-                    authorization.authorization_id,
-                    plan.session_id,
-                    approval.approval_id,
-                    plan.plan_id,
-                    authorization.subject_digest,
-                    authorization.max_uses,
-                    _dump_datetime(authorization.expires_at),
-                    _dump_datetime(authorization.issued_at),
-                    authorization.model_dump_json(),
-                ),
-            )
-            connection.execute(
-                """UPDATE tool_calls SET approval_id=?, authorization_id=?,
-                record_revision=record_revision+1
-                WHERE session_id=? AND action_plan_id=? AND status='pending'""",
-                (
-                    approval.approval_id,
-                    authorization.authorization_id,
-                    plan.session_id,
-                    plan.plan_id,
-                ),
-            )
-            return True
-
-    async def save_action_plan_denial(
-        self, plan: ActionPlan, approval: ApprovalRecord
-    ) -> bool:
-        return await self._write(
-            self._save_action_plan_denial_sync, plan, approval
-        )
-
-    def _save_action_plan_denial_sync(
-        self, plan: ActionPlan, approval: ApprovalRecord
-    ) -> bool:
-        with self._transaction() as connection:
-            result = connection.execute(
-                """UPDATE action_plans SET status='denied', approval_json=?,
-                decided_at=? WHERE action_plan_id=? AND session_id=?
-                AND plan_hash=? AND status='pending'""",
-                (
-                    approval.model_dump_json(),
-                    _dump_datetime(approval.decided_at),
-                    plan.plan_id,
-                    plan.session_id,
-                    plan.action_plan_hash,
-                ),
-            )
-            return result.rowcount == 1
-
-    async def consume_action_authorization(
-        self, plan: ActionPlan, authorization: ExecutionAuthorization
-    ) -> bool:
-        return await self._write(
-            self._consume_action_authorization_sync, plan, authorization
-        )
-
-    def _consume_action_authorization_sync(
-        self, plan: ActionPlan, authorization: ExecutionAuthorization
-    ) -> bool:
-        now = datetime.now(timezone.utc)
-        with self._transaction() as connection:
-            result = connection.execute(
-                """UPDATE authorizations
-                SET used_count=used_count+1, status='consumed'
-                WHERE authorization_id=? AND session_id=? AND action_plan_id=?
-                AND subject_digest=? AND status='active'
-                AND used_count < max_uses AND expires_at > ?""",
-                (
-                    authorization.authorization_id,
-                    plan.session_id,
-                    plan.plan_id,
-                    authorization.subject_digest,
-                    _dump_datetime(now),
-                ),
-            )
-            return result.rowcount == 1
 
     async def record_artifact(self, metadata: ArtifactMetadata) -> None:
         await self._write(self._record_artifact_sync, metadata)
@@ -1178,8 +1731,11 @@ class SQLiteSessionStore:
                 ("runs", "run_count"),
                 ("messages", "message_count"),
                 ("tool_calls", "tool_call_count"),
-                ("task_plans", "task_plan_count"),
-                ("action_plans", "action_plan_count"),
+                ("legacy_task_plans", "legacy_task_plan_count"),
+                ("legacy_action_plans", "legacy_action_plan_count"),
+                ("prepared_actions", "prepared_action_count"),
+                ("interactions", "interaction_count"),
+                ("task_records", "task_record_count"),
                 ("artifacts", "artifact_count"),
             ):
                 row = connection.execute(
@@ -1217,8 +1773,14 @@ class SQLiteSessionStore:
                 "runs",
                 "messages",
                 "tool_calls",
-                "task_plans",
-                "action_plans",
+                "prepared_actions",
+                "governance_decisions",
+                "interactions",
+                "verification_facts",
+                "receipts",
+                "task_records",
+                "legacy_task_plans",
+                "legacy_action_plans",
                 "authorizations",
                 "reusable_grants",
                 "artifacts",
@@ -1296,142 +1858,6 @@ class SQLiteSessionStore:
                 (_dump_datetime(now), session_id),
             )
             return True
-
-    async def get_task_plan(self, session_id: str, revision: int | None = None) -> TaskPlan | None:
-        return await self._read(self._get_task_plan_sync, session_id, revision)
-
-    def _get_task_plan_sync(self, session_id: str, revision: int | None) -> TaskPlan | None:
-        query = "SELECT plan_json FROM task_plans WHERE session_id=?"
-        values: tuple[Any, ...] = (session_id,)
-        if revision is not None:
-            query += " AND revision=?"
-            values += (revision,)
-        query += " ORDER BY revision DESC LIMIT 1"
-        with self._connection() as connection:
-            row = connection.execute(query, values).fetchone()
-        return TaskPlan.model_validate_json(row["plan_json"]) if row else None
-
-    async def get_task_plan_tool_call(
-        self, session_id: str, plan_id: str, revision: int
-    ) -> ToolCallRecord | None:
-        return await self._read(
-            self._get_task_plan_tool_call_sync,
-            session_id,
-            plan_id,
-            revision,
-        )
-
-    def _get_task_plan_tool_call_sync(
-        self, session_id: str, plan_id: str, revision: int
-    ) -> ToolCallRecord | None:
-        with self._connection() as connection:
-            rows = connection.execute(
-                """SELECT * FROM tool_calls
-                WHERE session_id=? AND task_plan_id=? AND task_plan_revision=?
-                AND status='pending' AND dispatch_started=0
-                ORDER BY created_at, part_id""",
-                (session_id, plan_id, revision),
-            ).fetchall()
-        if len(rows) > 1:
-            raise RuntimeError("TaskPlan is linked to multiple pending ToolCalls")
-        return _tool_call_from_row(rows[0]) if rows else None
-
-    async def decide_task_plan(
-        self,
-        session_id: str,
-        revision: int,
-        decision: TaskPlanDecision,
-        *,
-        expected_session_revision: int,
-    ) -> TaskPlan | None:
-        return await self._write(
-            self._decide_task_plan_sync,
-            session_id,
-            revision,
-            decision,
-            expected_session_revision,
-        )
-
-    def _decide_task_plan_sync(
-        self,
-        session_id: str,
-        revision: int,
-        decision: TaskPlanDecision,
-        expected_session_revision: int,
-    ) -> TaskPlan | None:
-        now = datetime.now(timezone.utc)
-        with self._transaction() as connection:
-            session = connection.execute(
-                "SELECT revision, phase FROM sessions WHERE session_id=?", (session_id,)
-            ).fetchone()
-            if (
-                session is None
-                or session["revision"] != expected_session_revision
-                or SessionPhase(session["phase"]) is not SessionPhase.AWAITING_PLAN_APPROVAL
-            ):
-                return None
-            row = connection.execute(
-                "SELECT * FROM task_plans WHERE session_id=? AND revision=? AND status='proposed'",
-                (session_id, revision),
-            ).fetchone()
-            if row is None:
-                return None
-            linked = connection.execute(
-                """SELECT * FROM tool_calls
-                WHERE session_id=? AND task_plan_id=? AND task_plan_revision=?
-                AND status='pending' AND dispatch_started=0""",
-                (session_id, row["plan_id"], revision),
-            ).fetchall()
-            if len(linked) != 1:
-                return None
-            status, phase, session_status = {
-                TaskPlanDecision.APPROVE: (TaskPlanStatus.APPROVED, SessionPhase.EXECUTING, SessionStatus.OPEN),
-                TaskPlanDecision.DISCUSS: (TaskPlanStatus.SUPERSEDED, SessionPhase.PLANNING, SessionStatus.OPEN),
-                TaskPlanDecision.REJECT: (TaskPlanStatus.REJECTED, SessionPhase.DISCUSSION, SessionStatus.CLOSED),
-            }[decision]
-            payload = json.loads(row["plan_json"])
-            payload.update({"status": status.value, "decided_at": _dump_datetime(now)})
-            connection.execute(
-                "UPDATE task_plans SET status=?, plan_json=?, decided_at=? WHERE plan_id=?",
-                (status.value, _dump_json(payload), _dump_datetime(now), row["plan_id"]),
-            )
-            connection.execute(
-                "UPDATE sessions SET status=?, phase=?, revision=revision+1, updated_at=? "
-                "WHERE session_id=? AND revision=?",
-                (
-                    session_status.value,
-                    phase.value,
-                    _dump_datetime(now),
-                    session_id,
-                    expected_session_revision,
-                ),
-            )
-            if decision is not TaskPlanDecision.APPROVE:
-                current = _tool_call_from_row(linked[0])
-                replacement = current.transition(
-                    ToolCallStatus.INTERRUPTED,
-                    now=now,
-                    error={
-                        "code": "task_plan_not_approved",
-                        "category": "permission",
-                        "safe_message": "TaskPlan was not approved",
-                        "retryable": decision is TaskPlanDecision.DISCUSS,
-                    },
-                )
-                connection.execute(
-                    """UPDATE tool_calls SET status=?, error_json=?, completed_at=?,
-                    record_revision=? WHERE part_id=? AND status='pending'
-                    AND record_revision=?""",
-                    (
-                        replacement.status.value,
-                        _dump_optional_json(replacement.error),
-                        _dump_datetime(now),
-                        replacement.record_revision,
-                        current.part_id,
-                        current.record_revision,
-                    ),
-                )
-        return TaskPlan.model_validate(payload)
 
     async def _read(self, function, *args):
         async with self._async_lock:
@@ -1606,11 +2032,13 @@ def _message_from_row(row: sqlite3.Row) -> MessageRecord:
 def _tool_call_values(record: ToolCallRecord) -> tuple[Any, ...]:
     return (
         record.part_id, record.session_id, record.source_run_id, record.source_message_id,
-        record.source_call_id, record.tool_name, _dump_json(record.arguments),
+        record.root_user_message_id, record.source_call_id, record.tool_name, _dump_json(record.arguments),
         record.arguments_digest, record.status.value, record.effect_kind,
-        int(record.dispatch_started), record.operation_run_id, record.operation_call_id,
-        record.task_plan_id, record.task_plan_revision, record.action_plan_id,
-        record.action_plan_hash, record.approval_id, record.authorization_id, record.grant_id,
+        record.dispatch_phase.value, record.dispatch_token,
+        record.operation_run_id, record.operation_call_id,
+        record.prepared_action_id, record.prepared_action_hash, record.interaction_id,
+        record.approval_id, record.authorization_id, record.grant_id, record.receipt_id,
+        _dump_json(record.verification_fact_ids),
         _dump_optional_json(record.result), _dump_optional_json(record.error),
         _dump_json(record.artifact_ids), _dump_datetime(record.created_at),
         _dump_optional_datetime(record.started_at), _dump_optional_datetime(record.completed_at),
@@ -1621,15 +2049,18 @@ def _tool_call_values(record: ToolCallRecord) -> tuple[Any, ...]:
 def _tool_call_from_row(row: sqlite3.Row) -> ToolCallRecord:
     return ToolCallRecord(
         part_id=row["part_id"], session_id=row["session_id"], source_run_id=row["source_run_id"],
-        source_message_id=row["source_message_id"], source_call_id=row["source_call_id"],
+        source_message_id=row["source_message_id"], root_user_message_id=row["root_user_message_id"],
+        source_call_id=row["source_call_id"],
         tool_name=row["tool_name"], arguments=json.loads(row["arguments_json"]),
         arguments_digest=row["arguments_digest"], status=ToolCallStatus(row["status"]),
-        effect_kind=row["effect_kind"], dispatch_started=bool(row["dispatch_started"]),
+        effect_kind=row["effect_kind"], dispatch_phase=DispatchPhase(row["dispatch_phase"]),
+        dispatch_token=row["dispatch_token"],
         operation_run_id=row["operation_run_id"], operation_call_id=row["operation_call_id"],
-        task_plan_id=row["task_plan_id"], task_plan_revision=row["task_plan_revision"],
-        action_plan_id=row["action_plan_id"], action_plan_hash=row["action_plan_hash"],
+        prepared_action_id=row["prepared_action_id"], prepared_action_hash=row["prepared_action_hash"],
+        interaction_id=row["interaction_id"],
         approval_id=row["approval_id"], authorization_id=row["authorization_id"],
-        grant_id=row["grant_id"],
+        grant_id=row["grant_id"], receipt_id=row["receipt_id"],
+        verification_fact_ids=tuple(json.loads(row["verification_fact_ids_json"])),
         result=(json.loads(row["result_json"]) if row["result_json"] else None),
         error=(json.loads(row["error_json"]) if row["error_json"] else None),
         artifact_ids=tuple(json.loads(row["artifact_ids_json"])),

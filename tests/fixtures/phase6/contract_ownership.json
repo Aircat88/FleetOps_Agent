@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "contracts": {
+    "PreparedAction": {
+      "owner": "fleetops.application.services.prepared_action_service",
+      "store_owner": "prepared_actions",
+      "state_owner": "ToolRuntime",
+      "model_visible": false,
+      "open_code_refs": ["tool/write.ts", "tool/edit.ts", "tool/apply_patch.ts", "tool/tool.ts::Context"],
+      "fleetops_enhancement": "canonical hash, version snapshots, durable recovery, replay and verification contracts"
+    },
+    "GovernanceDecision": {
+      "owner": "fleetops.application.ports.policy",
+      "store_owner": "governance_decisions",
+      "state_owner": "Policy evaluator",
+      "model_visible": false,
+      "open_code_refs": ["permission/index.ts"],
+      "fleetops_enhancement": "decision is immutable and bound to the PreparedAction hash"
+    },
+    "InteractionRequest": {
+      "owner": "fleetops.application.services.interaction_service",
+      "store_owner": "interactions",
+      "state_owner": "Interaction service CAS",
+      "model_visible": false,
+      "open_code_refs": ["permission/index.ts", "question/index.ts", "tool/question.ts"],
+      "fleetops_enhancement": "SQLite authority, actor/session checks, TTL, CAS, and action hash binding"
+    },
+    "ToolFailure": {
+      "owner": "fleetops.tools.core.types",
+      "store_owner": "tool_calls.error_json",
+      "state_owner": "ToolRuntime finalizer",
+      "model_visible": true,
+      "open_code_refs": ["tool/tool.ts::InvalidArgumentsError", "tool/edit.ts", "tool/write.ts"],
+      "fleetops_enhancement": "repair owner, retry policy, failed precondition, fact identity and version"
+    },
+    "RuntimeFailure": {
+      "owner": "fleetops.agent_runtime",
+      "store_owner": "runs/tool_calls correlated failure projection",
+      "state_owner": "Runtime finalizer",
+      "model_visible": "safe projection only",
+      "open_code_refs": ["session/processor.ts::halt", "session/processor.ts::cleanup"],
+      "fleetops_enhancement": "effect state and correlation ID with restricted internal diagnostics"
+    },
+    "VerificationFact": {
+      "owner": "fleetops.application.services.verification_service",
+      "store_owner": "verification_facts",
+      "state_owner": "Tool/Adapter plus deterministic aggregator",
+      "model_visible": "safe summary and references only",
+      "open_code_refs": ["session/processor.ts::step-finish", "tool/write.ts", "tool/edit.ts"],
+      "fleetops_enhancement": "durable action-bound verification with unavailable policy"
+    },
+    "CompletionProposal": {
+      "owner": "fleetops.agents.fleetops.completion",
+      "store_owner": "current root_user_message scoped completion result",
+      "state_owner": "AgentLoop semantic proposal plus CompletionGate",
+      "model_visible": true,
+      "open_code_refs": ["session/prompt.ts::createStructuredOutputTool"],
+      "fleetops_enhancement": "provider-neutral protocol and deterministic unresolved/unknown/verification gate"
+    },
+    "TaskRecord": {
+      "owner": "fleetops.agents.fleetops.plan",
+      "store_owner": "task_records",
+      "state_owner": "Runtime metadata plus model semantic content",
+      "model_visible": "semantic input only",
+      "open_code_refs": ["tool/todo.ts"],
+      "fleetops_enhancement": "durable optional record that has no authorization effect"
+    }
+  },
+  "active_v6_tables": {
+    "tool_calls": ["root_user_message_id", "record_revision", "dispatch_phase", "dispatch_token", "prepared_action_id", "interaction_id", "receipt_id", "verification_fact_ids_json"],
+    "prepared_actions": ["action_id", "session_id", "source_call_id", "action_hash", "status", "action_json", "created_at", "expires_at"],
+    "governance_decisions": ["decision_id", "prepared_action_id", "prepared_action_hash", "disposition", "decision_json", "evaluated_at"],
+    "interactions": ["interaction_id", "session_id", "source_call_id", "prepared_action_id", "prepared_action_hash", "status", "record_revision", "request_json", "created_at", "expires_at", "decided_at"],
+    "authorizations": ["authorization_id", "session_id", "prepared_action_id", "prepared_action_hash", "status", "max_uses", "used_count", "created_at", "expires_at"],
+    "verification_facts": ["fact_id", "contract_id", "prepared_action_id", "prepared_action_hash", "source_call_id", "disposition", "fact_json", "observed_at"],
+    "task_records": ["task_record_id", "session_id", "root_user_message_id", "revision", "record_json", "created_at", "updated_at"],
+    "legacy_task_plans": ["legacy_record_id", "session_id", "status", "record_json", "created_at"],
+    "legacy_action_plans": ["legacy_record_id", "session_id", "status", "record_json", "created_at"]
+  },
+  "lifecycle_windows": [
+    {"name": "proposed_before_prepare", "terminal": "interrupted", "auto_replay": true, "recovery": "new model decision"},
+    {"name": "prepare_before_action_commit", "terminal": "interrupted", "auto_replay": true, "recovery": "reprepare"},
+    {"name": "action_committed_before_approval", "terminal": "awaiting_interaction", "auto_replay": false, "recovery": "restore same interaction and action hash"},
+    {"name": "approved_before_authorization_consume", "terminal": "awaiting_interaction", "auto_replay": false, "recovery": "restore decision and recheck before dispatch"},
+    {"name": "authorization_consumed_claimed", "terminal": "running", "auto_replay": false, "recovery": "continue same claim without a new ToolCall"},
+    {"name": "adapter_started_without_receipt", "terminal": "unknown", "auto_replay": false, "recovery": "reconcile or independent investigation"},
+    {"name": "effect_confirmed_before_receipt_commit", "terminal": "unknown", "auto_replay": false, "recovery": "reconcile by idempotency key or external fact"},
+    {"name": "receipt_committed_before_projection", "terminal": "existing_terminal", "auto_replay": false, "recovery": "rebuild message and event projections"}
+  ]
+}

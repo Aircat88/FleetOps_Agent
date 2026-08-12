@@ -6,8 +6,8 @@ from fleetops.application.ports.workspace import WorkspacePort
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
-    ToolConvergenceGroup, ToolDefinition, ToolDirective, ToolEffectKind,
-    ToolExecutionContext, ToolHandlerOutcome, ToolHandlerOutput, ToolProgressKind,
+    ToolConvergenceGroup, ToolDefinition, ToolEffectKind,
+    ToolExecutionContext, ToolHandlerOutput, ToolProgressKind,
     ToolRisk, ToolStatus, ToolTargetKind,
 )
 
@@ -53,7 +53,7 @@ class ReadFileTool(FleetOpsTool):
             operation_family="workspace.read", scope_description="workspace-relative file",
         )
 
-    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutcome:
+    async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
         del context
         assert isinstance(request, ReadFileInput)
         value = await self._workspace.read(request.path, offset=request.offset, line_limit=request.line_limit, byte_limit=request.byte_limit)
@@ -62,14 +62,13 @@ class ReadFileTool(FleetOpsTool):
             encoding=value.encoding, newline=value.newline, total_lines=value.total_lines,
             next_offset=value.next_offset, truncated=value.truncated,
         )
-        return ToolHandlerOutcome(ToolHandlerOutput(
+        return ToolHandlerOutput(
             data=output.model_dump(mode="json"), model_text=value.text,
             raw_output=value.text, status=ToolStatus.SUCCESS,
-        ), ToolDirective.CONTINUE_REASONING)
+        )
 
 
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
     if dependencies.workspace is None:
         raise ValueError("workspace is not configured")
     return ReadFileTool(dependencies.workspace)
-

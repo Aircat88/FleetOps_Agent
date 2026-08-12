@@ -19,7 +19,7 @@ class ContextProjector:
         recent_plain_messages: int = 6,
         recent_tool_exchanges: int = 4,
         preserve_recent_tokens: int | None = None,
-        protected_tools: tuple[str, ...] = (),
+        protected_call_ids: tuple[str, ...] = (),
         tail_turns: int = 2,
     ) -> tuple[tuple[LLMMessage, ...], bool]:
         if self._tokens(messages) <= max_tokens:
@@ -29,7 +29,7 @@ class ContextProjector:
             block
             for block in blocks
             if any(
-                call.name in protected_tools
+                call.id in protected_call_ids
                 for call in messages[block[0]].tool_calls
             )
         }

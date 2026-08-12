@@ -9,7 +9,6 @@ from fleetops.application.services.controlled_execution_service import Controlle
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.application.ports.artifact import ArtifactStore
 from fleetops.application.ports.workspace import WorkspacePort
-from fleetops.agents.fleetops.plan import TaskPlanPresenter
 from fleetops.application.ports.web import WebPort
 
 
@@ -22,5 +21,5 @@ class ToolDependencies:
     local_deny_matcher: DenyPatternMatcher | None = None
     workspace: WorkspacePort | None = None
     artifacts: ArtifactStore | None = None
-    task_plans: TaskPlanPresenter | None = None
     web: WebPort | None = None
+    task_records: object | None = None

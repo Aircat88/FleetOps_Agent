@@ -20,11 +20,9 @@ from fleetops.tools.core.types import (
     TargetResult,
     ToolConvergenceGroup,
     ToolDefinition,
-    ToolDirective,
     ToolErrorCategory,
     ToolErrorInfo,
     ToolExecutionContext,
-    ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolRisk,
     ToolEffectKind,
@@ -140,14 +138,13 @@ class ExecuteReadOnlyCommandsTool(FleetOpsTool):
             convergence_group=ToolConvergenceGroup.REMOTE_EXECUTION,
             protocol=CapabilityProtocol.SHELL_ARGV,
             target_kind=ToolTargetKind.HOST_SET,
-            allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),
         )
 
     async def execute(
         self,
         request: BaseModel,
         context: ToolExecutionContext,
-    ) -> ToolHandlerOutcome:
+    ) -> ToolHandlerOutput:
         assert isinstance(request, ExecuteReadOnlyCommandsInput)
         if set(request.target_ids) != set(context.target_ids):
             raise ValueError("resolved targets do not match command plan")
@@ -166,17 +163,14 @@ class ExecuteReadOnlyCommandsTool(FleetOpsTool):
         )
         output = ExecuteReadOnlyCommandsOutput(results=results)
         failures = sum(item.status == "failed" for item in results)
-        return ToolHandlerOutcome(
-            output=ToolHandlerOutput(
-                data=output.model_dump(mode="json"),
-                model_text=(
-                    f"Completed {len(results) - failures} of {len(results)} governed "
-                    "read-only command executions."
-                ),
-                raw_output=json.dumps(output.model_dump(mode="json"), ensure_ascii=False),
-                target_results=target_results,
+        return ToolHandlerOutput(
+            data=output.model_dump(mode="json"),
+            model_text=(
+                f"Completed {len(results) - failures} of {len(results)} governed "
+                "read-only command executions."
             ),
-            directive=ToolDirective.CONTINUE_REASONING,
+            raw_output=json.dumps(output.model_dump(mode="json"), ensure_ascii=False),
+            target_results=target_results,
         )
 
     async def _execute_one(

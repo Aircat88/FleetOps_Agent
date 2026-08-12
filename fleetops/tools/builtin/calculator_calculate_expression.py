@@ -13,9 +13,7 @@ from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     ToolDefinition,
     ToolConvergenceGroup,
-    ToolDirective,
     ToolExecutionContext,
-    ToolHandlerOutcome,
     ToolHandlerOutput,
     ToolRisk,
     ToolEffectKind,
@@ -101,25 +99,21 @@ class CalculatorTool(FleetOpsTool):
             progress_kind=ToolProgressKind.CALCULATION,
             convergence_group=ToolConvergenceGroup.CALCULATION,
             target_kind=ToolTargetKind.NONE,
-            allowed_directives=frozenset({ToolDirective.CONTINUE_REASONING}),
         )
 
     async def execute(
         self,
         request: BaseModel,
         context: ToolExecutionContext,
-    ) -> ToolHandlerOutcome:
+    ) -> ToolHandlerOutput:
         del context
         assert isinstance(request, CalculatorInput)
         result = evaluate_expression(request.expression)
         output = CalculatorOutput(expression=request.expression, result=result)
-        return ToolHandlerOutcome(
-            output=ToolHandlerOutput(
-                data=output.model_dump(mode="json"),
-                model_text=f"Calculated {request.expression} = {result}.",
-                status=ToolStatus.SUCCESS,
-            ),
-            directive=ToolDirective.CONTINUE_REASONING,
+        return ToolHandlerOutput(
+            data=output.model_dump(mode="json"),
+            model_text=f"Calculated {request.expression} = {result}.",
+            status=ToolStatus.SUCCESS,
         )
 
 

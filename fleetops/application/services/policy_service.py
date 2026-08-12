@@ -84,9 +84,7 @@ class FleetOpsPolicy:
                 "Normalized read-only capability is allowed",
             )
 
-        if request.protocol is not CapabilityProtocol.CONTROLLED_SHELL:
-            return self._deny("write_disabled", "Write capabilities are disabled")
-        if any(
+        if request.protocol is CapabilityProtocol.CONTROLLED_SHELL and any(
             clause.stage is not PlanStage.VERIFICATION
             for clause in request.clauses
             if clause.effect_class is EffectClass.READ
@@ -114,6 +112,7 @@ class FleetOpsPolicy:
             return self._deny("target_not_allowed", "Target set is not allowed")
 
         matched_ids = []
+        grantable = True
         for clause in write_clauses:
             matches = tuple(rule for rule in candidates if rule.matches_clause(clause))
             denied = self._select(matches, PolicyDisposition.DENY)
@@ -132,11 +131,13 @@ class FleetOpsPolicy:
             if approval is None:
                 return self._deny_clause(clause, candidates)
             matched_ids.append(approval.rule_id)
+            grantable = grantable and approval.grantable
         return PolicyDecision(
             PolicyDisposition.REQUIRE_APPROVAL,
-            "controlled_plan_requires_approval",
-            "Exact controlled plan requires approval",
+            "effect_requires_approval",
+            "Exact prepared action requires approval",
             tuple(dict.fromkeys(matched_ids)),
+            grantable=grantable,
         )
 
     def _evaluate_local(self, request: PermissionRequest) -> PolicyDecision:
@@ -262,6 +263,7 @@ class CommandPolicyRule:
     safe_reason: str
     environments: frozenset[str] = frozenset()
     actor_ids: frozenset[str] = frozenset()
+    tool_names: frozenset[str] = frozenset()
     protocols: frozenset[CapabilityProtocol] = frozenset()
     target_ids: frozenset[str] = frozenset()
     service_ids: frozenset[str] = frozenset()
@@ -271,6 +273,7 @@ class CommandPolicyRule:
     max_target_count: int | None = None
     max_timeout_seconds: float | None = None
     priority: int = 0
+    grantable: bool = False
 
     def __post_init__(self) -> None:
         if not self.rule_id or not self.safe_reason:
@@ -284,6 +287,8 @@ class CommandPolicyRule:
         if self.environments and request.environment_id not in self.environments:
             return False
         if self.actor_ids and request.actor_id not in self.actor_ids:
+            return False
+        if self.tool_names and request.tool_name not in self.tool_names:
             return False
         if self.protocols and request.protocol not in self.protocols:
             return False

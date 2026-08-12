@@ -16,24 +16,26 @@ from fleetops.application.services.controlled_execution_service import (
     ControlledExecutionService,
     ExecutionCorrelation,
 )
+from fleetops.application.services.prepared_action_service import ReplaySemantics
+from fleetops.application.services.verification_service import VerificationContract
 from fleetops.tools.core.base import FleetOpsTool
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.types import (
     TargetResult,
     ToolConvergenceGroup,
     ToolDefinition,
-    ToolDirective,
     ToolErrorCategory,
     ToolErrorInfo,
     ToolExecutionContext,
-    ToolHandlerOutcome,
     ToolHandlerOutput,
+    ToolPrepareContext,
     ToolRisk,
     ToolEffectKind,
     ToolProgressKind,
     ToolStatus,
     ToolTargetKind,
     ToolValidationIssue,
+    ToolVerification,
 )
 
 
@@ -66,6 +68,19 @@ TOOL_DESCRIPTION = (
 )
 
 _ID_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
+
+
+def _verification(request: BaseModel, context: ToolPrepareContext) -> VerificationContract:
+    assert isinstance(request, ExecuteControlledCommandsInput)
+    return VerificationContract(
+        contract_id=f"controlled-execution:{context.source_call_id}",
+        required=True,
+        owner="tool",
+        method="declared_verification_steps",
+        target_refs=request.target_ids,
+        success_criteria={"all_declared_assertions_pass": True},
+        unavailable_policy="block",
+    )
 
 
 def _contains_control_character(value: str) -> bool:
@@ -371,24 +386,23 @@ class ExecuteControlledCommandsTool(FleetOpsTool):
             convergence_group=ToolConvergenceGroup.CONTROLLED_EXECUTION,
             protocol=CapabilityProtocol.CONTROLLED_SHELL,
             target_kind=ToolTargetKind.HOST_SET,
-            allowed_directives=frozenset(
-                {ToolDirective.CONTINUE_REASONING, ToolDirective.AWAIT_APPROVAL}
-            ),
+            replay_semantics=ReplaySemantics.NON_REPLAYABLE,
+            verification_factory=_verification,
             max_attempts=1,
             validation_error_projector=_project_validation_error,
         )
 
     async def execute(
         self, request: BaseModel, context: ToolExecutionContext
-    ) -> ToolHandlerOutcome:
+    ) -> ToolHandlerOutput:
         if not isinstance(request, ExecuteControlledCommandsInput):
             raise TypeError("controlled Tool received an invalid request")
         required = (
             context.call_id,
             context.session_id,
             context.session_revision,
-            context.plan_id,
-            context.action_plan_hash,
+            context.prepared_action_id,
+            context.prepared_action_hash,
             context.approval_id,
             context.authorization_id,
             context.cancellation,
@@ -401,8 +415,8 @@ class ExecuteControlledCommandsTool(FleetOpsTool):
         assert context.call_id is not None
         assert context.session_id is not None
         assert context.session_revision is not None
-        assert context.plan_id is not None
-        assert context.action_plan_hash is not None
+        assert context.prepared_action_id is not None
+        assert context.prepared_action_hash is not None
         assert context.approval_id is not None
         assert context.authorization_id is not None
         assert context.cancellation is not None
@@ -420,8 +434,8 @@ class ExecuteControlledCommandsTool(FleetOpsTool):
                 session_id=context.session_id,
                 session_revision=context.session_revision,
                 call_id=context.call_id,
-                plan_id=context.plan_id,
-                action_plan_hash=context.action_plan_hash,
+                prepared_action_id=context.prepared_action_id,
+                prepared_action_hash=context.prepared_action_hash,
                 approval_id=context.approval_id,
                 authorization_id=context.authorization_id,
                 raise_if_cancelled=context.cancellation.raise_if_cancelled,
@@ -430,17 +444,19 @@ class ExecuteControlledCommandsTool(FleetOpsTool):
         )
         output = ExecuteControlledCommandsOutput.model_validate(data)
         target_results = _target_results(output, request.target_ids)
-        return ToolHandlerOutcome(
-            ToolHandlerOutput(
-                data=output.model_dump(mode="json"),
-                model_text=(
-                    f"Controlled execution {output.execution_status}; "
-                    f"completed {len(output.completed_target_ids)} of {len(request.target_ids)} targets."
-                ),
-                raw_output=json.dumps(output.model_dump(mode="json"), ensure_ascii=False),
-                target_results=target_results,
+        return ToolHandlerOutput(
+            data=output.model_dump(mode="json"),
+            model_text=(
+                f"Controlled execution {output.execution_status}; "
+                f"completed {len(output.completed_target_ids)} of {len(request.target_ids)} targets."
             ),
-            ToolDirective.CONTINUE_REASONING,
+            raw_output=json.dumps(output.model_dump(mode="json"), ensure_ascii=False),
+            target_results=target_results,
+            verification=ToolVerification(
+                ("passed" if output.execution_status == "completed" else
+                 "unavailable" if output.execution_status == "unknown" else "failed"),
+                f"Declared verification execution status={output.execution_status}.",
+            ),
         )
 
 

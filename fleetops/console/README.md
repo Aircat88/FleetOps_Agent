@@ -56,13 +56,9 @@ The main commands are:
 /machines                    list non-secret machine summaries
 /scope [id1,id2|clear]       inspect or replace the machine scope
 /mode [default|full-auto]    inspect or change the Session mode
-/approve-plan                approve the current TaskPlan
-/discuss-plan                return the TaskPlan to discussion
-/reject-plan                 reject the TaskPlan and close the Session
-/approve-step <n>            approve one remote ActionPlan step
-/reject-step <n>             reject one remote ActionPlan step
-/approve                     authorize the exact frozen ActionPlan once
-/deny                        deny the exact frozen ActionPlan
+/approve                     authorize the exact frozen PreparedAction once
+/approve-session             authorize once and persist the same exact Session scope
+/deny                        reject the pending Interaction
 /storage                     show correlated records and Artifact bytes
 /export <absolute-path>      export session.json and Artifacts
 /cleanup                     preview correlated cleanup
@@ -75,23 +71,25 @@ The main commands are:
 
 During a Run, ordinary submitted text is kept in a process-local FIFO and is
 not written to SQLite until it starts. Press `Esc` twice within five seconds or
-use `/cancel` to cancel the current Run. Queue draining pauses while a TaskPlan,
-ActionPlan, or user-input decision is pending. Unstarted queue items are
+use `/cancel` to cancel the current Run. Queue draining pauses while an
+Interaction decision is pending. Unstarted queue items are
 discarded with an explicit message when the Console exits.
 
 `Enter` submits, `Alt+Enter` inserts a newline, and the composer grows to six
 rows before scrolling. `Tab` completes slash commands or `@workspace-file`
-mentions and moves between decision choices. `PageUp`/`PageDown` scroll without
-new output taking focus; `End` resumes following the latest output. Pressing
+mentions and moves between decision choices. The mouse wheel and
+`PageUp`/`PageDown` browse the current output without changing message history;
+new streaming output is buffered while the view is away from the tail. `End`
+resumes following the latest output. Pressing
 `Ctrl+C` clears a non-empty draft first. Press `Ctrl+C` twice to exit or `Esc`
 twice within five seconds to request cancellation. Set `NO_COLOR=1` (or use a
 `TERM=dumb` output) for the same content in a plain, color-free rendering.
 
-TaskPlan approval starts execution but is not a wildcard authorization. In
-default mode, a concrete effect may still pause on an ActionPlan. Full-auto mode
-allows effects only while workspace, machine, configuration and TaskPlan scope
-still match. Changing workspace or machines increments the scope revision and
-returns execution to planning.
+In default mode, high-risk effects pause on an Interaction bound to one frozen
+PreparedAction ID and hash. Full-auto mode allows eligible effects only while
+workspace, machine and configuration scope still match. Changing workspace or
+machines increments the scope revision and invalidates previously prepared
+actions.
 
 Session export contains SQLite facts and Artifact content. Cleanup first writes
 a retryable tombstone, removes Artifact files, and only then deletes correlated
