@@ -15,6 +15,11 @@ from fleetops.agents.fleetops.session_store import (
     MessageKind, MessageRecord, MessageRole, RunRecord, RunStatus,
     SessionPhase, SessionRecord, SessionStatus, SessionStore,
 )
+from fleetops.agents.fleetops.tool_calls import (
+    DispatchPhase,
+    TERMINAL_TOOL_CALL_STATUSES,
+    ToolCallStatus,
+)
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.llm.types import LLMMessage, LLMRole
 from fleetops.application.services.interaction_service import InteractionRequest
@@ -99,6 +104,11 @@ class PersistentRunCoordinator:
                     FleetOpsRequest(query=query, environment_id=session.environment_id),
                     context,
                 )
+            await self._finalize_run_tool_calls(
+                session.session_id,
+                run_id,
+                preserve_interaction=outcome.state.awaiting_interaction is not None,
+            )
             agent_completed = outcome.status is AgentRunStatus.COMPLETED
             finished = replace(
                 run, status=(RunStatus.COMPLETED if agent_completed else RunStatus.FAILED),
@@ -117,6 +127,9 @@ class PersistentRunCoordinator:
             self._active_runs.unregister(session.session_id, run_id)
         except BaseException:
             cancelled = context.cancellation.is_cancelled
+            await self._finalize_run_tool_calls(
+                session.session_id, run_id, preserve_interaction=False
+            )
             await self._store.finish_run(
                 replace(
                     run,
@@ -152,6 +165,51 @@ class PersistentRunCoordinator:
         ):
             raise RuntimeError("Session completion CAS failed")
         return outcome, updated, run_id
+
+    async def _finalize_run_tool_calls(
+        self, session_id: str, run_id: str, *, preserve_interaction: bool
+    ) -> None:
+        calls = await self._store.list_tool_calls(session_id)
+        for call in calls:
+            if call.source_run_id != run_id or call.status in TERMINAL_TOOL_CALL_STATUSES:
+                continue
+            if (
+                preserve_interaction
+                and call.status is ToolCallStatus.AWAITING_INTERACTION
+            ):
+                continue
+            unknown_effect = (
+                call.status is ToolCallStatus.RUNNING
+                and call.dispatch_phase is DispatchPhase.ADAPTER_STARTED
+                and call.effect_kind not in {"none", "read"}
+            )
+            status = (
+                ToolCallStatus.UNKNOWN if unknown_effect else ToolCallStatus.INTERRUPTED
+            )
+            error = {
+                "code": (
+                    "run_finalized_unknown_effect"
+                    if unknown_effect else "run_finalized_before_tool_completion"
+                ),
+                "category": "internal",
+                "safe_message": (
+                    "The adapter started but no authoritative receipt was committed."
+                    if unknown_effect
+                    else "The Run ended before the Tool call reached a terminal state."
+                ),
+                "repair_owner": "runtime",
+                "retry_policy": "never" if unknown_effect else "after_fact_change",
+            }
+            committed = await self._store.finish_tool_call(
+                session_id,
+                call.source_call_id,
+                status=status,
+                result=None,
+                error=error,
+                artifact_ids=call.artifact_ids,
+            )
+            if not committed:
+                raise RuntimeError("Run ToolCall finalization CAS failed")
 
     async def _append_trigger_message(
         self,

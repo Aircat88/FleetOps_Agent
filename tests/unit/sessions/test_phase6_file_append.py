@@ -145,6 +145,10 @@ def _response(call: LLMToolCall) -> LLMResponse:
 
 @pytest.mark.asyncio
 async def test_append_file_uses_one_prepared_action_without_plan_revision(tmp_path):
+    class ParserMustNotRunAfterApproval:
+        def build(self, **_kwargs):
+            raise AssertionError("approval resume reparsed model arguments")
+
     workspace = (tmp_path / "workspace").resolve()
     workspace.mkdir()
     original = b"Existing line.\n"
@@ -170,6 +174,7 @@ async def test_append_file_uses_one_prepared_action_without_plan_revision(tmp_pa
         )
         request = proposed.response.interaction_request
         assert request is not None
+        application.runtime.tools._permission_requests = ParserMustNotRunAfterApproval()
         turn = await application.sessions.reply_interaction(
             session_id=proposed.session_id,
             interaction_id=request.interaction_id,

@@ -148,6 +148,15 @@ class OperatorSession:
                     except asyncio.CancelledError:
                         await self._refresh_after_cancel()
                         self._io.dispatch(CommandSucceeded("Run cancelled."))
+                    except SessionServiceError as exc:
+                        await self._refresh_after_turn_failure()
+                        self._io.dispatch(CommandFailed(str(exc), exc.code.value))
+                    except Exception as exc:
+                        await self._refresh_after_turn_failure()
+                        self._io.dispatch(CommandFailed(
+                            "This turn failed internally; the Session remains available.",
+                            type(exc).__name__,
+                        ))
                     active = None
                     self._active_turn = False
                 if input_task not in done:
@@ -368,6 +377,18 @@ class OperatorSession:
         metadata = await self._application.sessions.get_session(
             session_id=self._session_id, actor_id=self._actor_id
         )
+        self._revision = metadata.revision
+
+    async def _refresh_after_turn_failure(self) -> None:
+        if self._session_id is None:
+            return
+        try:
+            metadata = await self._application.sessions.get_session(
+                session_id=self._session_id,
+                actor_id=self._actor_id,
+            )
+        except SessionServiceError:
+            return
         self._revision = metadata.revision
 
     def _show_queue(self) -> None:

@@ -7,6 +7,8 @@ from fleetops.application.services.prepared_action_service import (
     PreparedActionError,
     PreparedActionService,
     ReplaySemantics,
+    LocalExecutionSnapshot,
+    NoExecutionSnapshot,
 )
 from fleetops.application.services.verification_service import VerificationContract
 
@@ -22,7 +24,7 @@ def _action():
         adapter_version=None,
         normalized_arguments={"path": "test.txt", "content": "value"},
         resolved_targets=(), workspace_root="D:/workspace", identity_refs=(),
-        inventory_snapshot_id=None, execution_snapshot={},
+        inventory_snapshot_id=None, execution_snapshot=NoExecutionSnapshot(),
         effect=EffectDescriptor(effect_class="write", external_side_effect=True, reversible=True),
         preview=ActionPreview(kind="workspace.edit", summary="Edit test.txt", details={"path": "test.txt"}),
         verification_contract=VerificationContract(
@@ -52,3 +54,21 @@ def test_prepared_action_timestamps_and_identity_are_runtime_owned():
     assert action.action_id.startswith("action-")
     assert action.expires_at > action.created_at
     assert action.action_hash != "0" * 64
+
+
+def test_legacy_empty_execution_snapshot_upgrades_to_typed_none():
+    payload = _action().model_dump(mode="json")
+    payload["execution_snapshot"] = {}
+
+    restored = type(_action()).model_validate(payload)
+
+    assert isinstance(restored.execution_snapshot, NoExecutionSnapshot)
+
+
+def test_local_execution_snapshot_requires_typed_frozen_execution():
+    with pytest.raises(Exception):
+        LocalExecutionSnapshot.model_validate({
+            "kind": "local_execution",
+            "schema_version": "v1",
+            "execution": {"schema_version": "unsupported"},
+        })

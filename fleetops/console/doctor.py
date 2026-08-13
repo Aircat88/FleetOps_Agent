@@ -12,6 +12,7 @@ from fleetops.bootstrap.runtime import build_llm_client
 from fleetops.config.llm import LLMSettings
 from fleetops.llm.events import LLMStreamEventType
 from fleetops.llm.errors import LLMCallError
+from fleetops.llm.retry import LLMRetryPolicy
 from fleetops.llm.types import (
     FinishReason,
     LLMMessage,
@@ -37,7 +38,7 @@ async def _online_provider_check() -> PreflightCheck:
         text_deltas = 0
         text_finish_reason = None
         async with asyncio.timeout(min(settings.timeout_seconds, 30.0)):
-            async for event in client.stream(
+            async for event in _stream_probe(client,
                 LLMRequest(
                     messages=(
                         LLMMessage(
@@ -46,7 +47,7 @@ async def _online_provider_check() -> PreflightCheck:
                         ),
                     ),
                     max_output_tokens=256,
-                )
+                ), settings.timeout_seconds,
             ):
                 if event.type is LLMStreamEventType.TEXT_DELTA:
                     text_deltas += 1
@@ -64,7 +65,7 @@ async def _online_provider_check() -> PreflightCheck:
         tool_finish_reason = None
         stage = "tool"
         async with asyncio.timeout(min(settings.timeout_seconds, 30.0)):
-            async for event in client.stream(
+            async for event in _stream_probe(client,
                 LLMRequest(
                     messages=(
                         LLMMessage(
@@ -97,7 +98,7 @@ async def _online_provider_check() -> PreflightCheck:
                     ),
                     tool_choice="auto",
                     max_output_tokens=256,
-                )
+                ), settings.timeout_seconds,
             ):
                 if event.type is LLMStreamEventType.TOOL_CALL:
                     arguments = json.loads(event.arguments_json or "")
@@ -132,7 +133,7 @@ async def _online_provider_check() -> PreflightCheck:
             "provider.online",
             "error",
             f"{stage} probe failed: " + ", ".join(details),
-            "Verify base URL, API key, model ID, streaming, and tool-calling support.",
+            _provider_fix(exc),
         )
     except Exception as exc:
         return PreflightCheck(
@@ -141,6 +142,34 @@ async def _online_provider_check() -> PreflightCheck:
             f"{stage} probe failed: {type(exc).__name__}: {exc}",
             "Verify base URL, API key, model ID, streaming, and tool-calling support.",
         )
+
+
+def _provider_fix(exc: LLMCallError) -> str:
+    if exc.info.category.value in {"provider_error", "rate_limit", "timeout", "connection"}:
+        return (
+            "The provider or its upstream model pool is temporarily unavailable; "
+            "retry later and check provider status if the failure persists."
+        )
+    return "Verify base URL, API key, model ID, streaming, and tool-calling support."
+
+
+async def _stream_probe(client, request: LLMRequest, timeout_seconds: float):
+    retry = LLMRetryPolicy()
+    attempt = 1
+    while True:
+        emitted = False
+        try:
+            async with asyncio.timeout(min(timeout_seconds, 30.0)):
+                async for event in client.stream(request):
+                    emitted = True
+                    yield event
+            return
+        except LLMCallError as exc:
+            delay = None if emitted else retry.delay_for(exc.info, attempt)
+            if delay is None:
+                raise
+            await asyncio.sleep(delay)
+            attempt += 1
 
 
 def render_doctor(report: PreflightReport, stream: TextIO) -> None:

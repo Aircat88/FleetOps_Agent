@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import platform
 from uuid import uuid4
 
 from fleetops.agent_runtime.events import RuntimeEventType
@@ -65,6 +66,7 @@ class AgentLoop:
     ) -> RunOutcome[FleetOpsAgentState]:
         state = initial
         last = "reason"
+        protocol_failures = 0
         try:
             while True:
                 context.cancellation.raise_if_cancelled()
@@ -78,6 +80,10 @@ class AgentLoop:
                         item for item in response.tool_calls if item.name != COMPLETION_TOOL
                     )
                     if completion_calls and domain_calls or len(completion_calls) > 1:
+                        protocol_failures += 1
+                        if protocol_failures > 1:
+                            state = self._protocol_failure_response(state, context)
+                            return self._outcome(state, context, last_node="completion_protocol")
                         state = self._observe_protocol_failure(
                             state, "completion_must_be_submitted_alone"
                         )
@@ -87,6 +93,12 @@ class AgentLoop:
                             state, completion_calls[0], context
                         )
                         if control is LoopControl.CONTINUE:
+                            protocol_failures += 1
+                            if protocol_failures > 1:
+                                state = self._protocol_failure_response(state, context)
+                                return self._outcome(
+                                    state, context, last_node="completion_protocol"
+                                )
                             continue
                         return self._outcome(state, context, last_node="completion")
                     control, state = await self._invoke(state, domain_calls, response.text, context)
@@ -94,12 +106,18 @@ class AgentLoop:
                     if control is LoopControl.SUSPEND:
                         return self._outcome(state, context, last_node=last)
                     continue
-                state = self._observe_protocol_failure(state, "structured_completion_required")
+                protocol_failures += 1
+                if protocol_failures > 1:
+                    state = self._protocol_failure_response(state, context)
+                    return self._outcome(state, context, last_node="completion_protocol")
+                state = self._observe_protocol_failure(
+                    state, "structured_completion_required"
+                )
         except asyncio.CancelledError:
             await context.events.emit(RuntimeEventType.RUN_CANCELLED)
             raise
         except Exception as exc:
-            state = state.model_copy(update={"error_code": type(exc).__name__})
+            state = self._runtime_failure_response(state, context, exc)
             return RunOutcome(
                 status=RunStatus.FAILED, state=state, last_node=last,
                 error_code=type(exc).__name__, error_message=str(exc),
@@ -110,7 +128,13 @@ class AgentLoop:
         self, state: FleetOpsAgentState, context: RunContext
     ) -> LLMRequest:
         instructions = self.assembler.project_instructions(state.workspace_root)
-        fixed = [LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT)]
+        fixed = [
+            LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT),
+            LLMMessage(
+                role=LLMRole.SYSTEM,
+                content=await self._trusted_environment(state, context),
+            ),
+        ]
         if instructions:
             fixed.append(LLMMessage(role=LLMRole.SYSTEM, content=instructions))
         task_record = await self._current_task_record(context)
@@ -123,7 +147,13 @@ class AgentLoop:
         specs = self.registry.get_llm_specs(self.tool_names) + (
             LLMToolSpec(
                 name=COMPLETION_TOOL,
-                description="Submit the only final structured result after the user goal is satisfied or accurately blocked.",
+                description=(
+                    "Submit the only final result for this user turn. This Tool is mandatory "
+                    "for every final answer and must be called alone. Use informational for "
+                    "answers or read-only reports, success only for fully completed and verified "
+                    "actions, partial for useful incomplete results, and blocked when work cannot "
+                    "safely continue. Reference only IDs present in Tool results."
+                ),
                 input_schema=CompletionProposal.model_json_schema(),
             ),
         )
@@ -187,6 +217,34 @@ class AgentLoop:
         return await self.session_store.get_latest_task_record(
             context.session_id, root
         )
+
+    async def _trusted_environment(
+        self, state: FleetOpsAgentState, context: RunContext
+    ) -> str:
+        session = (
+            await self.session_store.get_session(context.session_id)
+            if self.session_store is not None and context.session_id is not None
+            else None
+        )
+        values = {
+            "environment_id": state.environment_id,
+            "platform": platform.system().lower(),
+            "workspace_root": state.workspace_root or "",
+            "workspace_is_git": bool(
+                state.workspace_root
+                and __import__("pathlib").Path(state.workspace_root, ".git").exists()
+            ),
+            "session_mode": session.mode.value if session else "ephemeral",
+            "machine_scope": list(session.machine_scope) if session else [],
+            "scope_revision": session.scope_revision if session else 1,
+            "config_revision": session.config_revision if session else 1,
+            "current_date": datetime.now().astimezone().date().isoformat(),
+            "timezone": str(datetime.now().astimezone().tzinfo),
+        }
+        return "<trusted_environment>\n" + "\n".join(
+            f"{key}: {json.dumps(value, ensure_ascii=False) if isinstance(value, (list, bool)) else value}"
+            for key, value in values.items()
+        ) + "\n</trusted_environment>"
 
     async def _compact(
         self,
@@ -426,9 +484,57 @@ class AgentLoop:
     ) -> FleetOpsAgentState:
         return state.model_copy(update={
             "messages": state.messages + (LLMMessage(
-                role=LLMRole.USER,
+                role=LLMRole.SYSTEM,
                 content=json.dumps({"status": "completion_blocked", "reason": code}),
             ),)
+        })
+
+    @staticmethod
+    def _protocol_failure_response(
+        state: FleetOpsAgentState, context: RunContext
+    ) -> FleetOpsAgentState:
+        return state.model_copy(update={
+            "error_code": "completion_protocol_failed",
+            "response": FleetOpsResponse(
+                status=FleetOpsResponseStatus.UNABLE_TO_COMPLETE,
+                answer=(
+                    "本轮未能生成符合协议的最终结果。会话仍可继续，请重新提交请求。"
+                ),
+                evidence_refs=state.evidence_refs,
+                capability_observations=state.capability_observations,
+                change_ledger=state.change_ledger,
+                error_code="completion_protocol_failed",
+                termination={
+                    "run_id": context.run_id,
+                    "prepared_action_created": False,
+                    "remote_write_state": "not_started",
+                },
+            ),
+        })
+
+    @staticmethod
+    def _runtime_failure_response(
+        state: FleetOpsAgentState, context: RunContext, exc: Exception
+    ) -> FleetOpsAgentState:
+        reference = f"{context.run_id}:{type(exc).__name__}"
+        return state.model_copy(update={
+            "error_code": "runtime_internal_failure",
+            "response": FleetOpsResponse(
+                status=FleetOpsResponseStatus.UNABLE_TO_COMPLETE,
+                answer=(
+                    "本轮未能完成，因为内部运行时发生错误。会话仍可继续。"
+                    f"参考号：{reference}"
+                ),
+                evidence_refs=state.evidence_refs,
+                capability_observations=state.capability_observations,
+                change_ledger=state.change_ledger,
+                error_code="runtime_internal_failure",
+                termination={
+                    "run_id": context.run_id,
+                    "prepared_action_created": False,
+                    "remote_write_state": "unknown",
+                },
+            ),
         })
 
     async def _persist_assistant(self, message: LLMMessage, context: RunContext) -> None:

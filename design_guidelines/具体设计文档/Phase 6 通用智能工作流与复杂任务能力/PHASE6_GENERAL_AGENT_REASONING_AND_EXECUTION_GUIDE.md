@@ -1,6 +1,8 @@
 # Phase 6 通用智能工作流与复杂任务执行开发指南
 
-> 文档状态：架构与实施合同已冻结 / 可从 Batch 0 开始开发
+> **当前规范状态（2026-08-13）：** 本文定义的单一 Agent Loop、PreparedAction、Interaction、结构化失败、恢复投影与 Completion Gate 已成为 Phase 6 机制基线；本文不再是“从 Batch 0 开始开发”的当前阶段入口。Phase 6.1 引入的场景 Tool 偏差及当前开发状态，以 [Phase 6.2 通用能力边界与 Tool 治理修正开发指南](PHASE6_2_GENERALIZED_CAPABILITY_BOUNDARIES_AND_TOOL_GOVERNANCE_GUIDE.md) 为准。在 Phase 6.2 门禁全部通过前，Phase 6 整体状态为进行中。
+
+> 文档状态：机制设计归档 / 已实现基线 / 当前能力边界由 Phase 6.2 修正
 >
 > 版本：v3.1
 >

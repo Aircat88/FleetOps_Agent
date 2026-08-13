@@ -61,7 +61,7 @@ class FleetOpsContextAssembler:
             separators=(",", ":"),
         )
         if self._fits(serialized):
-            return serialized, False
+            return serialized, result.truncated
         return self._valid_json_preview(payload, serialized), True
 
     def needs_compaction(

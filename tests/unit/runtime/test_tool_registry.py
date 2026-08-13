@@ -10,6 +10,7 @@ from fleetops.testing.fake_ports import MemoryAuditPort
 from fleetops.testing.fake_ports import MemoryArtifactStore
 from fleetops.config.agent_tools import AgentToolConfig, load_agent_tool_config
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
+from fleetops.infrastructure.local.system_inspector import LocalSystemInspector
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoadError, ToolLoader
 from fleetops.tools.core.registry import DuplicateToolError, ToolRegistry
@@ -29,6 +30,7 @@ def dependencies(workspace_root: Path) -> ToolDependencies:
             object(), MemoryAuditPort(), "/home/fleetops"  # type: ignore[arg-type]
         ),
         local_execution=object(),  # type: ignore[arg-type]
+        local_system_inspection=LocalSystemInspector(),
         local_deny_matcher=DenyPatternMatcher.empty(),
         workspace=LocalWorkspace(workspace_root),
         artifacts=MemoryArtifactStore(),
@@ -50,6 +52,7 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
         "linux_execute_controlled_commands",
         "calculator_calculate_expression",
         "local_execute_command",
+        "local_system_inspect",
         "read_file",
         "list_files",
         "search_text",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 
 import pytest
@@ -71,6 +72,52 @@ async def test_structured_completion_is_the_only_success_boundary():
     assert outcome.state.response.status is FleetOpsResponseStatus.ANSWERED
     assert outcome.state.response.answer == "final"
     assert len(llm.requests) == 2
+    correction = tuple(
+        item for item in llm.requests[1].messages
+        if item.content and "completion_blocked" in item.content
+    )
+    assert len(correction) == 1
+    assert correction[0].role.value == "system"
+
+
+@pytest.mark.asyncio
+async def test_completion_protocol_failure_is_bounded_to_one_correction():
+    plain = LLMResponse(
+        text="premature", finish_reason=FinishReason.STOP,
+        model="fake-model", latency_ms=1,
+    )
+    agent, llm, spec = _agent((plain, plain))
+    context, _ = make_context(spec=spec)
+
+    outcome = await agent.run(
+        FleetOpsRequest(query="answer", environment_id="demo"), context
+    )
+
+    assert outcome.state.response is not None
+    assert outcome.state.response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+    assert outcome.state.response.error_code == "completion_protocol_failed"
+    assert len(llm.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_trusted_environment_is_injected_as_system_context():
+    agent, llm, spec = _agent((_completion(),))
+    context, _ = make_context(spec=spec)
+    context = replace(context, workspace_root="D:/workspace")
+
+    await agent.run(
+        FleetOpsRequest(query="answer", environment_id="demo"),
+        context,
+    )
+
+    trusted = tuple(
+        item for item in llm.requests[0].messages
+        if item.content and item.content.startswith("<trusted_environment>")
+    )
+    assert len(trusted) == 1
+    assert trusted[0].role.value == "system"
+    assert "environment_id: demo" in (trusted[0].content or "")
+    assert "workspace_root: D:/workspace" in (trusted[0].content or "")
 
 
 @pytest.mark.asyncio

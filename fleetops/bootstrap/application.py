@@ -48,6 +48,7 @@ from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
 from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
 from fleetops.infrastructure.web.httpx_adapter import HttpxWebAdapter
 from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
+from fleetops.infrastructure.local.system_inspector import LocalSystemInspector
 from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
 from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProjector
 from fleetops.llm.client import LLMClient
@@ -162,6 +163,7 @@ def build_fleetops_application(
     local_execution = LocalExecutionService(
         local_driver, local_execution_settings, audit
     )
+    local_system_inspection = LocalSystemInspector()
     policy = FleetOpsPolicy(
         inventory.environment_id,
         version=policy_config.version,
@@ -179,6 +181,7 @@ def build_fleetops_application(
         remote_access=remote,
         controlled_execution=controlled_execution,
         local_execution=local_execution,
+        local_system_inspection=local_system_inspection,
         local_deny_matcher=local_deny,
         workspace=workspace,
         artifacts=artifacts,
@@ -202,6 +205,7 @@ def build_fleetops_application(
         inventory=inventory,
         local_command_parser=local_parser,
         local_execution_settings=local_execution_settings,
+        max_inline_output_bytes=context_config.max_packet_bytes,
         session_authorizer=FleetOpsSessionToolAuthorizer(session_store),
         tool_call_transitions=session_store,
         persistence=session_store,

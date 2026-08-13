@@ -248,9 +248,12 @@ class ProcessedHandlerOutput:
 
 
 class OutputProcessor:
-    def __init__(self, artifacts: ArtifactStore, redactor: Redactor) -> None:
+    def __init__(
+        self, artifacts: ArtifactStore, redactor: Redactor, *, max_inline_bytes: int = 16 * 1024
+    ) -> None:
         self._artifacts = artifacts
         self._redactor = redactor
+        self._max_inline_bytes = max_inline_bytes
 
     def validate(
         self,
@@ -315,25 +318,25 @@ class OutputProcessor:
         status, error = self._aggregate(
             target_results, output.status, declared_error
         )
+        envelope = json.dumps(
+            {
+                "schema_version": 1,
+                "tool_name": intent.tool_name,
+                "target_ids": target_ids,
+                "data": data,
+                "raw_output": raw_output,
+                "target_results": tuple(
+                    _artifact_target_result(item) for item in target_results
+                ),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
         artifact_refs: tuple[str, ...] = ()
-        if raw_output is not None:
+        truncated = len(envelope) > self._max_inline_bytes
+        if raw_output is not None or truncated:
             try:
-                envelope = json.dumps(
-                    {
-                        "schema_version": 1,
-                        "tool_name": intent.tool_name,
-                        "target_ids": target_ids,
-                        "data": data,
-                        "raw_output": raw_output,
-                        "target_results": tuple(
-                            _artifact_target_result(item)
-                            for item in target_results
-                        ),
-                    },
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
                 artifact = await self._artifacts.write(
                     envelope,
                     session_id=run.session_id or run.run_id,
@@ -356,12 +359,25 @@ class OutputProcessor:
                     retry_policy=RetryPolicy.AFTER_FACT_CHANGE,
                     required_change="Artifact storage availability must change.",
                 )
+        if truncated:
+            excerpt_size = max(0, min(2048, self._max_inline_bytes // 4))
+            serialized = envelope.decode("utf-8")
+            data = {
+                "truncated": True,
+                "original_bytes": len(envelope),
+                "original_lines": envelope.count(b"\n") + 1,
+                "preview": (
+                    f"{serialized[:excerpt_size]}\n...\n{serialized[-excerpt_size:]}"
+                    if excerpt_size else ""
+                ),
+            }
 
         common = dict(
             data=data,
             timing=timing,
             target_results=target_results,
             artifact_refs=artifact_refs,
+            truncated=truncated,
         )
         if status is ToolStatus.SUCCESS:
             return ToolResult.success(summary, **common)
@@ -376,6 +392,7 @@ class OutputProcessor:
             timing=timing,
             target_results=target_results,
             artifact_refs=artifact_refs,
+            truncated=truncated,
         )
 
     @staticmethod

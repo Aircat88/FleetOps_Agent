@@ -9,10 +9,11 @@ import hashlib
 import json
 import math
 from secrets import token_urlsafe
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
+from fleetops.application.ports.local_execution import FrozenLocalExecution
 from fleetops.application.services.verification_service import VerificationContract
 
 
@@ -48,6 +49,27 @@ class PolicySnapshot(BaseModel):
     rule_set_refs: tuple[str, ...]
 
 
+class NoExecutionSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["none"] = "none"
+    schema_version: Literal["v1"] = "v1"
+
+
+class LocalExecutionSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["local_execution"] = "local_execution"
+    schema_version: Literal["v1"] = "v1"
+    execution: FrozenLocalExecution
+
+
+ExecutionSnapshot = Annotated[
+    NoExecutionSnapshot | LocalExecutionSnapshot,
+    Field(discriminator="kind"),
+]
+
+
 class PreparedAction(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -76,7 +98,7 @@ class PreparedAction(BaseModel):
     workspace_root: str | None
     identity_refs: tuple[str, ...]
     inventory_snapshot_id: str | None
-    execution_snapshot: Mapping[str, JsonValue]
+    execution_snapshot: ExecutionSnapshot
     effect: EffectDescriptor
     preview: ActionPreview
     verification_contract: VerificationContract
@@ -99,6 +121,19 @@ class PreparedAction(BaseModel):
         if self.expires_at <= self.created_at:
             raise ValueError("prepared-action expiry must follow creation")
         return self
+
+    @field_validator("execution_snapshot", mode="before")
+    @classmethod
+    def upgrade_legacy_execution_snapshot(cls, value: object) -> object:
+        if value == {}:
+            return {"kind": "none", "schema_version": "v1"}
+        if isinstance(value, Mapping) and "kind" not in value:
+            return {
+                "kind": "local_execution",
+                "schema_version": "v1",
+                "execution": dict(value),
+            }
+        return value
 
     def hash_payload(self) -> dict[str, JsonValue]:
         return self.model_dump(mode="json", exclude={"action_hash"})

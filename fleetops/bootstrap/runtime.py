@@ -62,6 +62,9 @@ def build_llm_client(settings: LLMSettings) -> LLMClient:
         api_key=settings.api_key.get_secret_value(),
         base_url=settings.base_url,
         timeout=settings.timeout_seconds,
+        # FleetOps owns retry timing, budgets, and audit events. SDK retries here
+        # would multiply each governed attempt into several hidden HTTP calls.
+        max_retries=0,
     )
     return OpenAICompatibleAdapter(
         client=client,
@@ -84,6 +87,7 @@ def build_runtime(
     inventory: InventoryService | None = None,
     local_command_parser: LocalCommandParserPort | None = None,
     local_execution_settings: LocalExecutionSettingsSnapshot | None = None,
+    max_inline_output_bytes: int = 16 * 1024,
     session_authorizer: SessionToolAuthorizer | None = None,
     tool_call_transitions: ToolCallTransitionPort | None = None,
     persistence: object | None = None,
@@ -105,6 +109,7 @@ def build_runtime(
             local_command_parser=local_command_parser,
             local_execution_settings=local_execution_settings,
         ),
+        max_inline_output_bytes=max_inline_output_bytes,
         session_authorizer=session_authorizer,
         tool_call_transitions=tool_call_transitions,
         persistence=persistence,

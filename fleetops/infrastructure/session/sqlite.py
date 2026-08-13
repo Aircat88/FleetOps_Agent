@@ -883,6 +883,88 @@ class SQLiteSessionStore:
     async def save_prepared_action(self, action: PreparedAction) -> None:
         await self._write(self._save_prepared_action_sync, action)
 
+    async def prepare_effect_tool_call(
+        self,
+        session_id: str,
+        source_call_id: str,
+        *,
+        action: PreparedAction,
+        decision: GovernanceDecision,
+    ) -> bool:
+        return await self._write(
+            self._prepare_effect_tool_call_sync,
+            session_id,
+            source_call_id,
+            action,
+            decision,
+        )
+
+    def _prepare_effect_tool_call_sync(
+        self,
+        session_id: str,
+        source_call_id: str,
+        action: PreparedAction,
+        decision: GovernanceDecision,
+    ) -> bool:
+        if (
+            action.session_id != session_id
+            or action.source_call_id != source_call_id
+            or decision.prepared_action_id != action.action_id
+            or decision.prepared_action_hash != action.action_hash
+        ):
+            raise ValueError("prepared action transaction identities do not match")
+        with self._transaction() as connection:
+            row = connection.execute(
+                """SELECT part_id,status,record_revision FROM tool_calls
+                WHERE session_id=? AND source_call_id=? AND status='proposed'
+                ORDER BY created_at DESC LIMIT 1""",
+                (session_id, source_call_id),
+            ).fetchone()
+            if row is None:
+                return False
+            connection.execute(
+                """INSERT INTO prepared_actions
+                (action_id,session_id,source_call_id,action_hash,status,action_json,created_at)
+                VALUES (?,?,?,?,?,?,?)""",
+                (
+                    action.action_id,
+                    action.session_id,
+                    action.source_call_id,
+                    action.action_hash,
+                    "prepared",
+                    action.model_dump_json(),
+                    _dump_datetime(action.created_at),
+                ),
+            )
+            connection.execute(
+                """INSERT INTO governance_decisions
+                (decision_id,session_id,prepared_action_id,prepared_action_hash,
+                 disposition,decision_json,evaluated_at) VALUES (?,?,?,?,?,?,?)""",
+                (
+                    decision.decision_id,
+                    session_id,
+                    decision.prepared_action_id,
+                    decision.prepared_action_hash,
+                    decision.disposition,
+                    decision.model_dump_json(),
+                    _dump_datetime(decision.evaluated_at),
+                ),
+            )
+            result = connection.execute(
+                """UPDATE tool_calls SET prepared_action_id=?, prepared_action_hash=?,
+                status='preparing', record_revision=record_revision+1
+                WHERE part_id=? AND status='proposed' AND record_revision=?""",
+                (
+                    action.action_id,
+                    action.action_hash,
+                    row["part_id"],
+                    row["record_revision"],
+                ),
+            )
+            if result.rowcount != 1:
+                raise RuntimeError("prepared action ToolCall CAS failed")
+            return True
+
     def _save_prepared_action_sync(self, action: PreparedAction) -> None:
         with self._transaction() as connection:
             connection.execute(

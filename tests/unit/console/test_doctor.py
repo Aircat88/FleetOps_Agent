@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from fleetops.console import doctor
+from fleetops.llm.errors import LLMCallError, LLMErrorCategory, LLMErrorInfo
 from fleetops.llm.events import (
     response_finish,
     response_start,
@@ -45,6 +46,24 @@ class FakeProbeClient:
         yield response_finish(FinishReason.TOOL_CALLS, TokenUsage(), 2)
 
 
+class TransientProbeClient(FakeProbeClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.attempts = 0
+
+    async def stream(self, request):
+        self.attempts += 1
+        if self.attempts == 1:
+            raise LLMCallError(LLMErrorInfo(
+                category=LLMErrorCategory.PROVIDER_ERROR,
+                safe_message="temporary failure",
+                retryable=True,
+                status_code=503,
+            ))
+        async for event in super().stream(request):
+            yield event
+
+
 @pytest.mark.asyncio
 async def test_online_doctor_uses_deepseek_compatible_auto_tool_choice(monkeypatch):
     client = FakeProbeClient()
@@ -62,3 +81,53 @@ async def test_online_doctor_uses_deepseek_compatible_auto_tool_choice(monkeypat
     tool_request = client.requests[1]
     assert tool_request.tool_choice == "auto"
     assert tool_request.max_output_tokens == 256
+
+
+@pytest.mark.asyncio
+async def test_online_doctor_retries_transient_failure_before_stream(monkeypatch):
+    client = TransientProbeClient()
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(
+        doctor,
+        "LLMSettings",
+        lambda: SimpleNamespace(timeout_seconds=30.0, model="test-model"),
+    )
+    monkeypatch.setattr(doctor, "build_llm_client", lambda _settings: client)
+    monkeypatch.setattr(doctor.asyncio, "sleep", no_sleep)
+
+    check = await doctor._online_provider_check()
+
+    assert check.status == "ok"
+    assert client.attempts == 3
+
+
+@pytest.mark.asyncio
+async def test_online_doctor_reports_persistent_503_as_upstream_outage(monkeypatch):
+    class UnavailableClient:
+        async def stream(self, _request):
+            raise LLMCallError(LLMErrorInfo(
+                category=LLMErrorCategory.PROVIDER_ERROR,
+                safe_message="temporary failure",
+                retryable=True,
+                status_code=503,
+            ))
+            yield
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(
+        doctor,
+        "LLMSettings",
+        lambda: SimpleNamespace(timeout_seconds=30.0, model="test-model"),
+    )
+    monkeypatch.setattr(doctor, "build_llm_client", lambda _settings: UnavailableClient())
+    monkeypatch.setattr(doctor.asyncio, "sleep", no_sleep)
+
+    check = await doctor._online_provider_check()
+
+    assert check.status == "error"
+    assert "status=503" in check.summary
+    assert "upstream model pool is temporarily unavailable" in check.fix

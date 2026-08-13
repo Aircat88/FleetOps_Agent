@@ -107,6 +107,7 @@ def test_build_llm_client_uses_configured_model():
         )
     )
     assert client.model_id == "gpt-compatible-model"
+    assert client._client.max_retries == 0
 
 
 @pytest.mark.parametrize("kwargs", [{"max_steps": 0}, {"max_tokens": 0}, {"max_concurrent_tools": 0}])

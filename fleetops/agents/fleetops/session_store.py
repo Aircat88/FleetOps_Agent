@@ -254,6 +254,14 @@ class SessionStore(TaskRecordPersistence, Protocol):
         replacement: ToolCallRecord,
     ) -> bool: ...
     async def save_prepared_action(self, action: PreparedAction) -> None: ...
+    async def prepare_effect_tool_call(
+        self,
+        session_id: str,
+        source_call_id: str,
+        *,
+        action: PreparedAction,
+        decision: GovernanceDecision,
+    ) -> bool: ...
     async def get_prepared_action(self, action_id: str) -> PreparedAction | None: ...
     async def save_governance_decision(
         self, session_id: str, decision: GovernanceDecision

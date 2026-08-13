@@ -12,7 +12,7 @@
 
 ## 2. 核心原则
 
-1. **核心保持稳定，能力向边缘扩展。** 新领域能力优先进入独立 Tool、Application Service 或 Infrastructure Adapter，不把具体 Tool 特例塞进 Agent Runtime。
+1. **核心保持稳定，能力向边缘扩展。** 新需求先由现有稳定协议和基础能力组合完成；只有出现新的外部协议、权威数据源、安全/原子性边界或资源生命周期时，才在边缘增加 Tool、Application Service 或 Infrastructure Adapter。领域名词和用户问法不得进入 Agent Runtime，也不得直接成为 Tool。
 2. **分层解耦，依赖单向。** 上层依赖稳定接口，领域层不依赖厂商 SDK、数据库、SSH、Web 框架或具体 Agent 框架。
 3. **职责单一。** 一个模块应只有一个主要变化原因；目录管理、策略治理、执行调度和业务实现不能堆进同一个 Registry 或 Agent。
 4. **接口统一，厂商差异留在边界。** LLM、Tool、存储和基础设施通过项目内部协议交互，供应商 SDK、SSH 客户端或数据库对象不得泄漏到上层。
@@ -35,9 +35,15 @@
 21. **按语义边界拆分工作单元。** 一个工作单元应产生一个可命名、可独立测试的业务结果；当一段逻辑具有独立的完成、失败、策略、恢复或替换边界时应拆分，反之使用函数或 Application Service 保持局部内聚。
 22. **变化通过稳定合同组合。** 产品 Agent Loop 协调模型、ToolRuntime 与确定性服务；额外的确定性工作流只能作为独立应用能力组合。可替换性由 ToolCall、PreparedAction、Interaction、Result/Failure 和状态迁移合同保证，而不是由类名相同或实现可被动态加载来保证。
 23. **Tool 表达通用能力面，不表达预制业务按钮。** Shell、SQL、HTTP/API 等 Tool 可以按协议和信任边界拆分；不得为“重启某服务”“删除某文件”“修改某配置”逐项开发专用 Tool 或业务 `if/else`。阶段范围可以限制当前允许的目标和副作用，但不能把一种实现命令写死成能力本身。
-24. **审批对象就是执行对象。** 路径、目标、参数、副作用分类和配置快照只规范化一次并冻结；Policy、审批、审计与 executor 消费同一事实，任何摘要或对象不一致都必须拒绝执行。
-25. **软件治理不冒充系统隔离。** 工作区路径、命令模式和应用层 Policy 只能约束正常产品路径；涉及主机、账户、服务、网络和持久进程时仍需最小权限与 OS 级隔离，对外叙事必须说明边界。
-26. **敏感数据在持久化边界统一脱敏。** Evidence、Audit、Transcript 和调试记录在写入前执行集中脱敏；调用方不能依赖样例干净或各自处理，脱敏失败不得回退写入原文。
+24. **开放世界需求不得实体化为场景 Tool。** Python、Java、Node、框架名和事故样例属于模型语义，不是 Tool 边界。新 Tool 必须对应稳定协议、权威数据源、安全/原子性边界或资源生命周期；替换领域名后若必须新增 Schema、Port 或 Handler，设计默认不合格。
+25. **通用能力闭包优先。** 默认 Tool 集覆盖稳定动作空间，由模型组合参数和步骤；专业知识进入 Skill、项目指令或 Tool description。Policy 可以按效果和资源保守分类并对未知输入 fail-closed，但不得以治理枚举代替 Agent 的领域泛化能力。
+26. **审批对象就是执行对象。** 路径、目标、参数、副作用分类和配置快照只规范化一次并冻结；Policy、审批、审计与 executor 消费同一事实，任何摘要或对象不一致都必须拒绝执行。
+27. **软件治理不冒充系统隔离。** 工作区路径、命令模式和应用层 Policy 只能约束正常产品路径；涉及主机、账户、服务、网络和持久进程时仍需最小权限与 OS 级隔离，对外叙事必须说明边界。
+28. **敏感数据在持久化边界统一脱敏。** Evidence、Audit、Transcript 和调试记录在写入前执行集中脱敏；调用方不能依赖样例干净或各自处理，脱敏失败不得回退写入原文。
+
+本项目将“每出现一种用户场景，就新增一条专用 Tool/Schema/Port/Adapter/Prompt/测试纵向切片”的做法定义为**场景驱动的能力特例化（use-case-driven capability specialization）**。它的本质是抽象层级错误：把开放世界中的问题名词误当成有限的软件能力边界，造成需求与代码一一绑定、默认 Tool 膨胀和组合爆炸。
+
+成熟做法是建立一个按协议、资源和副作用划分的稳定能力闭包，由模型理解开放世界语义并组合参数与步骤，由 Runtime 统一负责解析、范围、权限、冻结、执行、验证、恢复和审计。领域知识优先留在模型、项目指令或按需 Skill；供应商差异进入 Adapter/Plugin；Policy 对未知调用保守治理，但不得用领域白名单代替 Agent 的泛化能力。
 
 ## 3. Python 类型与接口准则
 
@@ -136,6 +142,9 @@ class AgentABC(ABC):
 17. Policy 审查、用户批准和 executor 接收的是否为同一个冻结对象？
 18. 工作区内命令是否仍可能产生主机、账户、服务、网络或持久进程副作用？
 19. 所有持久化与调试输出是否在统一边界脱敏，并对失败采取 fail-closed？
+20. 新 Tool 是否对应稳定协议或治理边界，而不是把某种语言、框架、软件、客户问法或事故样例固化为产品能力？
+21. 把需求中的 Python/Java/服务名替换为同类名词后，现有基础 Tool 是否仍能完成；如果不能，缺的是通用动作还是仅仅缺一段专业知识？
+22. 能否通过 Tool 参数、组合、Skill、项目指令、Adapter 或 Policy 规则扩展，而不新增 Tool、`kind` 枚举、AgentLoop 分支和场景 Port？
 
 ## 6. Phase 5 已实现基线
 
@@ -154,9 +163,9 @@ class AgentABC(ABC):
 
 该基线由 unit、contract、e2e 与 Import Linter 门禁共同约束；最终证据为 `263 passed, 5 skipped` 和 `2 kept, 0 broken`。新增能力必须扩展这些权威对象或窄端口，不得重新引入内存 Session、Tool attempt、Evidence 双写或具体 Tool 名称路由。
 
-## 7. Phase 6 当前开发约束
+## 7. Phase 6.2 当前开发状态
 
-截至 2026-08-11，Phase 5.5 已完成，当前进入 Phase 6“通用智能工作流与复杂任务能力”。具体方案见 [Phase 6 通用智能工作流与复杂任务执行开发指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_GENERAL_AGENT_REASONING_AND_EXECUTION_GUIDE.md)。Phase 6 对第 6 章部分已实现对象进行替换，不以兼容旧控制流为目标：
+截至 2026-08-13，Phase 6 的单一 Agent Loop、PreparedAction、结构化失败、恢复投影和 Completion Gate 已形成实现基线；但 Phase 6.1 又把“调查本机 Python 环境”固化为专用能力纵向切片，因此 **Phase 6 整体不得标记为完成，当前里程碑切换为 Phase 6.2“通用能力边界与 Tool 治理修正”**。Phase 6 机制方案见 [Phase 6 通用智能工作流与复杂任务执行开发指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_GENERAL_AGENT_REASONING_AND_EXECUTION_GUIDE.md)，Phase 6.2 的实施与验收以 [Phase 6.2 通用能力边界与 Tool 治理修正开发指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_2_GENERALIZED_CAPABILITY_BOUNDARIES_AND_TOOL_GOVERNANCE_GUIDE.md) 为准。以下已实现合同必须在修正中保持：
 
 1. **主产品只有一个 Agent Loop。** 模型每轮选择最终文本或 ToolCalls；Runtime 只根据通用生命周期产生 `CONTINUE`、`SUSPEND`、`STOP`，不得按 Tool 名称、业务场景或 recovery error set 分支。
 2. **ToolCall 是统一动作中间表示。** 文件、Shell、Web、SFTP、SSH 与未来能力通过 Registry、Schema、prepare/execute 接入；新增 Tool 不得修改 Agent Loop 或全局 Prompt。
@@ -171,4 +180,4 @@ class AgentABC(ABC):
 11. **Store 是恢复事实，Agent State 是投影。** unresolved call、PreparedAction、Interaction、authorization 和验证事实从持久 Store 确定性投影，不在 Node 或 LLM 摘要中维护第二份权威状态。
 12. **替换批次必须同步删除旧路径。** 只新增 adapter、Prompt 或兼容分支不算完成；每批必须有删除清单、迁移门禁和动态合成 Tool 的零核心改动测试。
 
-Phase 6 的首要案例仍是同一 Session 中先创建文件、再编辑文件时发生 TaskPlan revision 冲突，但验收标准已经提升：不仅模型无需猜 revision，强制 TaskPlan 恢复链本身也必须退出安全授权路径。最终系统应能接入从未见过的新 Tool 和任务组合，而无需修改主循环。
+Phase 6 已解决同一 Session 中先创建文件、再编辑文件时的 TaskPlan revision 冲突及其控制流根因；Phase 6.2 不重写这些机制，而是完成以下未闭环事项：删除 `local_system_inspect` 场景切片，恢复受治理通用本机执行为默认调查路径，按调用事实而非语言名词分类效果，修正 Prompt 与 Tool 装配扩展边界，并以 Python、Java、Node 和未预先命名对象的同路径验收证明“新增问题类别不需要新增生产代码”。全部 Phase 6.2 发布门禁通过后，Phase 6 才可重新标记为完成。
