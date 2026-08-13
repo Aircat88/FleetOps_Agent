@@ -84,6 +84,7 @@ _WORKSPACE_WRITE_COMMANDS = {
 }
 _LOW_RISK_COMMANDS = {
     "exit",
+    "get-command",
     "get-location",
     "start-sleep",
     "write-host",

@@ -766,3 +766,32 @@ Phase 6.2 完成必须同时满足：
 FleetOps 的通用性不应通过不断注册更多名词型 Tool 获得，而应来自一个稳定、受治理、可组合的动作空间。模型负责理解“Python、Java、Node 或任何未知对象是什么，以及应执行哪些调查步骤”；Runtime 负责确保这些步骤在正确的平台、目录、身份、权限、预算和审计边界内运行。安全边界来自调用级事实和最小权限，不来自把已知生态写成固定探针。
 
 Phase 6.1 的事故证明通用执行链必须可靠；它不证明 Python 应成为产品一级能力。Phase 6.2 因此保留 Runtime 韧性修复，撤销 Python 场景 Tool 结论，修正 Prompt/Loader/效果分类和门禁，并把“新增需求不等于新增代码路径”提升为顶层设计约束。只有跨领域同路径验收和全部发布门禁通过后，Phase 6 才能重新标记为完成。
+
+## 11. 6.2 实测问题修复概要（2026-08-13）
+
+针对本机 Python 环境调查的真实 CLI Run，已按 OpenCode 固定提交
+`bc2d3df05f882dcc3291208e69881e625fd55c31` 的 Shell Tool 设计补强以下实现：
+
+- **Runtime 历史失败修复：** `ToolCallRecord` 的冻结参数可能是
+  `MappingProxyType`，失败去重比较统一先转换为普通 JSON 对象，避免在
+  `_unchanged_failure` 内触发 `TypeError` 并污染后续所有 ToolCall。
+- **Runtime 可诊断错误：** prepare 生命周期拆分为 proposal、失败前置条件检查、
+  permission analysis 和 tool prepare 阶段；异常通过 redactor 脱敏、限长后写入
+  `tool_preparation_failed` trace，并向模型返回 stage、exception type、detail、
+  correlation ID、不可重试合同。该信息对应 OpenCode 的命名 Shell 阶段和结构化
+  Tool metadata，而不是让模型猜命令引号或路径。
+- **本机只读调用按实际效果治理：** `local_execute_command` 保留一个通用 Shell
+  协议，不新增 Python/Java/Node 场景 Tool。Runtime 先完成一次解析和调用级
+  effect 分类；仅 run-scoped 且可证明为 read 的独立调用可并发，write、unknown、
+  session-retained、observe 和 kill 继续独占并按精确 Policy/Approval 处理。
+- **Shell parser 生命周期：** PowerShell AST parser 采用惰性常驻 worker、有限缓存、
+  超时重启和显式关闭，复用 OpenCode `lazy parser -> collect -> ask -> run` 的生命周期，
+  不再为每个普通查询重复启动 `pwsh.exe`。
+- **本机进程生命周期：** Session 仍限制未知/写入/持久进程；多个 run-scoped、已分类
+  为 read 的短命进程可并存，避免独立调查因 Session 全局互斥而被人为串行化。
+- **Prompt 与 CLI 收口：** Tool description 和 Prompt 明确动态 Shell 的并发/重试合同；
+  `repair_owner=runtime` 禁止同义重试。partial 结果保留安全终态字段，同时以
+  `completion_outcome=partial` 在 CLI 显示为 partial，不再误报为全局 failed。
+
+新增回归覆盖：冻结失败历史后的下一次 ToolCall、prepare 阶段诊断、动态 read 批量并发、
+unknown 批量 fail-closed、PowerShell parser 复用以及 Windows 本机进程并发/互斥边界。

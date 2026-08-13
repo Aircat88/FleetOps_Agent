@@ -27,6 +27,7 @@ from fleetops.tools.core.types import (
     ToolPrepareContext,
     ToolRisk,
     ToolEffectKind,
+    ToolEffectMode,
     ToolProgressKind,
     ToolStatus,
     ToolTargetKind,
@@ -36,12 +37,19 @@ from fleetops.tools.core.types import (
 
 TOOL_NAME = "local_execute_command"
 TOOL_DESCRIPTION = (
-    "Start, observe, or kill a Session-owned local Windows command. The first call "
+    "Run governed local PowerShell operations for terminal tasks and environment fact "
+    "investigation. Start, observe, or kill a Session-owned local Windows command. The Runtime "
+    "parses each start call before dispatch: independent run-scoped calls proven read-only may be "
+    "submitted together, while write, unknown-effect, session-retained, observe, and kill calls "
+    "must be submitted alone. The first call "
     "starts a process and may return a stable process_id while it is running. Later turns in "
     "the same Session may observe or kill that process only when the start call explicitly sets "
     "retention_scope=session. The safe default retention_scope=run is settled when the current "
     "turn ends. Workspace-confined low-risk effects can run directly; environment-level and "
-    "unknown effects require approval."
+    "unknown effects require exact approval. A preparation error with repair_owner=runtime must "
+    "not be retried with command variations; report its stage and correlation_id. Software and "
+    "language differences belong in command "
+    "parameters and multi-step investigation, not separate domain Tools."
 )
 
 
@@ -128,11 +136,15 @@ class LocalExecuteCommandTool(FleetOpsTool):
             idempotent=False,
             risk=ToolRisk.MEDIUM,
             timeout_seconds=300.0,
-            effect_kind=ToolEffectKind.WRITE,
+            effect_kind=ToolEffectKind.DYNAMIC,
+            effect_mode=ToolEffectMode.DYNAMIC,
             progress_kind=ToolProgressKind.LOCAL_EXECUTION,
             convergence_group=ToolConvergenceGroup.LOCAL_EXECUTION,
             protocol=CapabilityProtocol.LOCAL_SHELL,
             target_kind=ToolTargetKind.NONE,
+            operation_family="local.shell",
+            scope_description="Execute one frozen local PowerShell operation in Session scope.",
+            authority_owner="local_execution_runtime",
             replay_semantics=ReplaySemantics.NON_REPLAYABLE,
             verification_factory=_verification,
             max_attempts=1,

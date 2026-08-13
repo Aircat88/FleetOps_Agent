@@ -482,7 +482,7 @@ class ConsoleUiReducer:
                 active=None if state.active and state.active.run_id == action.run_id else state.active,
                 active_run_id=None if state.active_run_id == action.run_id else state.active_run_id,
                 cancelling=False,
-                error_active=action.status not in {"completed", "cancelled"},
+                error_active=action.status not in {"completed", "partial", "cancelled"},
             )
         if isinstance(action, SummaryAdded):
             return _append(state, ScrollbackEntry(

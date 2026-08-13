@@ -34,6 +34,9 @@ class ExampleTool(FleetOpsTool):
             read_only=True, concurrency_safe=True, exclusive=False,
             idempotent=True, risk=ToolRisk.LOW, timeout_seconds=5.0,
             target_kind=ToolTargetKind.NONE,
+            operation_family="replace.protocol_operation",
+            scope_description="replace with the stable governed scope",
+            authority_owner="replace_authority_owner",
         )
 
     async def execute(
@@ -47,5 +50,6 @@ def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
 
 
 # Checklist: exact filename/name; full description; frozen/forbid schemas; declared
-# risk/read-only/idempotency/concurrency/timeout/target; no concrete Tool
+# risk/read-only/idempotency/concurrency/timeout/target/effect mode/operation
+# family/authority owner; no concrete Tool
 # imports; no state mutation, provider client, SSH bypass, registry, or routing logic.

@@ -99,6 +99,9 @@ class CalculatorTool(FleetOpsTool):
             progress_kind=ToolProgressKind.CALCULATION,
             convergence_group=ToolConvergenceGroup.CALCULATION,
             target_kind=ToolTargetKind.NONE,
+            operation_family="calculation.expression",
+            scope_description="one bounded deterministic expression",
+            authority_owner="calculator_evaluator",
         )
 
     async def execute(

@@ -125,6 +125,72 @@ def test_local_tool_depends_on_application_port_not_infrastructure_adapter():
     assert "fleetops.infrastructure.local" not in source + dependencies
 
 
+def test_phase62_rejects_scenario_tools_and_domain_routing():
+    production = "\n".join(
+        path.read_text(encoding="utf-8") for path in Path("fleetops").rglob("*.py")
+    )
+    prompt = Path("fleetops/agents/fleetops/prompts.py").read_text(encoding="utf-8")
+
+    for legacy_name in (
+        "local_system_inspect",
+        "local_system_inspection",
+        "inspect_python_environments",
+    ):
+        assert legacy_name not in production
+    assert "没有专用能力时才考虑通用执行能力" not in prompt
+    assert "<capability_generalization>" in prompt
+
+
+def test_default_tools_declare_governed_capability_metadata():
+    from fleetops.config.agent_tools import load_agent_tool_config
+
+    configured = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
+    assert "local_system_inspect" not in configured.tools
+    local_source = Path("fleetops/tools/builtin/local_execute_command.py").read_text(
+        encoding="utf-8"
+    )
+    assert "ToolEffectMode.DYNAMIC" in local_source
+    assert "ToolEffectKind.DYNAMIC" in local_source
+    assert "authority_owner=" in local_source
+
+
+def test_default_tool_governance_manifest_and_review_gate_stay_in_sync():
+    from fleetops.config.agent_tools import load_agent_tool_config
+
+    configured = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
+    manifest = Path("design_guidelines/tool_governance/README.md").read_text(
+        encoding="utf-8"
+    )
+    template = Path(".github/pull_request_template.md").read_text(encoding="utf-8")
+    adr_template = Path(
+        "design_guidelines/tool_governance/TOOL_ADR_TEMPLATE.md"
+    ).read_text(encoding="utf-8")
+
+    for tool_name in configured.tools:
+        assert f"`{tool_name}`" in manifest
+    for required in (
+        "Capability boundary",
+        "Protocol",
+        "Authority owner",
+        "Effect owner / mode",
+        "反事实替换测试",
+        "删除或合并触发条件",
+    ):
+        assert required in adr_template
+    assert "名词替换反事实测试" in template
+    assert "design_guidelines/tool_governance/README.md" in template
+
+
+def test_calculator_has_independent_retention_decision_and_evidence():
+    decision = Path(
+        "design_guidelines/tool_governance/adr/ADR-0001-calculator-retention.md"
+    ).read_text(encoding="utf-8")
+
+    assert "不能仅因参考项目没有 Calculator 就删除" in decision
+    assert "tests/e2e/test_tool_plugin_loop.py" in decision
+    assert "真实模型回归" in decision
+
+
 def test_application_permission_service_imports_in_fresh_process():
     completed = subprocess.run(
         [

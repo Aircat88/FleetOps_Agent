@@ -18,6 +18,7 @@ from fleetops.application.ports.command_parser import (
 from fleetops.application.ports.local_execution import (
     LocalCommandParserPort,
     LocalExecutionSettingsSnapshot,
+    local_actual_effect,
 )
 from fleetops.application.ports.policy import (
     CapabilityClause,
@@ -161,9 +162,7 @@ class FleetOpsPermissionRequestFactory:
                     batch_id=None,
                     step_id=None,
                     target_id=target_id,
-                    effect_class=(
-                        EffectClass.READ if action == "observe" else EffectClass.WRITE
-                    ),
+                    effect_class=EffectClass(local_actual_effect(local_execution)),
                     normalized_pattern=(
                         local_execution.original_command
                         or f"local_process:{local_execution.action.value}"

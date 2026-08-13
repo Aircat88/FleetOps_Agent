@@ -69,6 +69,7 @@ class ApplyPatchTool(FleetOpsTool):
             effect_kind=ToolEffectKind.WRITE, progress_kind=ToolProgressKind.WORKSPACE,
             convergence_group=ToolConvergenceGroup.LOCAL_EXECUTION, target_kind=ToolTargetKind.NONE,
             operation_family="workspace.patch", scope_description="set of workspace-relative files",
+            authority_owner="workspace_port",
             replay_semantics=ReplaySemantics.NON_REPLAYABLE,
             verification_factory=_verification,
         )

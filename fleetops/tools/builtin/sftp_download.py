@@ -67,6 +67,7 @@ class SFTPDownloadTool(FleetOpsTool):
             convergence_group=ToolConvergenceGroup.REMOTE_EXECUTION,
             target_kind=ToolTargetKind.HOST_SET, operation_family="sftp.download",
             scope_description="one selected machine and one workspace file",
+            authority_owner="remote_access",
             replay_semantics=ReplaySemantics.NON_REPLAYABLE,
             verification_factory=_verification,
         )

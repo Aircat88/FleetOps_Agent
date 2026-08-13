@@ -1,4 +1,17 @@
 import pytest
+from fleetops.application.ports.local_execution import (
+    AnalysisCompleteness,
+    LocalEffect,
+    ParsedCommandElement,
+    ParsedCommandSegment,
+    ParsedLocalCommand,
+    local_actual_effect,
+)
+from fleetops.application.services.local_execution import (
+    analyze_local_command,
+    normalize_local_execution,
+)
+from fleetops.application.ports.local_execution import LocalExecutionSettingsSnapshot
 
 from fleetops.application.services.prepared_action_service import (
     ActionPreview,
@@ -72,3 +85,119 @@ def test_local_execution_snapshot_requires_typed_frozen_execution():
             "schema_version": "v1",
             "execution": {"schema_version": "unsupported"},
         })
+
+
+def _parsed(*values: str) -> ParsedLocalCommand:
+    return ParsedLocalCommand(
+        parser_id="fixture",
+        parser_version="1",
+        commands=(ParsedCommandSegment(
+            elements=tuple(
+                ParsedCommandElement(text=value, ast_type="StringConstantExpressionAst")
+                for value in values
+            ),
+            invocation_operator="Unknown",
+        ),),
+        token_kinds=(),
+    )
+
+
+class _FixtureParser:
+    parser_id = "phase62-fixture"
+    parser_version = "1"
+
+    def parse(self, command_text: str) -> ParsedLocalCommand:
+        return _parsed(*command_text.split())
+
+
+def test_reviewed_powershell_query_is_read_but_external_version_is_unknown(tmp_path):
+    builtin = analyze_local_command(_parsed("Get-Command", "python"), str(tmp_path))
+    external = analyze_local_command(_parsed("fixture-runtime", "--version"), str(tmp_path))
+
+    assert builtin.completeness is AnalysisCompleteness.COMPLETE
+    assert builtin.effects == {LocalEffect.WORKSPACE_READ}
+    assert external.completeness is AnalysisCompleteness.INCOMPLETE
+    assert external.effects == {LocalEffect.UNKNOWN}
+    assert external.reason_codes == ("unsupported_command:fixture-runtime",)
+
+
+def test_cross_domain_local_investigations_share_schema_protocol_and_effect_path(tmp_path):
+    settings = LocalExecutionSettingsSnapshot(
+        observe_window_ms=10,
+        global_timeout_ms=1000,
+        pending_output_limit_chars=1000,
+        tail_output_limit_chars=1000,
+        doom_loop_threshold=2,
+        termination_grace_ms=100,
+    )
+    parser = _FixtureParser()
+    commands = (
+        "Get-Command python",
+        "Get-Command java",
+        "Get-Command node",
+        "Get-Command fixture-7f39c2",
+    )
+    executions = tuple(
+        normalize_local_execution(
+            action="start",
+            command_text=command,
+            working_directory=str(tmp_path),
+            shell_dialect="powershell",
+            process_id=None,
+            workspace_root=str(tmp_path),
+            session_id="session-1",
+            source_run_id="run-1",
+            source_call_id=f"call-{index}",
+            retention_scope="run",
+            settings=settings,
+            parser=parser,
+            policy_version="policy-v1",
+            executor_version="executor-v1",
+        )
+        for index, command in enumerate(commands)
+    )
+
+    assert {local_actual_effect(item) for item in executions} == {"read"}
+    assert {item.analysis.evidence[0].provenance for item in executions} == {
+        "builtin_effect_rule:v1"
+    }
+    assert {item.schema_version for item in executions} == {"frozen-local-execution-v1"}
+
+
+def test_dynamic_local_execution_is_normalized_once_before_dispatch():
+    class CountingParser(_FixtureParser):
+        def __init__(self):
+            self.calls = 0
+
+        def parse(self, command_text: str) -> ParsedLocalCommand:
+            self.calls += 1
+            return super().parse(command_text)
+
+    parser = CountingParser()
+    settings = LocalExecutionSettingsSnapshot(
+        observe_window_ms=10,
+        global_timeout_ms=1000,
+        pending_output_limit_chars=1000,
+        tail_output_limit_chars=1000,
+        doom_loop_threshold=2,
+        termination_grace_ms=100,
+    )
+    execution = normalize_local_execution(
+        action="start",
+        command_text="Get-Command fixture-runtime",
+        working_directory=".",
+        shell_dialect="powershell",
+        process_id=None,
+        workspace_root=".",
+        session_id="session-1",
+        source_run_id="run-1",
+        source_call_id="call-1",
+        retention_scope="run",
+        settings=settings,
+        parser=parser,
+        policy_version="policy-v1",
+        executor_version="executor-v1",
+    )
+
+    assert parser.calls == 1
+    assert local_actual_effect(execution) == "read"

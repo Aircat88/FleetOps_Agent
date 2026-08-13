@@ -69,6 +69,7 @@ class UpdateTaskRecordTool(FleetOpsTool):
             target_kind=ToolTargetKind.NONE,
             operation_family="session.task_record",
             scope_description="Update optional semantic task progress",
+            authority_owner="session_store",
         )
 
     async def execute(

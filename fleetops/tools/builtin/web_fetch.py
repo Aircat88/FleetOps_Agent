@@ -56,6 +56,7 @@ class WebFetchTool(FleetOpsTool):
             effect_kind=ToolEffectKind.READ, progress_kind=ToolProgressKind.WEB,
             convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.NONE,
             operation_family="web.fetch", scope_description="one public HTTP/HTTPS URL",
+            authority_owner="web_port",
         )
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:

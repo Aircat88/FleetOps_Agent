@@ -132,6 +132,7 @@ def _edit_definition() -> ToolDefinition:
         convergence_group=ToolConvergenceGroup.LOCAL_EXECUTION,
         target_kind=ToolTargetKind.NONE,
         operation_family="workspace.edit",
+        authority_owner="workspace_port",
         replay_semantics=ReplaySemantics.NON_REPLAYABLE,
         verification_factory=_verification,
     )

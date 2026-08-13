@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -36,10 +36,10 @@ from fleetops.application.ports.policy import (
     ResourceRef,
 )
 from fleetops.application.ports.local_execution import (
-    AnalysisCompleteness,
-    LocalEffect,
+    FrozenLocalExecution,
     LocalExecutionAction,
     LocalRetentionScope,
+    local_actual_effect,
 )
 from fleetops.application.ports.redaction import Redactor
 from fleetops.application.ports.target_resolver import (
@@ -85,6 +85,7 @@ from fleetops.tools.core.types import (
     ToolDefinition,
     ToolErrorCategory,
     ToolErrorInfo,
+    ToolEffectMode,
     ToolOutcome,
     ToolPrepareContext,
     ToolResult,
@@ -93,6 +94,17 @@ from fleetops.tools.core.types import (
     ToolTargetKind,
     ToolValidationIssue,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _CallPreflight:
+    target_ids: tuple[str, ...]
+    permission: PermissionRequest
+
+
+@dataclass(frozen=True, slots=True)
+class _CallPreflightFailure:
+    exception: Exception
 
 
 class Phase6ToolPersistence(ToolCallTransitionPort, Protocol):
@@ -203,13 +215,58 @@ class ToolRuntime:
             )
 
         validated = tuple(self._validate(item, context) for item in intents)
-        definitions = tuple(
-            item.registration.definition for item in validated
-            if isinstance(item, ValidatedCall)
-        )
+        preflights: dict[str, _CallPreflight] = {}
+        if len(intents) > 1:
+            dynamic_calls = tuple(
+                item for item in validated
+                if isinstance(item, ValidatedCall)
+                and item.registration.definition.effect_mode is ToolEffectMode.DYNAMIC
+            )
+            dynamic_preflights = await asyncio.gather(
+                *(self._preflight_dynamic_call(item, context) for item in dynamic_calls)
+            )
+            failures = {
+                item.intent.call_id: preflight.exception
+                for item, preflight in zip(dynamic_calls, dynamic_preflights, strict=True)
+                if isinstance(preflight, _CallPreflightFailure)
+            }
+            if failures:
+                outcomes = []
+                for intent, item in zip(intents, validated, strict=True):
+                    if isinstance(item, ToolOutcome):
+                        outcomes.append(await self._early_failure(intent, context, item))
+                    elif intent.call_id in failures:
+                        await self._propose(intent, context)
+                        outcomes.append(await self._prepare_failure(
+                            intent, context, failures[intent.call_id],
+                            stage="permission_analysis",
+                            failed_precondition="permission_request_build",
+                        ))
+                    else:
+                        outcomes.append(await self._early_failure(
+                            intent, context, self._failure(
+                                "dynamic_batch_preflight_failed",
+                                ToolErrorCategory.VALIDATION,
+                                "A dynamic Tool in this batch could not be classified safely.",
+                                failed_precondition="dynamic_batch_preflight",
+                                required_change=(
+                                    "Submit calls separately after the Runtime preparation "
+                                    "failure is repaired."
+                                ),
+                                repair_owner=RepairOwner.RUNTIME,
+                                retry_policy=RetryPolicy.NEVER,
+                            )
+                        ))
+                return tuple(outcomes)
+            preflights = {
+                item.intent.call_id: preflight
+                for item, preflight in zip(dynamic_calls, dynamic_preflights, strict=True)
+                if isinstance(preflight, _CallPreflight)
+            }
         if len(intents) > 1 and any(
-            definition.may_suspend or not definition.read_only
-            for definition in definitions
+            isinstance(item, ValidatedCall)
+            and not self._batch_call_is_read(item, preflights.get(item.intent.call_id))
+            for item in validated
         ):
             return tuple(
                 [await self._early_failure(
@@ -223,13 +280,47 @@ class ToolRuntime:
                 ) for item in intents]
             )
 
-        outcomes: list[ToolOutcome] = []
-        for intent, item in zip(intents, validated, strict=True):
-            if isinstance(item, ToolOutcome):
-                outcomes.append(await self._early_failure(intent, context, item))
-            else:
-                outcomes.append(await self._invoke_validated(item, context))
-        return tuple(outcomes)
+        return tuple(await asyncio.gather(*(
+            self._early_failure(intent, context, item)
+            if isinstance(item, ToolOutcome)
+            else self._invoke_validated(
+                item, context, preflight=preflights.get(item.intent.call_id)
+            )
+            for intent, item in zip(intents, validated, strict=True)
+        )))
+
+    async def _preflight_dynamic_call(
+        self, call: ValidatedCall, run: RunContext
+    ) -> _CallPreflight | _CallPreflightFailure:
+        try:
+            targets = await self._resolve_targets(
+                call.registration.definition, call.input, run
+            )
+            permission = await asyncio.to_thread(
+                self._permission, call, targets, run
+            )
+            return _CallPreflight(targets, permission)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return _CallPreflightFailure(exc)
+
+    @staticmethod
+    def _batch_call_is_read(
+        call: ValidatedCall, preflight: _CallPreflight | None
+    ) -> bool:
+        definition = call.registration.definition
+        if definition.may_suspend:
+            return False
+        if definition.effect_mode is not ToolEffectMode.DYNAMIC:
+            return definition.read_only and definition.concurrency_safe
+        execution = preflight.permission.local_execution if preflight else None
+        return (
+            execution is not None
+            and execution.action is LocalExecutionAction.START
+            and execution.retention_scope is LocalRetentionScope.RUN
+            and local_actual_effect(execution) == "read"
+        )
 
     async def resume_interaction(
         self, request: InteractionRequest, run: RunContext
@@ -286,7 +377,18 @@ class ToolRuntime:
         ):
             raise ValueError("PreparedAction Session snapshot changed")
         registration = self._registry.resolve(action.tool_name)
-        if registration is None or registration.definition.schema_hash != action.tool_schema_hash:
+        if registration is None:
+            return await self._settle(
+                self._failure(
+                    "tool_removed", ToolErrorCategory.VALIDATION,
+                    "The prepared Tool is no longer available in the current product configuration.",
+                    failed_precondition="tool_available",
+                    required_change="Submit the task again using the current governed capability set.",
+                    repair_owner=RepairOwner.MODEL,
+                    retry_policy=RetryPolicy.AFTER_INPUT_CHANGE,
+                ), ToolCallIntent(action.source_call_id, action.tool_name, "{}", False), run,
+            )
+        if registration.definition.schema_hash != action.tool_schema_hash:
             raise ValueError("PreparedAction Tool snapshot changed")
         value = registration.definition.input_model.model_validate(action.normalized_arguments)
         call = ValidatedCall(
@@ -295,7 +397,11 @@ class ToolRuntime:
             registration, value,
         )
         permission = self._permission_from_action(action, registration.definition, run)
-        current = await self._govern(call, action.resolved_targets, permission, run)
+        current = await self._govern(
+            call, action.resolved_targets, permission, run,
+            effectful=action.effect.external_side_effect,
+            effect_class=action.effect.effect_class,
+        )
         if isinstance(current, ToolOutcome) or current.disposition is PolicyDisposition.DENY:
             return await self._settle(
                 current if isinstance(current, ToolOutcome) else self._failure(
@@ -344,12 +450,24 @@ class ToolRuntime:
         )
 
     async def _invoke_validated(
-        self, call: ValidatedCall, run: RunContext
+        self,
+        call: ValidatedCall,
+        run: RunContext,
+        *,
+        preflight: _CallPreflight | None = None,
     ) -> ToolOutcome:
         intent = call.intent
         definition = call.registration.definition
         try:
             await self._propose(intent, run)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return await self._prepare_failure(
+                intent, run, exc, stage="proposal",
+                failed_precondition="tool_call_proposal",
+            )
+        try:
             unchanged = await self._unchanged_failure(call, run)
             if unchanged is not None:
                 await run.events.emit(RuntimeEventType.TOOL_STALLED, {
@@ -358,11 +476,23 @@ class ToolRuntime:
                     "failed_precondition": unchanged.result.error.failed_precondition,
                 })
                 return await self._settle(unchanged, intent, run)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return await self._prepare_failure(
+                intent, run, exc, stage="failed_precondition_check",
+                failed_precondition="failed_precondition_history",
+            )
+        try:
             digest = self._audit.input_digest(call.input)
-            target_ids = await self._resolve_targets(definition, call.input, run)
-            permission = self._permission(call, target_ids, run)
-            prepare_context = await self._prepare_context(call, run, target_ids)
-            operation = await call.registration.tool.prepare(call.input, prepare_context)
+            if preflight is None:
+                target_ids = await self._resolve_targets(definition, call.input, run)
+                permission = await asyncio.to_thread(
+                    self._permission, call, target_ids, run
+                )
+            else:
+                target_ids = preflight.target_ids
+                permission = preflight.permission
         except asyncio.CancelledError:
             raise
         except (TargetResolutionError, CapabilityAnalysisError) as exc:
@@ -378,15 +508,19 @@ class ToolRuntime:
                 ), intent, run
             )
         except Exception as exc:
-            return await self._settle(
-                self._failure(
-                    "tool_prepare_unexpected_exception", ToolErrorCategory.INTERNAL,
-                    "Tool preparation failed unexpectedly.",
-                    repair_owner=RepairOwner.RUNTIME,
-                    failed_precondition="tool_prepare_contract",
-                    required_change="Inspect the correlated preparation exception.",
-                    correlation_id=f"{intent.call_id}:{type(exc).__name__}",
-                ), intent, run
+            return await self._prepare_failure(
+                intent, run, exc, stage="permission_analysis",
+                failed_precondition="permission_request_build",
+            )
+        try:
+            prepare_context = await self._prepare_context(call, run, target_ids)
+            operation = await call.registration.tool.prepare(call.input, prepare_context)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return await self._prepare_failure(
+                intent, run, exc, stage="tool_prepare",
+                failed_precondition="tool_prepare_contract",
             )
 
         if isinstance(operation, InteractionIntent):
@@ -421,11 +555,15 @@ class ToolRuntime:
             permission,
             run,
             effectful=operation.effect.external_side_effect,
+            effect_class=operation.effect.effect_class,
         )
         if isinstance(decision, ToolOutcome):
             return await self._settle(decision, intent, run)
         if not operation.effect.external_side_effect:
-            return await self._execute(call, operation, run, digest)
+            return await self._execute(
+                call, operation, run, digest,
+                local_execution=permission.local_execution,
+            )
         if decision.disposition is PolicyDisposition.DENY:
             return await self._settle(
                 self._failure(
@@ -485,6 +623,7 @@ class ToolRuntime:
                 session_id=run.session_id, workspace_root=run.workspace_root,
                 actor_id=run.actor_id, policy_version=permission.policy_version,
                 identity_refs=permission.service_ids,
+                effect_class=operation.effect.effect_class,
             )
         return await self._execute(
             call, operation, run, digest, action=action, grant_id=grant_id
@@ -492,7 +631,7 @@ class ToolRuntime:
 
     async def _govern(
         self, call: ValidatedCall, targets: tuple[str, ...], permission: PermissionRequest,
-        run: RunContext, *, effectful: bool = True,
+        run: RunContext, *, effectful: bool = True, effect_class: str | None = None,
     ) -> PolicyDecision | ToolOutcome:
         definition = call.registration.definition
         try:
@@ -528,6 +667,7 @@ class ToolRuntime:
                     session_id=run.session_id, workspace_root=run.workspace_root,
                     actor_id=run.actor_id, policy_version=permission.policy_version,
                     identity_refs=permission.service_ids,
+                    effect_class=effect_class,
             ) if self._session_authorizer else None
             )
             if session_decision is SessionAuthorizationDecision.ALLOW:
@@ -536,6 +676,7 @@ class ToolRuntime:
                     session_id=run.session_id, workspace_root=run.workspace_root,
                     actor_id=run.actor_id, policy_version=permission.policy_version,
                     identity_refs=permission.service_ids,
+                    effect_class=effect_class,
                 ) if self._session_authorizer else None
                 if grant_id is None:
                     return PolicyDecision(
@@ -598,21 +739,13 @@ class ToolRuntime:
         execution = permission.local_execution
         if execution is None:
             return operation
-        is_read = (
-            execution.action is LocalExecutionAction.OBSERVE
-            or (
-                execution.action is LocalExecutionAction.START
-                and execution.retention_scope is LocalRetentionScope.RUN
-                and execution.analysis.completeness is AnalysisCompleteness.COMPLETE
-                and execution.analysis.effects <= {LocalEffect.WORKSPACE_READ}
-            )
-        )
+        actual_effect = local_actual_effect(execution)
         return operation.model_copy(
             update={
                 "effect": operation.effect.model_copy(
                     update={
-                        "effect_class": "read" if is_read else "write",
-                        "external_side_effect": not is_read,
+                        "effect_class": actual_effect,
+                        "external_side_effect": actual_effect != "read",
                         "reversible": False,
                     }
                 )
@@ -787,6 +920,7 @@ class ToolRuntime:
         approval_id: str | None = None,
         authorization_id: str | None = None,
         grant_id: str | None = None,
+        local_execution: FrozenLocalExecution | None = None,
     ) -> ToolOutcome:
         dispatch_token = f"dispatch-{uuid4().hex}"
         operation_call_id = f"op-{uuid4().hex}"
@@ -858,6 +992,7 @@ class ToolRuntime:
                     operation_run_id=run.run_id, operation_call_id=operation_call_id,
                     dispatch_token=dispatch_token,
                     grant_id=grant_id,
+                    effect_kind=operation.effect.effect_class,
                 )
             if not claimed:
                 return await self._settle(
@@ -925,9 +1060,7 @@ class ToolRuntime:
                     action.execution_snapshot.execution
                     if action is not None
                     and isinstance(action.execution_snapshot, LocalExecutionSnapshot)
-                    else self._permission(
-                        call, operation.resolved_targets, run
-                    ).local_execution
+                    else local_execution
                     if action is None
                     else None
                 ),
@@ -1184,7 +1317,7 @@ class ToolRuntime:
             if previous.tool_name != call.intent.tool_name or previous.error is None:
                 continue
             previous_arguments = json.dumps(
-                previous.arguments,
+                dict(previous.arguments),
                 ensure_ascii=False, sort_keys=True, separators=(",", ":"),
             )
             retry_policy = previous.error.get("retry_policy")
@@ -1328,6 +1461,7 @@ class ToolRuntime:
         correlation_id: str | None = None,
         fact_ref: str | None = None,
         observed_version: str | None = None,
+        stage: str | None = None,
     ) -> ToolOutcome:
         error = ToolErrorInfo(
             code=code, category=category, safe_message=self._redactor.redact(message),
@@ -1335,6 +1469,7 @@ class ToolRuntime:
             retry_policy=retry_policy, required_change=required_change,
             fact_ref=fact_ref, observed_version=observed_version,
             correlation_id=correlation_id,
+            stage=stage,
         )
         result = ToolResult.denied(error) if category is ToolErrorCategory.PERMISSION else ToolResult.failed(error)
         return ToolOutcome(result)
@@ -1350,4 +1485,47 @@ class ToolRuntime:
             "required_change": error.required_change,
             "fact_ref": error.fact_ref, "observed_version": error.observed_version,
             "correlation_id": error.correlation_id,
+            "stage": error.stage,
         }
+
+    async def _prepare_failure(
+        self,
+        intent: ToolCallIntent,
+        run: RunContext,
+        exc: Exception,
+        *,
+        stage: str,
+        failed_precondition: str,
+    ) -> ToolOutcome:
+        exception_type = type(exc).__name__
+        detail = self._redactor.redact(str(exc)).strip()
+        correlation_id = f"{intent.call_id}:{stage}:{exception_type}"
+        await run.events.emit(RuntimeEventType.TOOL_PREPARATION_FAILED, {
+            "call_id": intent.call_id,
+            "tool_name": intent.tool_name,
+            "stage": stage,
+            "exception_type": exception_type,
+            "exception_message": detail[:512],
+            "correlation_id": correlation_id,
+        })
+        summary = f"Tool preparation failed during {stage}."
+        if detail:
+            summary += f" Runtime detail: {detail[:256]}"
+        return await self._settle(
+            self._failure(
+                "tool_prepare_unexpected_exception",
+                ToolErrorCategory.INTERNAL,
+                summary,
+                repair_owner=RepairOwner.RUNTIME,
+                retry_policy=RetryPolicy.NEVER,
+                failed_precondition=failed_precondition,
+                required_change=(
+                    f"Repair the Runtime {stage} failure identified by "
+                    f"correlation_id={correlation_id}; do not change or retry the command."
+                ),
+                correlation_id=correlation_id,
+                stage=stage,
+            ),
+            intent,
+            run,
+        )

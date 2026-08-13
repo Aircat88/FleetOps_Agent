@@ -10,11 +10,12 @@ from fleetops.testing.fake_ports import MemoryAuditPort
 from fleetops.testing.fake_ports import MemoryArtifactStore
 from fleetops.config.agent_tools import AgentToolConfig, load_agent_tool_config
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
-from fleetops.infrastructure.local.system_inspector import LocalSystemInspector
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoadError, ToolLoader
 from fleetops.tools.core.registry import DuplicateToolError, ToolRegistry
 from fleetops.tools.builtin.fleetops_request_user_input import RequestUserInputTool
+from fleetops.tools.builtin.local_execute_command import LocalExecuteCommandTool
+from fleetops.tools.core.types import ToolEffectKind, ToolEffectMode
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
 
@@ -30,7 +31,6 @@ def dependencies(workspace_root: Path) -> ToolDependencies:
             object(), MemoryAuditPort(), "/home/fleetops"  # type: ignore[arg-type]
         ),
         local_execution=object(),  # type: ignore[arg-type]
-        local_system_inspection=LocalSystemInspector(),
         local_deny_matcher=DenyPatternMatcher.empty(),
         workspace=LocalWorkspace(workspace_root),
         artifacts=MemoryArtifactStore(),
@@ -52,7 +52,6 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
         "linux_execute_controlled_commands",
         "calculator_calculate_expression",
         "local_execute_command",
-        "local_system_inspect",
         "read_file",
         "list_files",
         "search_text",
@@ -70,6 +69,9 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
         assert registration is not None
         assert registration.definition.name == registration.tool.name == name
         assert registration.definition.input_model.model_json_schema()["type"] == "object"
+        assert registration.definition.operation_family
+        assert registration.definition.authority_owner
+        assert registration.definition.effect_mode in set(ToolEffectMode)
 
     assert registry.resolve("fleetops_present_plan") is None
     task_record = registry.resolve("update_task_record")
@@ -91,6 +93,16 @@ def test_tool_behavior_metadata_rejects_untyped_values():
     definition = RequestUserInputTool().get_definition()
     with pytest.raises(TypeError, match="progress_kind"):
         replace(definition, progress_kind="user_inpt")
+
+
+def test_local_execute_declares_dynamic_effect_contract():
+    definition = LocalExecuteCommandTool(object()).get_definition()  # type: ignore[arg-type]
+
+    assert definition.effect_mode is ToolEffectMode.DYNAMIC
+    assert definition.effect_kind is ToolEffectKind.DYNAMIC
+    assert definition.protocol.value == "local_shell"
+    assert definition.operation_family == "local.shell"
+    assert definition.authority_owner == "local_execution_runtime"
 
 
 @pytest.mark.parametrize(

@@ -465,6 +465,7 @@ class AgentLoop:
             answer=accepted.answer, evidence_refs=accepted.evidence_refs,
             capability_observations=state.capability_observations,
             change_ledger=state.change_ledger,
+            completion_outcome=accepted.outcome.value,
             **({"error_code": "completion_blocked",
                 "termination": {"run_id": context.run_id,
                                 "prepared_action_created": False,

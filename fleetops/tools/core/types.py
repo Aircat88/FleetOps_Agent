@@ -136,8 +136,8 @@ class ToolErrorInfo:
         location = (self.batch_id, self.step_id, self.target_id)
         if self.stage is None and any(location):
             raise ValueError("tool error location requires a stage")
-        if self.stage is not None and not all(location):
-            raise ValueError("tool error stage requires a complete location")
+        if any(location) and not all(location):
+            raise ValueError("tool error location must be complete")
 
 
 ToolFailure = ToolErrorInfo
@@ -310,6 +310,12 @@ class ToolEffectKind(StrEnum):
     NONE = "none"
     READ = "read"
     WRITE = "write"
+    DYNAMIC = "dynamic"
+
+
+class ToolEffectMode(StrEnum):
+    STATIC = "static"
+    DYNAMIC = "dynamic"
 
 
 class ToolProgressKind(StrEnum):
@@ -355,12 +361,14 @@ class ToolDefinition:
     risk: ToolRisk
     timeout_seconds: float
     effect_kind: ToolEffectKind = ToolEffectKind.NONE
+    effect_mode: ToolEffectMode = ToolEffectMode.STATIC
     progress_kind: ToolProgressKind = ToolProgressKind.NONE
     convergence_group: ToolConvergenceGroup = ToolConvergenceGroup.DEFAULT
     protocol: CapabilityProtocol = CapabilityProtocol.INTERNAL
     target_kind: ToolTargetKind = ToolTargetKind.HOST_SET
-    operation_family: str = "generic"
+    operation_family: str = ""
     scope_description: str = ""
+    authority_owner: str = ""
     may_suspend: bool = False
     replay_semantics: ReplaySemantics = ReplaySemantics.REPLAY_SAFE
     verification_factory: VerificationFactory | None = None
@@ -379,12 +387,21 @@ class ToolDefinition:
             raise ValueError("tool timeout must be positive")
         if not isinstance(self.effect_kind, ToolEffectKind):
             raise TypeError("effect_kind must be ToolEffectKind")
+        if not isinstance(self.effect_mode, ToolEffectMode):
+            raise TypeError("effect_mode must be ToolEffectMode")
+        if self.effect_mode is ToolEffectMode.DYNAMIC:
+            if self.effect_kind is not ToolEffectKind.DYNAMIC or self.read_only:
+                raise ValueError("dynamic-effect tools must declare dynamic kind and not read-only")
+        elif self.effect_kind is ToolEffectKind.DYNAMIC:
+            raise ValueError("dynamic effect kind requires dynamic effect mode")
         if not isinstance(self.progress_kind, ToolProgressKind):
             raise TypeError("progress_kind must be ToolProgressKind")
         if not isinstance(self.convergence_group, ToolConvergenceGroup):
             raise TypeError("convergence_group must be ToolConvergenceGroup")
         if not self.operation_family.strip():
             raise ValueError("operation_family must not be blank")
+        if not self.authority_owner.strip():
+            raise ValueError("authority_owner must not be blank")
         if not 1 <= self.max_attempts <= 3:
             raise ValueError("max_attempts must be between 1 and 3")
         if not self.read_only and (
@@ -430,6 +447,7 @@ class SessionToolAuthorizer(Protocol):
         actor_id: str,
         policy_version: str,
         identity_refs: tuple[str, ...] = (),
+        effect_class: str | None = None,
     ) -> SessionAuthorizationDecision: ...
 
     async def matching_grant_id(
@@ -443,6 +461,7 @@ class SessionToolAuthorizer(Protocol):
         actor_id: str,
         policy_version: str,
         identity_refs: tuple[str, ...] = (),
+        effect_class: str | None = None,
     ) -> str | None: ...
 
 

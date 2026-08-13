@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -952,11 +952,12 @@ class SQLiteSessionStore:
             )
             result = connection.execute(
                 """UPDATE tool_calls SET prepared_action_id=?, prepared_action_hash=?,
-                status='preparing', record_revision=record_revision+1
+                effect_kind=?, status='preparing', record_revision=record_revision+1
                 WHERE part_id=? AND status='proposed' AND record_revision=?""",
                 (
                     action.action_id,
                     action.action_hash,
+                    action.effect.effect_class,
                     row["part_id"],
                     row["record_revision"],
                 ),
@@ -1275,6 +1276,7 @@ class SQLiteSessionStore:
         operation_call_id: str,
         dispatch_token: str,
         grant_id: str | None = None,
+        effect_kind: str | None = None,
     ) -> bool:
         return await self._write(
             self._mark_tool_call_running_sync,
@@ -1284,6 +1286,7 @@ class SQLiteSessionStore:
             operation_call_id,
             dispatch_token,
             grant_id,
+            effect_kind,
         )
 
     def _mark_tool_call_running_sync(
@@ -1294,6 +1297,7 @@ class SQLiteSessionStore:
         operation_call_id: str,
         dispatch_token: str,
         grant_id: str | None,
+        effect_kind: str | None,
     ) -> bool:
         now = datetime.now(timezone.utc)
         with self._transaction() as connection:
@@ -1318,12 +1322,17 @@ class SQLiteSessionStore:
                 dispatch_phase=DispatchPhase.CLAIMED,
                 dispatch_token=dispatch_token,
             )
+            replacement = replace(
+                replacement,
+                effect_kind=effect_kind or replacement.effect_kind,
+            )
             result = connection.execute(
-                """UPDATE tool_calls SET status=?, dispatch_phase='claimed', dispatch_token=?,
+                """UPDATE tool_calls SET status=?, effect_kind=?, dispatch_phase='claimed', dispatch_token=?,
                 operation_run_id=?, operation_call_id=?, grant_id=?, started_at=?, record_revision=?
                 WHERE part_id=? AND status=? AND record_revision=?""",
                 (
                     replacement.status.value,
+                    replacement.effect_kind,
                     dispatch_token,
                     replacement.operation_run_id,
                     replacement.operation_call_id,

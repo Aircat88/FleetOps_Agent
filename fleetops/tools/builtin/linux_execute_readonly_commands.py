@@ -138,6 +138,9 @@ class ExecuteReadOnlyCommandsTool(FleetOpsTool):
             convergence_group=ToolConvergenceGroup.REMOTE_EXECUTION,
             protocol=CapabilityProtocol.SHELL_ARGV,
             target_kind=ToolTargetKind.HOST_SET,
+            operation_family="remote.shell_argv.read",
+            scope_description="frozen direct argv commands on selected managed hosts",
+            authority_owner="remote_access",
         )
 
     async def execute(

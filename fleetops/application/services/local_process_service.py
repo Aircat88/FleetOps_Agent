@@ -22,6 +22,7 @@ from fleetops.application.ports.local_execution import (
     LocalRetentionScope,
     LocalRunCleanupReason,
     verify_local_execution_digest,
+    local_actual_effect,
 )
 
 
@@ -32,6 +33,7 @@ class _ManagedLocalProcess:
     status: LocalProcessStatus
     execution_digest: str
     settings_digest: str
+    concurrent_read: bool
     lifecycle_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -48,7 +50,7 @@ class LocalExecutionService(LocalExecutionPort):
         self._settings = settings
         self._audit = audit
         self._processes: dict[str, _ManagedLocalProcess] = {}
-        self._starting_sessions: set[str] = set()
+        self._starting_sessions: dict[str, tuple[bool, ...]] = {}
         self._lock = asyncio.Lock()
         self._pending_audit_finalizations: dict[
             tuple[str, str], LocalProcessAuditRecord
@@ -67,14 +69,26 @@ class LocalExecutionService(LocalExecutionPort):
             ),
             required=True,
         )
+        concurrent_read = local_actual_effect(execution) == "read"
         async with self._lock:
-            session_busy = execution.session_id in self._starting_sessions or any(
-                item.handle.session_id == execution.session_id
+            starting = self._starting_sessions.get(execution.session_id, ())
+            active = tuple(
+                item for item in self._processes.values()
+                if item.handle.session_id == execution.session_id
                 and item.status is LocalProcessStatus.RUNNING
-                for item in self._processes.values()
+            )
+            session_busy = (
+                (starting or active)
+                and not (
+                    concurrent_read
+                    and all(starting)
+                    and all(item.concurrent_read for item in active)
+                )
             )
             if not session_busy:
-                self._starting_sessions.add(execution.session_id)
+                self._starting_sessions[execution.session_id] = (
+                    *starting, concurrent_read
+                )
         if session_busy:
             await self._append_audit(
                 self._audit_record(
@@ -118,7 +132,13 @@ class LocalExecutionService(LocalExecutionPort):
             raise
         finally:
             async with self._lock:
-                self._starting_sessions.discard(execution.session_id)
+                starting = self._starting_sessions.get(execution.session_id, ())
+                if starting:
+                    remaining = starting[1:]
+                    if remaining:
+                        self._starting_sessions[execution.session_id] = remaining
+                    else:
+                        self._starting_sessions.pop(execution.session_id, None)
         handle = LocalProcessHandle(
             process_id=process_id,
             pid=driver_handle.pid,
@@ -134,6 +154,7 @@ class LocalExecutionService(LocalExecutionPort):
             status=observation.status,
             execution_digest=execution.execution_digest,
             settings_digest=execution.settings.digest,
+            concurrent_read=concurrent_read,
         )
         async with self._lock:
             self._processes[handle.process_id] = managed

@@ -44,6 +44,7 @@ class SearchTextTool(FleetOpsTool):
             effect_kind=ToolEffectKind.READ, progress_kind=ToolProgressKind.WORKSPACE,
             convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.NONE,
             operation_family="workspace.search", scope_description="workspace path pattern",
+            authority_owner="workspace_port",
         )
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:

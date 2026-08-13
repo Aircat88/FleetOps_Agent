@@ -114,6 +114,8 @@ class EffectEvidence(BaseModel):
     effect: LocalEffect
     command_index: int
     reason_code: str
+    provenance: str = "builtin_effect_rule:v1"
+    confidence: Literal["high", "medium", "low"] = "high"
 
 
 class LocalExecutionAnalysis(BaseModel):
@@ -296,3 +298,19 @@ def stable_digest(value: object) -> str:
 
 def verify_local_execution_digest(execution: FrozenLocalExecution) -> bool:
     return stable_digest(execution.digest_payload()) == execution.execution_digest
+
+
+def local_actual_effect(execution: FrozenLocalExecution) -> Literal["read", "write", "unknown"]:
+    """Derive the one governance effect from a frozen local invocation."""
+    if execution.action is LocalExecutionAction.OBSERVE:
+        return "read"
+    if execution.action is LocalExecutionAction.KILL:
+        return "write"
+    if execution.analysis.completeness is AnalysisCompleteness.INCOMPLETE:
+        return "unknown"
+    if (
+        execution.retention_scope is LocalRetentionScope.RUN
+        and execution.analysis.effects <= {LocalEffect.WORKSPACE_READ}
+    ):
+        return "read"
+    return "write"

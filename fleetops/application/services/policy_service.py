@@ -51,7 +51,10 @@ class FleetOpsPolicy:
             return self._deny("environment_denied", "Environment is not allowed")
         if self._allowed_actor_ids is not None and request.actor_id not in self._allowed_actor_ids:
             return self._deny("actor_denied", "Actor is not allowed")
-        if any(clause.effect_class is EffectClass.UNKNOWN for clause in request.clauses):
+        if (
+            request.protocol is not CapabilityProtocol.LOCAL_SHELL
+            and any(clause.effect_class is EffectClass.UNKNOWN for clause in request.clauses)
+        ):
             return self._deny("unknown_effect", "Command effect could not be determined")
         if self._deny_matcher is not None and request.protocol in {
             CapabilityProtocol.CONTROLLED_SHELL,

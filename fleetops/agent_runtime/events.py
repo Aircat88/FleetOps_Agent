@@ -50,6 +50,7 @@ class RuntimeEventType(StrEnum):
     TOOL_COMPLETED = "tool_completed"
     TOOL_DENIED = "tool_denied"
     TOOL_STALLED = "tool_stalled"
+    TOOL_PREPARATION_FAILED = "tool_preparation_failed"
     CONTEXT_PACKET_DROPPED = "context_packet_dropped"
     CONTEXT_PROTOCOL_REPAIRED = "context_protocol_repaired"
 

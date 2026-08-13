@@ -51,6 +51,7 @@ class ReadFileTool(FleetOpsTool):
             effect_kind=ToolEffectKind.READ, progress_kind=ToolProgressKind.WORKSPACE,
             convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.NONE,
             operation_family="workspace.read", scope_description="workspace-relative file",
+            authority_owner="workspace_port",
         )
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:

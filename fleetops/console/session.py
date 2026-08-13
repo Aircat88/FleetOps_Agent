@@ -558,7 +558,8 @@ class OperatorSession:
                 ),
                 f"change-ledger:{result.run_id}",
             ))
-        if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE:
+        is_partial = response.completion_outcome == "partial"
+        if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE and not is_partial:
             assert response.termination is not None
             self._io.dispatch(CommandFailed(render_error(
                 message,
@@ -571,9 +572,11 @@ class OperatorSession:
             ), response.error_code))
         self._io.dispatch(TurnCompleted(
             result.run_id,
-            "failed"
-            if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
-            else "completed",
+            "partial" if is_partial else (
+                "failed"
+                if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
+                else "completed"
+            ),
         ))
         self._io.dispatch(SummaryAdded(
             entry_id=f"turn-summary:{result.run_id}",
@@ -585,11 +588,11 @@ class OperatorSession:
                 input_tokens=None,
                 output_tokens=None,
                 tools=len(response.capability_observations),
-                status=(
+                status=("partial" if is_partial else (
                     "failed"
                     if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
                     else "completed"
-                ),
+                )),
                 files_changed=len(response.change_ledger.files),
             ).removeprefix("▣ "),
         ))

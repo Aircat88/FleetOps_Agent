@@ -29,6 +29,7 @@ class FleetOpsSessionToolAuthorizer:
         actor_id: str,
         policy_version: str,
         identity_refs: tuple[str, ...] = (),
+        effect_class: str | None = None,
     ) -> SessionAuthorizationDecision:
         if definition.read_only:
             return SessionAuthorizationDecision.ALLOW
@@ -52,6 +53,7 @@ class FleetOpsSessionToolAuthorizer:
             session_id=session_id, workspace_root=workspace_root,
             actor_id=actor_id, policy_version=policy_version,
             identity_refs=identity_refs,
+            effect_class=effect_class,
         ):
             return SessionAuthorizationDecision.ALLOW
         return SessionAuthorizationDecision.ASK
@@ -67,6 +69,7 @@ class FleetOpsSessionToolAuthorizer:
         actor_id: str,
         policy_version: str,
         identity_refs: tuple[str, ...] = (),
+        effect_class: str | None = None,
     ) -> str | None:
         if session_id is None or workspace_root is None or definition.read_only:
             return None
@@ -87,7 +90,7 @@ class FleetOpsSessionToolAuthorizer:
                 and grant.path_scope == paths
                 and grant.machine_scope == tuple(sorted(target_ids))
                 and grant.identity_refs == tuple(sorted(identity_refs))
-                and grant.effect_class == definition.effect_kind.value
+                and grant.effect_class == (effect_class or definition.effect_kind.value)
                 and grant.policy_version == policy_version == session.policy_version
                 and grant.config_revision == session.config_revision
                 and grant.session_scope_revision == session.scope_revision

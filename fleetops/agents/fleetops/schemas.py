@@ -105,6 +105,9 @@ class FleetOpsResponse(BaseModel):
     capability_observations: tuple[CapabilityObservation, ...] = ()
     change_ledger: ChangeLedger = Field(default_factory=ChangeLedger)
     error_code: str | None = None
+    completion_outcome: Literal[
+        "success", "informational", "partial", "blocked"
+    ] | None = None
     termination: RunTerminationPayload | None = None
 
     @model_validator(mode="after")

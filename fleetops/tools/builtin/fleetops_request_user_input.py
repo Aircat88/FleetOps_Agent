@@ -72,6 +72,9 @@ class RequestUserInputTool(FleetOpsTool):
             progress_kind=ToolProgressKind.USER_INPUT,
             convergence_group=ToolConvergenceGroup.INTERACTION,
             target_kind=ToolTargetKind.NONE,
+            operation_family="interaction.request",
+            scope_description="one persistent user interaction",
+            authority_owner="interaction_service",
             may_suspend=True,
         )
 

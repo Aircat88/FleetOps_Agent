@@ -50,7 +50,10 @@ class FleetOpsTool(ABC):
             resolved_targets=context.resolved_targets,
             effect=EffectDescriptor(
                 effect_class=definition.effect_kind.value,
-                external_side_effect=not definition.read_only,
+                external_side_effect=(
+                    not definition.read_only
+                    or definition.effect_mode.value == "dynamic"
+                ),
                 reversible=definition.operation_family.startswith("workspace."),
             ),
             preview=ActionPreview(

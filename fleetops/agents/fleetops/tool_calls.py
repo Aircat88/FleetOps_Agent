@@ -98,6 +98,7 @@ class ToolCallTransitionPort(Protocol):
         operation_call_id: str,
         dispatch_token: str,
         grant_id: str | None = None,
+        effect_kind: str | None = None,
     ) -> bool: ...
 
     async def consume_authorization_and_mark_running(

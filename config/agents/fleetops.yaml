@@ -8,7 +8,6 @@ tools:
   - calculator_calculate_expression
   - linux_execute_controlled_commands
   - local_execute_command
-  - local_system_inspect
   - read_file
   - list_files
   - search_text

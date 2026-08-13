@@ -89,6 +89,22 @@ def pid_exists(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
+def test_powershell_ast_parser_reuses_worker_and_cached_tree():
+    parser = PowerShellAstParser(timeout_seconds=15.0)
+    try:
+        first = parser.parse("Get-Command python")
+        assert parser._worker is not None
+        worker_pid = parser._worker.pid
+
+        second = parser.parse("Get-Command python")
+
+        assert second is first
+        assert parser._worker is not None
+        assert parser._worker.pid == worker_pid
+    finally:
+        parser.close()
+
+
 @pytest.mark.asyncio
 async def test_local_process_captures_incremental_output_without_duplication(tmp_path):
     executor = execution_service()
@@ -151,8 +167,8 @@ async def test_concurrent_starts_allow_only_one_process_per_session(tmp_path):
     executor = execution_service()
 
     results = await asyncio.gather(
-        executor.start(execution(tmp_path, command="Start-Sleep -Seconds 10")),
-        executor.start(execution(tmp_path, command="Start-Sleep -Seconds 10")),
+        executor.start(execution(tmp_path, command="cmd.exe /c ping -n 10 127.0.0.1")),
+        executor.start(execution(tmp_path, command="cmd.exe /c ping -n 10 127.0.0.1")),
         return_exceptions=True,
     )
 
@@ -162,6 +178,19 @@ async def test_concurrent_starts_allow_only_one_process_per_session(tmp_path):
         and str(item) == "a Session may have only one active local process"
         for item in results
     ) == 1
+    await executor.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_run_scoped_read_processes_can_start_concurrently(tmp_path):
+    executor = execution_service()
+
+    results = await asyncio.gather(
+        executor.start(execution(tmp_path, command="Start-Sleep -Seconds 1")),
+        executor.start(execution(tmp_path, command="Start-Sleep -Seconds 1")),
+    )
+
+    assert all(item.status in {ProcessStatus.RUNNING, ProcessStatus.EXITED} for item in results)
     await executor.cleanup_all()
 
 

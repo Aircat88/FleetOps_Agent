@@ -58,6 +58,7 @@ class CreateFileTool(FleetOpsTool):
             effect_kind=ToolEffectKind.WRITE, progress_kind=ToolProgressKind.WORKSPACE,
             convergence_group=ToolConvergenceGroup.LOCAL_EXECUTION, target_kind=ToolTargetKind.NONE,
             operation_family="workspace.create", scope_description="workspace-relative file",
+            authority_owner="workspace_port",
             replay_semantics=ReplaySemantics.NON_REPLAYABLE,
             verification_factory=_verification,
         )

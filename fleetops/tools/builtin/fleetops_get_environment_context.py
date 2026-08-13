@@ -96,6 +96,9 @@ class GetEnvironmentContextTool(FleetOpsTool):
             progress_kind=ToolProgressKind.ENVIRONMENT_CONTEXT,
             convergence_group=ToolConvergenceGroup.CONTEXT,
             target_kind=ToolTargetKind.ENVIRONMENT,
+            operation_family="inventory.context",
+            scope_description="authoritative managed environment snapshot",
+            authority_owner="inventory_repository",
         )
 
     async def execute(
