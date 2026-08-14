@@ -232,7 +232,7 @@ class ExecuteReadOnlyCommandsTool(FleetOpsTool):
                     "partial_commands",
                     ToolErrorCategory.TRANSPORT,
                     "Some commands could not be executed",
-                    False,
+                    "all_commands_completed",
                 ),
             )
         return TargetResult(
@@ -243,7 +243,7 @@ class ExecuteReadOnlyCommandsTool(FleetOpsTool):
                 "all_commands_failed",
                 ToolErrorCategory.TRANSPORT,
                 "Commands could not be executed on this target",
-                False,
+                "at_least_one_command_completed",
             ),
         )
 

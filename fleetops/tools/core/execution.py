@@ -455,7 +455,7 @@ class OutputProcessor:
                 "all_targets_failed",
                 ToolErrorCategory.REMOTE_EXECUTION,
                 "Tool failed for all targets",
-                False,
+                "at_least_one_target_succeeded",
             ),
         )
 

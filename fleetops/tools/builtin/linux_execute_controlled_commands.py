@@ -487,7 +487,7 @@ def _target_results(
                     code or "controlled_execution_stopped",
                     ToolErrorCategory.REMOTE_EXECUTION,
                     "Controlled execution stopped before this target was verified",
-                    False,
+                    "target_verification_completed",
                 ),
             )
         )

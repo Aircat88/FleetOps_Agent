@@ -131,6 +131,13 @@ class ToolErrorInfo:
     def __post_init__(self) -> None:
         if not self.code or not self.safe_message:
             raise ValueError("tool error code and safe_message must not be empty")
+        if (
+            not isinstance(self.failed_precondition, str)
+            or not self.failed_precondition.strip()
+        ):
+            raise ValueError(
+                "tool error failed_precondition must be a non-empty string"
+            )
         if self.category is not ToolErrorCategory.VALIDATION and self.issues:
             raise ValueError("only validation errors may contain validation issues")
         location = (self.batch_id, self.step_id, self.target_id)

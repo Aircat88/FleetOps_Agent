@@ -15,6 +15,12 @@ from fleetops.agent_runtime.loop import LoopControl
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.agent_runtime.runtime import AgentRuntime
 from fleetops.agent_runtime.outcome import RunOutcome, RunStatus
+from fleetops.agent_runtime.budgets import (
+    BudgetExceeded,
+    DeadlineInsufficient,
+    ModelRequestRejected,
+    ModelRetryExhausted,
+)
 from fleetops.agents.fleetops.completion import (
     CompletionBlocked,
     CompletionGate,
@@ -40,6 +46,7 @@ from fleetops.agents.fleetops.tool_calls import (
     ToolCallRecord,
     ToolCallStatus,
 )
+from fleetops.agents.fleetops.run_termination import project_run_termination
 from fleetops.application.services.change_ledger import append_tool_result
 from fleetops.application.services.interaction_service import InteractionRequest, InteractionKind
 from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole, LLMToolCall, LLMToolSpec
@@ -116,6 +123,42 @@ class AgentLoop:
         except asyncio.CancelledError:
             await context.events.emit(RuntimeEventType.RUN_CANCELLED)
             raise
+        except BudgetExceeded as exc:
+            return await self._terminate(
+                state,
+                context,
+                last,
+                code="budget_exceeded",
+                status=RunStatus.BUDGET_EXCEEDED,
+                message=f"Budget exceeded: {exc.dimension}",
+            )
+        except DeadlineInsufficient:
+            return await self._terminate(
+                state,
+                context,
+                last,
+                code="deadline_insufficient",
+                status=RunStatus.DEADLINE_INSUFFICIENT,
+                message="Insufficient time to start another model call",
+            )
+        except ModelRetryExhausted:
+            return await self._terminate(
+                state,
+                context,
+                last,
+                code="model_retry_exhausted",
+                status=RunStatus.MODEL_RETRY_EXHAUSTED,
+                message="Model provider retries were exhausted",
+            )
+        except ModelRequestRejected as exc:
+            return await self._terminate(
+                state,
+                context,
+                last,
+                code="model_request_rejected",
+                status=RunStatus.MODEL_REQUEST_REJECTED,
+                message=exc.safe_message,
+            )
         except Exception as exc:
             state = self._runtime_failure_response(state, context, exc)
             return RunOutcome(
@@ -123,6 +166,28 @@ class AgentLoop:
                 error_code=type(exc).__name__, error_message=str(exc),
                 budget=context.budget.snapshot(),
             )
+
+    async def _terminate(
+        self,
+        state: FleetOpsAgentState,
+        context: RunContext,
+        last_node: str,
+        *,
+        code: str,
+        status: RunStatus,
+        message: str,
+    ) -> RunOutcome[FleetOpsAgentState]:
+        response = project_run_termination(
+            state, run_id=context.run_id, error_code=code
+        )
+        return RunOutcome(
+            status=status,
+            state=state.model_copy(update={"error_code": code, "response": response}),
+            last_node=last_node,
+            error_code=code,
+            error_message=message,
+            budget=context.budget.snapshot(),
+        )
 
     async def _request(
         self, state: FleetOpsAgentState, context: RunContext

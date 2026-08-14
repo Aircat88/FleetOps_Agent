@@ -679,6 +679,12 @@ class ToolRuntime:
                     effect_class=effect_class,
                 ) if self._session_authorizer else None
                 if grant_id is None:
+                    if (
+                        permission.protocol is CapabilityProtocol.LOCAL_SHELL
+                        and policy_decision.disposition
+                        is PolicyDisposition.REQUIRE_APPROVAL
+                    ):
+                        return policy_decision
                     return PolicyDecision(
                         PolicyDisposition.ALLOW,
                         "session_scope_allowed",
