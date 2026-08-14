@@ -26,6 +26,7 @@ from fleetops.console.renderers import (
     render_turn_summary,
     render_welcome,
 )
+from fleetops.console.presentation import safe_entry_details
 from fleetops.console.turn_queue import TurnQueue
 from fleetops.console.view_model import (
     AssistantCompleted,
@@ -304,6 +305,8 @@ class OperatorSession:
             await self._resume_session(command_value)
         elif handler == "storage":
             await self._show_storage()
+        elif handler == "usage":
+            await self._show_usage()
         elif handler == "export":
             await self._export_session(command_value)
         elif handler == "cleanup":
@@ -491,7 +494,14 @@ class OperatorSession:
         request = self._pending_interaction
         assert request is not None
         self._pending_interaction = None
-        self._io.dispatch(InteractionDecided())
+        decision = str(response.get("decision", "answered"))
+        self._io.dispatch(InteractionDecided(
+            "approved_session" if decision == "approve_for_session" else (
+                "approved_once" if decision == "approve_once" else (
+                    "rejected" if decision == "reject" else "answered"
+                )
+            )
+        ))
         result = await self._application.sessions.reply_interaction(
             session_id=self._session_id,
             interaction_id=request.interaction_id,
@@ -523,6 +533,7 @@ class OperatorSession:
                 "run_id": result.run_id,
                 "revision": result.revision,
                 "session_status": result.session_status.value,
+                "run": result.run.model_dump(mode="json"),
                 "response": response.model_dump(mode="json"),
             },
         )
@@ -543,19 +554,10 @@ class OperatorSession:
         if response.change_ledger.changes:
             self._io.dispatch(CommandSucceeded(
                 "Change Ledger: "
-                + json.dumps(
-                    {
-                        "files": list(response.change_ledger.files),
-                        "lines_added": response.change_ledger.lines_added,
-                        "lines_deleted": response.change_ledger.lines_deleted,
-                        "verifications": [
-                            item.model_dump(mode="json")
-                            for item in response.change_ledger.verifications
-                        ],
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                ),
+                f"{len(response.change_ledger.files)} files · "
+                f"+{response.change_ledger.lines_added} "
+                f"-{response.change_ledger.lines_deleted} · "
+                f"{len(response.change_ledger.verifications)} verification(s)",
                 f"change-ledger:{result.run_id}",
             ))
         is_partial = response.completion_outcome == "partial"
@@ -570,30 +572,21 @@ class OperatorSession:
                 ),
                 next_action="Inspect the workspace and use /details before retrying.",
             ), response.error_code))
-        self._io.dispatch(TurnCompleted(
-            result.run_id,
-            "partial" if is_partial else (
-                "failed"
-                if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
-                else "completed"
-            ),
-        ))
+        self._io.dispatch(TurnCompleted(result.run_id, result.run.status))
         self._io.dispatch(SummaryAdded(
             entry_id=f"turn-summary:{result.run_id}",
             run_id=result.run_id,
             content=render_turn_summary(
                 agent="fleetops-agent",
                 model=self._model_id,
-                duration_seconds=None,
-                input_tokens=None,
-                output_tokens=None,
-                tools=len(response.capability_observations),
-                status=("partial" if is_partial else (
-                    "failed"
-                    if response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
-                    else "completed"
-                )),
+                duration_seconds=(result.run.duration_ms / 1000 if result.run.duration_ms is not None else None),
+                input_tokens=result.run.input_tokens,
+                output_tokens=result.run.output_tokens,
+                tools=result.run.tool_calls,
+                status=result.run.status,
                 files_changed=len(response.change_ledger.files),
+                cached_tokens=result.run.cached_tokens,
+                usage_reported=result.run.usage_reported,
             ).removeprefix("▣ "),
         ))
 
@@ -823,8 +816,12 @@ class OperatorSession:
                 None,
             )
             if entry is not None:
+                details = safe_entry_details(entry)
+                if not details:
+                    self._io.dispatch(CommandFailed("No safe details are available."))
+                    return
                 self._io.dispatch(CommandSucceeded(
-                    json.dumps(entry.details, ensure_ascii=False, indent=2, default=str),
+                    details,
                     f"details:{entry_id}",
                 ))
                 return
@@ -870,6 +867,36 @@ class OperatorSession:
             json.dumps(asdict(usage), ensure_ascii=False, indent=2),
             "storage-view",
         ))
+
+    async def _show_usage(self) -> None:
+        if self._session_id is None:
+            self._io.dispatch(CommandFailed("No Session is selected."))
+            return
+        metadata = await self._application.sessions.get_session(
+            session_id=self._session_id, actor_id=self._actor_id
+        )
+        usage = metadata.usage
+        lines = [
+            "SESSION MODEL USAGE",
+            f"Runs          {usage.total_runs}",
+            f"LLM calls     {usage.total_llm_calls}",
+            f"Tool calls    {usage.total_tool_calls}",
+            (
+                f"Tokens        {usage.input_tokens} in / {usage.output_tokens} out"
+                if usage.usage_complete else (
+                    "Tokens        not fully reported by provider"
+                    if not usage.input_tokens and not usage.output_tokens else
+                    f"Tokens        at least {usage.input_tokens} in / "
+                    f"{usage.output_tokens} out (partial provider reporting)"
+                )
+            ),
+            f"Cached tokens {usage.cached_tokens}",
+            f"LLM latency   {usage.llm_latency_ms} ms",
+            f"Tool latency  {usage.tool_latency_ms} ms",
+        ]
+        if usage.estimated_cost is not None:
+            lines.append(f"Estimated cost {usage.estimated_cost:g}")
+        self._io.dispatch(CommandSucceeded("\n".join(lines), "usage-view"))
 
     async def _export_session(self, user_input: str) -> None:
         if self._session_id is None:

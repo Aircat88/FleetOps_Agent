@@ -66,6 +66,7 @@ class LLMToolSpec(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{2,63}$")
     description: str
     input_schema: dict[str, Any]
+    presentation_text_field: str | None = Field(default=None, exclude=True)
 
 
 class TokenUsage(BaseModel):
@@ -73,7 +74,9 @@ class TokenUsage(BaseModel):
 
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
+    cached_tokens: int = Field(default=0, ge=0)
     total_tokens: int | None = Field(default=None, ge=0)
+    reported: bool = False
 
     @model_validator(mode="after")
     def fill_total(self) -> TokenUsage:

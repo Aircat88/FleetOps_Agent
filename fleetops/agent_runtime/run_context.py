@@ -65,14 +65,18 @@ class RunUsageAccumulator:
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
+    usage_reported: bool = True
     llm_latency_ms: int = 0
     tool_latency_ms: int = 0
 
     def record_llm(
-        self, *, input_tokens: int, output_tokens: int, latency_ms: int
+        self, *, input_tokens: int, output_tokens: int, cached_tokens: int,
+        latency_ms: int, usage_reported: bool,
     ) -> None:
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
+        self.cached_tokens += cached_tokens
+        self.usage_reported = self.usage_reported and usage_reported
         self.llm_latency_ms += latency_ms
 
     def record_tool(self, *, latency_ms: int) -> None:

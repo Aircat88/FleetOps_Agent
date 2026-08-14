@@ -17,6 +17,7 @@ from fleetops.llm.events import (
     tool_input_start,
 )
 from fleetops.llm.types import FinishReason, TokenUsage
+from fleetops.llm.json_stream import JsonStringFieldProjector
 
 
 async def events(*values):
@@ -67,3 +68,12 @@ async def test_collector_rejects_orphan_and_unclosed_events():
                 response_finish(FinishReason.STOP, TokenUsage(), 1),
             )
         )
+
+
+def test_json_string_field_projector_emits_only_allowed_fragmented_value():
+    projector = JsonStringFieldProjector("answer")
+
+    assert projector.feed('{"outcome":"informational","answer":"Hel') == "Hel"
+    assert projector.feed('lo \\u4e16') == "lo 世"
+    assert projector.feed('\\u754c","secret":"must-not-appear"}') == "界"
+    assert projector.feed("ignored") == ""

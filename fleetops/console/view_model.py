@@ -100,12 +100,23 @@ class FooterState:
     model: str = "unknown"
     mode: str = "approval_required"
     escape_hint: str | None = None
+    context: "ContextTelemetry | None" = None
+    unseen_entry_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class NoticeView:
     message: str
     level: Literal["info", "warning", "error"] = "info"
+
+
+@dataclass(frozen=True, slots=True)
+class ContextTelemetry:
+    llm_call_index: int
+    estimated_input_tokens: int
+    usable_input_tokens: int | None
+    context_window_tokens: int | None
+    compaction_applied: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +240,7 @@ class ToolFailed:
     message: str = "Tool failed"
     details: dict[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
+    status: str = "failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,7 +259,16 @@ class InteractionRequested:
 
 @dataclass(frozen=True, slots=True)
 class InteractionDecided:
-    pass
+    status: str = "approved"
+
+
+@dataclass(frozen=True, slots=True)
+class ContextTelemetryUpdated:
+    llm_call_index: int
+    estimated_input_tokens: int
+    usable_input_tokens: int | None
+    context_window_tokens: int | None
+    compaction_applied: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +353,7 @@ UiAction: TypeAlias = (
     | UserPromptAccepted | AssistantStarted | AssistantDelta | AssistantCompleted
     | AssistantFailed | ToolPrepared | ToolStarted | ToolCompleted | ToolFailed
     | ToolCancelled | InteractionRequested | InteractionDecided
+    | ContextTelemetryUpdated
     | CloseConfirmRequested | CloseConfirmDecided | QueueChanged | ComposerChanged | CancelRequested
     | RunCancelled | TurnCompleted | SummaryAdded | CommandSucceeded | CommandFailed
     | NoticeChanged | ReplayStarted | ReplayItem | ReplayCompleted
@@ -460,13 +482,52 @@ class ConsoleUiReducer:
         if isinstance(action, (ToolCompleted, ToolFailed, ToolCancelled)):
             return _finish_tool(state, action)
         if isinstance(action, InteractionRequested):
-            return replace(state, decision=DecisionView(DecisionKind.INTERACTION, action.request))
+            request = action.request
+            payload = getattr(request, "safe_payload", {})
+            if getattr(request, "kind", None) and getattr(request.kind, "value", request.kind) == "approval":
+                preview = payload.get("preview", {}) if isinstance(payload, dict) else {}
+                content = str(preview.get("summary", "Exact prepared action")) if isinstance(preview, dict) else "Exact prepared action"
+                title = "PERMISSION REQUIRED"
+            else:
+                content = str(payload.get("prompt", "Input is required.")) if isinstance(payload, dict) else "Input is required."
+                title = "INPUT REQUIRED"
+            entry = ScrollbackEntry(
+                entry_id=f"interaction:{getattr(request, 'interaction_id', 'pending')}",
+                kind=ScrollbackEntryKind.PERMISSION, content=content,
+                run_id=getattr(request, "source_run_id", None), title=title,
+                details={"status": "awaiting_approval", "request": request},
+                created_at=getattr(request, "created_at", None),
+            )
+            return replace(_upsert(state, entry), decision=DecisionView(DecisionKind.INTERACTION, request))
         if isinstance(action, CloseConfirmRequested):
             return replace(state, decision=DecisionView(DecisionKind.CLOSE_CONFIRM, action.session_id))
         if isinstance(action, CloseConfirmDecided):
             return replace(state, decision=None)
         if isinstance(action, InteractionDecided):
-            return replace(state, decision=None)
+            decision = state.decision
+            request = decision.value if decision and decision.kind is DecisionKind.INTERACTION else None
+            if request is None:
+                return replace(state, decision=None)
+            entry_id = f"interaction:{getattr(request, 'interaction_id', 'pending')}"
+            text = {
+                "approved_once": "Approved once · executing frozen action",
+                "approved_session": "Approved for session · executing frozen action",
+                "rejected": "Rejected · no action executed",
+                "answered": "Input submitted · continuing Run",
+            }.get(action.status, "Decision recorded")
+            entry = ScrollbackEntry(
+                entry_id=entry_id, kind=ScrollbackEntryKind.PERMISSION, content=text,
+                run_id=getattr(request, "source_run_id", None), title="PERMISSION",
+                details={"status": action.status, "request": request},
+                created_at=getattr(request, "created_at", None),
+            )
+            return replace(_upsert(state, entry), decision=None)
+        if isinstance(action, ContextTelemetryUpdated):
+            return replace(state, footer=replace(state.footer, context=ContextTelemetry(
+                action.llm_call_index, action.estimated_input_tokens,
+                action.usable_input_tokens, action.context_window_tokens,
+                action.compaction_applied,
+            )))
         if isinstance(action, QueueChanged):
             return replace(state, queue=action.items)
         if isinstance(action, ComposerChanged):
@@ -518,6 +579,13 @@ def _append(state: ConsoleViewState, entry: ScrollbackEntry, *, clear_error: boo
     )
 
 
+def _upsert(state: ConsoleViewState, entry: ScrollbackEntry) -> ConsoleViewState:
+    for index, current in enumerate(state.scrollback):
+        if current.entry_id == entry.entry_id:
+            return replace(state, scrollback=state.scrollback[:index] + (entry,) + state.scrollback[index + 1:])
+    return _append(state, entry)
+
+
 def _finish_tool(state: ConsoleViewState, action: ToolCompleted | ToolFailed | ToolCancelled) -> ConsoleViewState:
     call_id = action.call_id or (
         state.active.call_id if state.active and state.active.kind == "tool" else None
@@ -528,10 +596,10 @@ def _finish_tool(state: ConsoleViewState, action: ToolCompleted | ToolFailed | T
     if isinstance(action, ToolCompleted):
         content, status, details = action.summary, action.status, action.details
     elif isinstance(action, ToolFailed):
-        content, status, details = action.message, "failed", action.details
+        content, status, details = action.message, action.status, action.details
     else:
         content, status, details = action.message, "cancelled", {}
-    result = _append(state, ScrollbackEntry(
+    result = _upsert(state, ScrollbackEntry(
         key, ScrollbackEntryKind.TOOL, content, run_id=action.run_id,
         title=action.tool_name,
         details={"status": status, "call_id": call_id, **details},

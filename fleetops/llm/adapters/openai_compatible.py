@@ -417,9 +417,13 @@ class OpenAICompatibleAdapter:
 def _token_usage(value: Any) -> TokenUsage:
     input_tokens = int(_get(value, "prompt_tokens", 0) or 0)
     output_tokens = int(_get(value, "completion_tokens", 0) or 0)
+    prompt_details = _get(value, "prompt_tokens_details")
+    cached_tokens = int(_get(prompt_details, "cached_tokens", 0) or 0)
     total = _get(value, "total_tokens", None)
     return TokenUsage(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
         total_tokens=int(total) if total is not None else None,
+        reported=value is not None,
     )

@@ -35,3 +35,14 @@ def test_availability_uses_the_same_spec_as_parser():
     reducer = ConsoleUiReducer(state)
     state = reducer.reduce(SessionSelected("s", 1, "demo", "D:/work", "approval_required", "m"))
     assert DEFAULT_COMMAND_REGISTRY.available(parsed.spec, state)[0] is True
+
+
+def test_usage_and_storage_are_distinct_session_commands():
+    usage = DEFAULT_COMMAND_REGISTRY.parse("/usage")
+    storage = DEFAULT_COMMAND_REGISTRY.parse("/storage")
+    assert isinstance(usage, ParsedCommand)
+    assert isinstance(storage, ParsedCommand)
+    assert usage.spec.handler == "usage"
+    assert storage.spec.handler == "storage"
+    assert "model usage" in usage.spec.description.casefold()
+    assert "storage usage" in storage.spec.description.casefold()

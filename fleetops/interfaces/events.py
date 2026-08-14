@@ -78,6 +78,35 @@ class TextDelta(ProductEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ContextUsageUpdated(ProductEvent):
+    """Safe request-size telemetry; deliberately contains no prompt material."""
+
+    event_type: ClassVar[str] = "context_usage_updated"
+    llm_call_index: int
+    estimated_input_tokens: int
+    fixed_tokens: int
+    history_tokens: int
+    tool_schema_tokens: int
+    usable_input_tokens: int | None
+    context_window_tokens: int | None
+    compaction_applied: bool
+    estimate_source: str = "heuristic"
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {
+            "llm_call_index": self.llm_call_index,
+            "estimated_input_tokens": self.estimated_input_tokens,
+            "fixed_tokens": self.fixed_tokens,
+            "history_tokens": self.history_tokens,
+            "tool_schema_tokens": self.tool_schema_tokens,
+            "usable_input_tokens": self.usable_input_tokens,
+            "context_window_tokens": self.context_window_tokens,
+            "compaction_applied": self.compaction_applied,
+            "estimate_source": self.estimate_source,
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ToolInputStatus(ProductEvent):
     event_type: ClassVar[str] = "tool_input_status"
     call_id: str
@@ -228,6 +257,26 @@ class RuntimeProductEventProjector:
             if not isinstance(block_id, str) or not isinstance(text, str):
                 return None
             return TextDelta(**common, block_id=block_id, text=text)
+        if event.type is RuntimeEventType.CONTEXT_USAGE_UPDATED:
+            required_ints = (
+                "llm_call_index", "estimated_input_tokens", "fixed_tokens",
+                "history_tokens", "tool_schema_tokens",
+            )
+            values = {name: event.payload.get(name) for name in required_ints}
+            if not all(isinstance(value, int) and value >= 0 for value in values.values()):
+                return None
+            usable = event.payload.get("usable_input_tokens")
+            window = event.payload.get("context_window_tokens")
+            if usable is not None and (not isinstance(usable, int) or usable < 0):
+                return None
+            if window is not None and (not isinstance(window, int) or window <= 0):
+                return None
+            return ContextUsageUpdated(
+                **common, **values,
+                usable_input_tokens=usable,
+                context_window_tokens=window,
+                compaction_applied=bool(event.payload.get("compaction_applied", False)),
+            )
         if event.type in {
             RuntimeEventType.LLM_TOOL_INPUT_STARTED,
             RuntimeEventType.LLM_TOOL_INPUT_COMPLETED,

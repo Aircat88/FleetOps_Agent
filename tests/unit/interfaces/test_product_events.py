@@ -14,6 +14,7 @@ from fleetops.interfaces.events import (
     SessionStateChanged,
     TurnCompleted,
     UserInputRequested,
+    ContextUsageUpdated,
 )
 
 
@@ -105,6 +106,28 @@ async def test_runtime_projection_produces_typed_safe_correlated_events():
     assert "secret-model" not in serialized
     assert "must not appear" not in serialized
     assert "secret output" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_context_usage_projection_keeps_only_safe_counts():
+    sink = MemoryProductSink()
+    projector = RuntimeProductEventProjector("s-1", sink)
+    await projector.emit(runtime_event(
+        RuntimeEventType.CONTEXT_USAGE_UPDATED, 1,
+        {
+            "llm_call_index": 2, "estimated_input_tokens": 42000,
+            "fixed_tokens": 5000, "history_tokens": 31000,
+            "tool_schema_tokens": 6000, "usable_input_tokens": 120000,
+            "context_window_tokens": 128000, "compaction_applied": True,
+            "prompt": "must not be exposed",
+        },
+    ))
+
+    event = sink.events[0]
+    assert isinstance(event, ContextUsageUpdated)
+    assert event.estimated_input_tokens == 42000
+    assert event.compaction_applied is True
+    assert "must not be exposed" not in str(event.to_dict())
 
 
 @pytest.mark.parametrize(

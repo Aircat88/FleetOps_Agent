@@ -151,6 +151,27 @@ class FleetOpsContextAssembler:
             < budget.usable_input_tokens
         )
 
+    def request_telemetry(
+        self,
+        *,
+        fixed_messages: tuple[LLMMessage, ...],
+        history: tuple[LLMMessage, ...],
+        tools: tuple[LLMToolSpec, ...],
+        context_window_tokens: int | None,
+        max_output_tokens: int | None,
+    ) -> tuple[int, int, int, int | None]:
+        fixed = self._message_tokens(fixed_messages)
+        history_tokens = self._message_tokens(history)
+        tool_tokens = self._tool_tokens(tools)
+        usable = (
+            self._compactor.budget(
+                context_window_tokens=context_window_tokens,
+                max_output_tokens=max_output_tokens,
+            ).usable_input_tokens
+            if context_window_tokens is not None else None
+        )
+        return fixed, history_tokens, tool_tokens, usable
+
     def _message_tokens(self, messages: tuple[LLMMessage, ...]) -> int:
         return sum(
             self._estimator.count_text(message.content or "")

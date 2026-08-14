@@ -27,11 +27,14 @@ from prompt_toolkit.layout import (
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
+from prompt_toolkit.utils import get_cwidth
 
 from fleetops.console.commands import CommandRegistry, DEFAULT_COMMAND_REGISTRY
+from fleetops.console.entry_store import ConsoleEntryStore
 from fleetops.console.renderers import render_state_plain
 from fleetops.console.theme import ConsoleTheme, select_theme, width_policy
 from fleetops.console.view_model import ConsoleViewState, DecisionKind
+from fleetops.console.viewport import ConsoleViewport, ConsoleViewportControl
 from fleetops.security.redaction import SecretRedactor
 
 
@@ -95,21 +98,6 @@ class ConsoleCompleter(Completer):
             return
 
 
-class ConsoleBodyControl(FormattedTextControl):
-    def __init__(self, *args, scroll: Callable[[int], None], **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._scroll = scroll
-
-    def mouse_handler(self, mouse_event: MouseEvent):
-        if mouse_event.event_type is MouseEventType.SCROLL_UP:
-            self._scroll(-3)
-            return None
-        if mouse_event.event_type is MouseEventType.SCROLL_DOWN:
-            self._scroll(3)
-            return None
-        return super().mouse_handler(mouse_event)
-
-
 class AsyncConsoleTerminal:
     """Retained Console surface with a fixed composer and status line."""
 
@@ -140,11 +128,9 @@ class AsyncConsoleTerminal:
         self._run_task: asyncio.Task[object] | None = None
         self._decision_index = 0
         self._decision_submitting = False
-        self._follow_tail = True
-        self._new_output = False
-        self._body_line_count = 1
-        self._body_cursor_line = 0
-        self._frozen_body_state: ConsoleViewState | None = None
+        self._entries = ConsoleEntryStore(self._redactor)
+        self._viewport = ConsoleViewport()
+        self._compat_body_snapshot: FormattedText | None = None
 
         self._history = InMemoryHistory()
         self._buffer = Buffer(
@@ -154,12 +140,10 @@ class AsyncConsoleTerminal:
             complete_while_typing=True,
         )
         self._bindings = self._create_bindings()
-        self._body = ConsoleBodyControl(
-            self._body_text,
-            focusable=False,
-            show_cursor=False,
-            get_cursor_position=self._body_cursor_position,
-            scroll=self._scroll_body,
+        self._body = ConsoleViewportControl(
+            self._entries, self._viewport,
+            invalidate=lambda: self.application.invalidate(),
+            decision_click=self._click_decision,
         )
         self._queue = FormattedTextControl(self._queue_text, focusable=False)
         self._status = FormattedTextControl(self._status_text, focusable=False)
@@ -170,7 +154,7 @@ class AsyncConsoleTerminal:
             dont_extend_height=True,
         )
         self._body_window = Window(
-            self._body, wrap_lines=True, always_hide_cursor=True,
+            self._body, wrap_lines=False, always_hide_cursor=True,
         )
         root = HSplit(
             (
@@ -220,6 +204,15 @@ class AsyncConsoleTerminal:
             "error": f"bold {theme.error}".strip(),
             "status": f"bg:{theme.surface} {theme.muted}".strip(),
         })
+
+    # Kept as read-only compatibility accessors for existing integrations.
+    @property
+    def _follow_tail(self) -> bool:
+        return self._viewport.follow_tail
+
+    @property
+    def _new_output(self) -> bool:
+        return self._viewport.unseen_entry_count > 0
 
     def _create_bindings(self) -> KeyBindings:
         bindings = KeyBindings()
@@ -294,11 +287,11 @@ class AsyncConsoleTerminal:
 
         @bindings.add("pageup")
         def page_up(event) -> None:
-            self._scroll_body(-5)
+            self._scroll_body(-(max(2, self._viewport.viewport_height - 2)))
 
         @bindings.add("pagedown")
         def page_down(event) -> None:
-            self._scroll_body(5)
+            self._scroll_body(max(2, self._viewport.viewport_height - 2))
 
         @bindings.add("end")
         def end(event) -> None:
@@ -366,22 +359,14 @@ class AsyncConsoleTerminal:
         self._submitted.put_nowait(error)
 
     def _body_cursor_position(self) -> Point:
-        tail = max(0, self._body_line_count - 1)
-        line = tail if self._follow_tail else min(self._body_cursor_line, tail)
-        return Point(x=0, y=line)
+        return Point(x=0, y=self._viewport.top_visual_line)
 
     def _scroll_body(self, amount: int) -> None:
-        tail = max(0, self._body_line_count - 1)
-        current = tail if self._follow_tail else min(self._body_cursor_line, tail)
-        target = max(0, min(tail, current + amount))
-        leaving_tail = self._follow_tail and target != tail
-        self._body_cursor_line = target
-        self._follow_tail = target == tail
-        if leaving_tail:
-            self._frozen_body_state = self._state
-        if self._follow_tail:
-            self._new_output = False
-            self._frozen_body_state = None
+        if amount < 0 and self._compat_body_snapshot is None:
+            self._compat_body_snapshot = self._body_text()
+        self._viewport.scroll(self._body.lines, amount)
+        if self._viewport.follow_tail:
+            self._compat_body_snapshot = None
         if hasattr(self, "application"):
             self.application.invalidate()
 
@@ -396,12 +381,15 @@ class AsyncConsoleTerminal:
         return "\n".join(lines)
 
     def _body_text(self) -> FormattedText:
+        """Compatibility-only snapshot used by narrow unit tests, never by the UIControl."""
+        if self._compat_body_snapshot is not None and not self._viewport.follow_tail:
+            return self._compat_body_snapshot
         width = 100
         try:
             width = self.application.output.get_size().columns
         except Exception:
             pass
-        body_state = self._frozen_body_state or self._state
+        body_state = self._state
         text = render_state_plain(body_state, width=max(20, width))
         options = self._decision_options(body_state)
         if options:
@@ -418,9 +406,6 @@ class AsyncConsoleTerminal:
                 "\n←/→ or Tab select · Enter confirm · mouse click"
             )
         text = self._redactor.redact(text)
-        self._body_line_count = max(1, len(text.splitlines()))
-        if self._follow_tail:
-            self._body_cursor_line = self._body_line_count - 1
         fragments = []
         for line in text.splitlines(keepends=True):
             stripped = line.lstrip()
@@ -449,50 +434,61 @@ class AsyncConsoleTerminal:
             else:
                 style = ""
             fragments.append((style, line))
-        return FormattedText(fragments)
+        result = FormattedText(fragments)
+        return result
 
     def _status_text(self) -> FormattedText:
+        now = self._clock()
+        columns = 100
+        try:
+            columns = self.application.output.get_size().columns
+        except Exception:
+            pass
         if self._status_provider is not None:
             value = self._status_provider()
         else:
             footer = self._state.footer
-            columns = 100
-            try:
-                columns = self.application.output.get_size().columns
-            except Exception:
-                pass
             policy = width_policy(columns)
             parts = [footer.phase.value.upper()]
-            if footer.queue_size:
-                parts.append(f"queue {footer.queue_size}")
+            if self._last_escape is not None and now - self._last_escape <= self._window:
+                parts.append("press Esc again to cancel")
+            if self._last_interrupt is not None and now - self._last_interrupt <= self._window:
+                parts.append("press Ctrl+C again to exit")
             if policy.show_activity and footer.activity:
                 parts.append(footer.activity)
+            if self._viewport.unseen_entry_count:
+                parts.append(f"{self._viewport.unseen_entry_count} new entries")
+            context = footer.context
+            if context is not None and columns >= 80:
+                if context.context_window_tokens is not None:
+                    denominator = context.usable_input_tokens or context.context_window_tokens
+                    percent = round(context.estimated_input_tokens * 100 / denominator) if denominator else 0
+                    context_value = (
+                        f"context ~{context.estimated_input_tokens:,}/{denominator:,} {percent}%"
+                        if columns >= 120 else f"context {percent}%"
+                    )
+                    if context.compaction_applied:
+                        context_value += " · compacted"
+                    parts.append(context_value)
+            if footer.queue_size:
+                parts.append(f"queue {footer.queue_size}")
             if policy.show_mode:
                 parts.append(footer.mode)
             if policy.show_model:
                 parts.append(footer.model)
             value = " | ".join(parts)
-        now = self._clock()
-        if self._last_escape is not None and now - self._last_escape <= self._window:
-            value += " | press Esc again to cancel"
-        if self._last_interrupt is not None and now - self._last_interrupt <= self._window:
-            value += " | press Ctrl+C again to exit"
-        if self._new_output:
-            value += " | new output"
+        value = _truncate_cells(value, columns)
         return FormattedText([("class:status", self._redactor.redact(value))])
 
     def render(self, state: ConsoleViewState) -> None:
         previous = self._state
         if state.decision is not None and state.decision != previous.decision:
-            self._follow_tail = True
-            self._frozen_body_state = None
-            self._new_output = False
-        if not self._follow_tail and (
-            len(state.scrollback) > len(previous.scrollback)
-            or (state.active and state.active != previous.active)
-        ):
-            self._new_output = True
+            self._viewport.follow_tail = True
+            self._viewport.clear_unseen()
         self._state = state
+        columns, _ = self.get_size()
+        changed = self._entries.sync(state, width=max(20, columns))
+        self._body.refresh(width=max(20, columns), changed=changed)
         if (
             state.composer.draft != previous.composer.draft
             and state.composer.draft != self._buffer.text
@@ -535,3 +531,17 @@ class AsyncConsoleTerminal:
             self.application.exit()
         await asyncio.gather(self._run_task, return_exceptions=True)
         self._run_task = None
+
+
+def _truncate_cells(value: str, width: int) -> str:
+    if width <= 0 or get_cwidth(value) <= width:
+        return value if width > 0 else ""
+    result: list[str] = []
+    used = 0
+    for character in value:
+        character_width = max(0, get_cwidth(character))
+        if used + character_width > max(0, width - 1):
+            break
+        result.append(character)
+        used += character_width
+    return "".join(result) + "…"

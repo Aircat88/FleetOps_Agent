@@ -53,6 +53,7 @@ class RuntimeEventType(StrEnum):
     TOOL_PREPARATION_FAILED = "tool_preparation_failed"
     CONTEXT_PACKET_DROPPED = "context_packet_dropped"
     CONTEXT_PROTOCOL_REPAIRED = "context_protocol_repaired"
+    CONTEXT_USAGE_UPDATED = "context_usage_updated"
 
 
 @dataclass(frozen=True, slots=True)

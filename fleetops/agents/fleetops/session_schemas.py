@@ -50,6 +50,27 @@ class SessionServiceError(RuntimeError):
         super().__init__(_SAFE_ERROR_MESSAGES[code])
 
 
+class RunPresentation(BaseModel):
+    """Read-only facts for one committed Run, distinct from the semantic answer."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str = Field(min_length=1)
+    status: Literal["completed", "partial", "failed", "cancelled", "interrupted"]
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    duration_ms: int | None = Field(default=None, ge=0)
+    llm_calls: int = Field(ge=0)
+    tool_calls: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    cached_tokens: int = Field(ge=0)
+    llm_latency_ms: int = Field(ge=0)
+    tool_latency_ms: int = Field(ge=0)
+    estimated_cost: float | None = None
+    usage_reported: bool = False
+
+
 class SessionTurnResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -58,6 +79,7 @@ class SessionTurnResult(BaseModel):
     run_id: str = Field(min_length=1)
     session_status: SessionStatus
     response: FleetOpsResponse
+    run: RunPresentation
 
 
 class SessionCancelResult(BaseModel):

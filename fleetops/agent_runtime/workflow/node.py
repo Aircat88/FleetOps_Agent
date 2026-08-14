@@ -22,6 +22,7 @@ from fleetops.llm.events import LLMStreamEventType
 from fleetops.llm.errors import LLMCallError
 from fleetops.llm.retry import LLMRetryPolicy
 from fleetops.llm.types import LLMRequest, LLMResponse, ModelCapabilities
+from fleetops.llm.json_stream import JsonStringFieldProjector
 
 StateT = TypeVar("StateT")
 
@@ -153,7 +154,9 @@ class NodeContext:
             run.usage.record_llm(
                 input_tokens=response.usage.input_tokens,
                 output_tokens=response.usage.output_tokens,
+                cached_tokens=response.usage.cached_tokens,
                 latency_ms=response.latency_ms,
+                usage_reported=response.usage.reported,
             )
             token_count = response.usage.total_tokens or 0
             try:
@@ -171,6 +174,11 @@ class NodeContext:
         collector = LLMStreamCollector()
         streamed_content = False
         tool_names: dict[str, str] = {}
+        presentation_fields = {
+            spec.name: spec.presentation_text_field
+            for spec in request.tools if spec.presentation_text_field is not None
+        }
+        presentation_streams: dict[str, JsonStringFieldProjector] = {}
         try:
             async with asyncio.timeout(timeout):
                 async for event in stream:
@@ -187,10 +195,27 @@ class NodeContext:
                         streamed_content = True
                         assert event.call_id is not None and event.name is not None
                         tool_names[event.call_id] = event.name
+                        field = presentation_fields.get(event.name)
+                        if field is not None:
+                            presentation_streams[event.call_id] = JsonStringFieldProjector(field)
                         await self.run.events.emit(
                             RuntimeEventType.LLM_TOOL_INPUT_STARTED,
                             {"call_id": event.call_id, "tool_name": event.name},
                         )
+                    elif event.type is LLMStreamEventType.TOOL_INPUT_DELTA:
+                        assert event.call_id is not None and event.text is not None
+                        projector = presentation_streams.get(event.call_id)
+                        if projector is not None:
+                            delta = projector.feed(event.text)
+                            if delta:
+                                streamed_content = True
+                                await self.run.events.emit(
+                                    RuntimeEventType.LLM_TEXT_DELTA,
+                                    {
+                                        "block_id": f"completion:{event.call_id}",
+                                        "text": delta,
+                                    },
+                                )
                     elif event.type is LLMStreamEventType.TOOL_INPUT_END:
                         await self.run.events.emit(
                             RuntimeEventType.LLM_TOOL_INPUT_COMPLETED,
@@ -242,6 +267,8 @@ class NodeContext:
                 "finish_reason": response.finish_reason.value,
                 "input_tokens": response.usage.input_tokens,
                 "output_tokens": response.usage.output_tokens,
+                "cached_tokens": response.usage.cached_tokens,
+                "usage_reported": response.usage.reported,
                 "total_tokens": token_count,
                 "latency_ms": response.latency_ms,
                 "over_budget": over_budget,

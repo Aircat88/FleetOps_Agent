@@ -89,6 +89,7 @@ class SessionUsage:
     llm_latency_ms: int = 0
     tool_latency_ms: int = 0
     estimated_cost: float | None = None
+    usage_complete: bool = True
 
     @property
     def total_tokens(self) -> int:
@@ -195,6 +196,7 @@ class RunRecord:
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
+    usage_reported: bool = False
     llm_latency_ms: int = 0
     tool_latency_ms: int = 0
     estimated_cost: float | None = None

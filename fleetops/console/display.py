@@ -13,6 +13,7 @@ from fleetops.bootstrap.application import FleetOpsApplication
 from fleetops.interfaces.events import (
     ActionProgress,
     CapabilityCompleted,
+    ContextUsageUpdated,
     ProductEvent,
     ProgressUpdated,
     RetryWaitStarted,
@@ -40,6 +41,7 @@ from fleetops.console.view_model import (
     ToolFailed,
     ToolPrepared,
     ToolStarted,
+    ContextTelemetryUpdated,
     TurnCompleted as UiTurnCompleted,
     UiAction,
 )
@@ -351,6 +353,19 @@ class ConsoleProductEventSink:
         elif isinstance(event, TextDelta):
             self._io.append_llm_text(event.run_id, event.text)
             self._io.dispatch(AssistantDelta(event.run_id, event.block_id, event.text))
+        elif isinstance(event, ContextUsageUpdated):
+            self._io.dispatch(ContextTelemetryUpdated(
+                llm_call_index=event.llm_call_index,
+                estimated_input_tokens=event.estimated_input_tokens,
+                usable_input_tokens=event.usable_input_tokens,
+                context_window_tokens=event.context_window_tokens,
+                compaction_applied=event.compaction_applied,
+            ))
+            if event.compaction_applied:
+                self._io.dispatch(CommandSucceeded(
+                    "Context compacted: retained recent turns and governance facts.",
+                    f"context-compacted:{event.run_id}:{event.llm_call_index}",
+                ))
         elif isinstance(event, ToolInputStatus):
             if event.status == "collecting":
                 self._io.dispatch(ToolPrepared(
@@ -401,6 +416,7 @@ class ConsoleProductEventSink:
                     event.run_id, "prepared_action",
                     call_id=event.prepared_action_id,
                     message=event.error_code or "Controlled execution stopped",
+                    status="failed",
                     created_at=event.occurred_at,
                 ))
             elif event.kind == "action_step_completed":
@@ -429,5 +445,6 @@ class ConsoleProductEventSink:
                 self._io.dispatch(ToolFailed(
                     event.run_id, event.capability_name, call_id=call_id,
                     message=summary or event.status,
+                    status=event.status,
                     created_at=event.occurred_at,
                 ))

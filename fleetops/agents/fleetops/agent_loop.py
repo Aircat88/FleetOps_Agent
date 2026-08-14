@@ -155,10 +155,12 @@ class AgentLoop:
                     "safely continue. Reference only IDs present in Tool results."
                 ),
                 input_schema=CompletionProposal.model_json_schema(),
+                presentation_text_field="answer",
             ),
         )
         fixed_messages = tuple(fixed)
         history = state.messages
+        compaction_applied = False
         context_window = self.runtime.llm.capabilities.context_window_tokens
         if self.assembler.needs_compaction(
             history,
@@ -181,6 +183,7 @@ class AgentLoop:
                 tools=specs,
                 protected_call_ids=protected_call_ids,
             )
+            compaction_applied = True
             await context.events.emit(
                 RuntimeEventType.CONTEXT_PACKET_DROPPED,
                 {"reason_code": "llm_history_compaction"},
@@ -195,6 +198,26 @@ class AgentLoop:
             max_output_tokens=None,
         ):
             raise RuntimeError("context_window_too_small")
+        fixed_tokens, history_tokens, tool_tokens, usable = self.assembler.request_telemetry(
+            fixed_messages=fixed_messages,
+            history=history,
+            tools=specs,
+            context_window_tokens=context_window,
+            max_output_tokens=None,
+        )
+        await context.events.emit(
+            RuntimeEventType.CONTEXT_USAGE_UPDATED,
+            {
+                "llm_call_index": context.budget.snapshot().llm_calls + 1,
+                "estimated_input_tokens": fixed_tokens + history_tokens + tool_tokens,
+                "fixed_tokens": fixed_tokens,
+                "history_tokens": history_tokens,
+                "tool_schema_tokens": tool_tokens,
+                "usable_input_tokens": usable,
+                "context_window_tokens": context_window,
+                "compaction_applied": compaction_applied,
+            },
+        )
         return LLMRequest(
             messages=request_messages,
             tools=specs, tool_choice="auto", temperature=0.1,

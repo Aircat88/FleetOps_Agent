@@ -61,6 +61,7 @@ COMMAND_SPECS = (
     CommandSpec("approve", (), "/approve", "Approve the pending interaction once", CommandAvailability.INTERACTION, "approve"),
     CommandSpec("approve-session", (), "/approve-session", "Approve once and grant the same exact Session scope", CommandAvailability.INTERACTION, "approve_session"),
     CommandSpec("deny", (), "/deny", "Reject the pending interaction", CommandAvailability.INTERACTION, "deny"),
+    CommandSpec("usage", (), "/usage", "Show Session model usage", CommandAvailability.SESSION, "usage"),
     CommandSpec("storage", (), "/storage", "Show Session storage usage", CommandAvailability.SESSION, "storage"),
     CommandSpec("export", (), "/export <absolute-path>", "Export Session data", CommandAvailability.SESSION, "export"),
     CommandSpec("cleanup", (), "/cleanup", "Preview Session data cleanup", CommandAvailability.SESSION, "cleanup"),

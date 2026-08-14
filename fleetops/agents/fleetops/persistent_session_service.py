@@ -122,15 +122,15 @@ class PersistentFleetOpsSessionService:
             expires_at=now + self._idle_ttl, usage=SessionUsage(),
         )
         await self._store.create_session(record)
-        outcome, updated, run_id = await self._runs.execute(
+        outcome, updated, run = await self._runs.execute(
             record, actor_id=actor_id, spec=spec, query=query
         )
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
         return SessionTurnResult(
             session_id=record.session_id, revision=updated.revision,
-            run_id=run_id,
-            session_status=SessionStatus.OPEN, response=outcome.state.response,
+            run_id=run.run_id,
+            session_status=SessionStatus.OPEN, response=outcome.state.response, run=run,
         )
 
     async def submit_message(
@@ -141,14 +141,14 @@ class PersistentFleetOpsSessionService:
         if record.phase is SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.APPROVAL_REQUIRED)
         spec = self._spec(record)
-        outcome, updated, run_id = await self._runs.execute(
+        outcome, updated, run = await self._runs.execute(
             record, actor_id=actor_id, spec=spec, query=user_input
         )
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
         return SessionTurnResult(
-            session_id=session_id, revision=updated.revision, run_id=run_id,
-            session_status=SessionStatus.OPEN, response=outcome.state.response,
+            session_id=session_id, revision=updated.revision, run_id=run.run_id,
+            session_status=SessionStatus.OPEN, response=outcome.state.response, run=run,
         )
 
     async def set_mode(
@@ -217,15 +217,15 @@ class PersistentFleetOpsSessionService:
                 for call in calls
             ):
                 raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
-        outcome, updated, run_id = await self._runs.execute(
+        outcome, updated, run = await self._runs.execute(
             record, actor_id=actor_id, spec=self._spec(record),
             query=str(response), interaction=decided,
         )
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
         return SessionTurnResult(
-            session_id=session_id, revision=updated.revision, run_id=run_id,
-            session_status=SessionStatus.OPEN, response=outcome.state.response,
+            session_id=session_id, revision=updated.revision, run_id=run.run_id,
+            session_status=SessionStatus.OPEN, response=outcome.state.response, run=run,
         )
 
     async def set_workspace(

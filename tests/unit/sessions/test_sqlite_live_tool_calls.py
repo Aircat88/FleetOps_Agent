@@ -370,6 +370,7 @@ async def test_persistent_run_records_tool_call_before_dispatch_and_settles_it(t
     assert session.usage.total_tool_calls == 1
     assert session.usage.input_tokens == 6
     assert session.usage.output_tokens == 4
+    assert session.usage.usage_complete is True
     assert session.usage.estimated_cost is None
 
 
@@ -956,6 +957,7 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
             response(text="x" * 85_000),
             plain_response("## Objective\n- continue the session"),
             response(text="done"),
+            response(text="continued after restart"),
         ),
         model_id="fake-model",
         capabilities=ModelCapabilities(True, False, False, 24_000),
@@ -1005,3 +1007,37 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
     assert llm.requests[1].tool_choice == "none"
     assert "## Objective" in (llm.requests[1].messages[0].content or "")
     assert "session_scope=" in (llm.requests[1].messages[0].content or "")
+
+    resumed_application = build_fleetops_application(
+        llm,
+        application_settings=settings,
+        context_settings=ContextSettings(
+            max_tokens=6000,
+            compaction_output_tokens=1024,
+            _env_file=None,
+        ),
+    )
+    await resumed_application.start()
+    try:
+        metadata = await resumed_application.sessions.get_session(
+            session_id=first.session_id, actor_id="fleetops-console"
+        )
+        resumed = await resumed_application.sessions.submit_message(
+            session_id=first.session_id,
+            user_input="continue after restart",
+            actor_id="fleetops-console",
+            expected_revision=metadata.revision,
+        )
+    finally:
+        await resumed_application.close()
+
+    assert resumed.response.answer == "continued after restart"
+    restored_request = llm.requests[3]
+    restored_summary = next(
+        item
+        for item in restored_request.messages
+        if item.role is LLMRole.SYSTEM
+        and "## Objective\n- continue the session" in (item.content or "")
+    )
+    assert restored_summary.role is LLMRole.SYSTEM
+    assert all("x" * 100 not in (item.content or "") for item in restored_request.messages)

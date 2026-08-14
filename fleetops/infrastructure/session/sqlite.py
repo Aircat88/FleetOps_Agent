@@ -54,7 +54,7 @@ from fleetops.application.services.verification_service import VerificationFact
 from fleetops.tools.core.types import ToolReceipt
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -98,6 +98,7 @@ class SQLiteSessionStore:
                 self._migration_4,
                 self._migration_5,
                 self._migration_6,
+                self._migration_7,
             )
             for next_version in range(version + 1, SCHEMA_VERSION + 1):
                 migrations[next_version - 1](connection)
@@ -172,6 +173,7 @@ class SQLiteSessionStore:
                 input_tokens INTEGER NOT NULL DEFAULT 0,
                 output_tokens INTEGER NOT NULL DEFAULT 0,
                 cached_tokens INTEGER NOT NULL DEFAULT 0,
+                usage_reported INTEGER NOT NULL DEFAULT 0,
                 llm_latency_ms INTEGER NOT NULL DEFAULT 0,
                 tool_latency_ms INTEGER NOT NULL DEFAULT 0,
                 estimated_cost REAL
@@ -445,6 +447,17 @@ class SQLiteSessionStore:
         )
 
     @staticmethod
+    def _migration_7(connection: sqlite3.Connection) -> None:
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(runs)").fetchall()
+        }
+        if "usage_reported" not in columns:
+            connection.execute(
+                "ALTER TABLE runs ADD COLUMN usage_reported INTEGER NOT NULL DEFAULT 0"
+            )
+
+    @staticmethod
     def _validate_v5_for_migration(connection: sqlite3.Connection) -> None:
         duplicate = connection.execute(
             """SELECT session_id, source_call_id, COUNT(*) AS count
@@ -576,8 +589,9 @@ class SQLiteSessionStore:
                     prompt_snapshot_json, toolset_snapshot_json,
                     policy_snapshot_json, started_at, completed_at, cancel_reason,
                     input_tokens, output_tokens, cached_tokens, llm_latency_ms,
-                    tool_latency_ms, estimated_cost, llm_calls, tool_calls
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    tool_latency_ms, estimated_cost, llm_calls, tool_calls,
+                    usage_reported
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     _run_values(record),
                 )
             except sqlite3.IntegrityError as exc:
@@ -609,7 +623,7 @@ class SQLiteSessionStore:
             result = connection.execute(
                 """UPDATE runs SET status=?, completed_at=?, cancel_reason=?, llm_calls=?,
                 tool_calls=?, input_tokens=?,
-                output_tokens=?, cached_tokens=?, llm_latency_ms=?, tool_latency_ms=?,
+                output_tokens=?, cached_tokens=?, usage_reported=?, llm_latency_ms=?, tool_latency_ms=?,
                 estimated_cost=? WHERE run_id=?""",
                 (
                     record.status.value,
@@ -620,6 +634,7 @@ class SQLiteSessionStore:
                     record.input_tokens,
                     record.output_tokens,
                     record.cached_tokens,
+                    int(record.usage_reported),
                     record.llm_latency_ms,
                     record.tool_latency_ms,
                     record.estimated_cost,
@@ -648,6 +663,7 @@ class SQLiteSessionStore:
                 llm_latency_ms=usage.llm_latency_ms + record.llm_latency_ms,
                 tool_latency_ms=usage.tool_latency_ms + record.tool_latency_ms,
                 estimated_cost=cost,
+                usage_complete=usage.usage_complete and record.usage_reported,
             )
             connection.execute(
                 "UPDATE sessions SET usage_json=? WHERE session_id=?",
@@ -2070,7 +2086,7 @@ def _run_values(record: RunRecord) -> tuple[Any, ...]:
         _dump_optional_datetime(record.completed_at), record.cancel_reason,
         record.input_tokens, record.output_tokens, record.cached_tokens,
         record.llm_latency_ms, record.tool_latency_ms, record.estimated_cost,
-        record.llm_calls, record.tool_calls,
+        record.llm_calls, record.tool_calls, int(record.usage_reported),
     )
 
 
@@ -2094,6 +2110,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         input_tokens=row["input_tokens"],
         output_tokens=row["output_tokens"],
         cached_tokens=row["cached_tokens"],
+        usage_reported=bool(row["usage_reported"]),
         llm_latency_ms=row["llm_latency_ms"],
         tool_latency_ms=row["tool_latency_ms"],
         estimated_cost=row["estimated_cost"],

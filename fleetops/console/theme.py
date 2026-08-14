@@ -61,6 +61,6 @@ def width_policy(columns: int) -> WidthPolicy:
         compact_logo=columns < 64,
         vertical_decisions=columns < 80,
         show_activity=columns >= 120,
-        show_mode=columns >= 80,
-        show_model=columns >= 120,
+        show_mode=columns >= 120,
+        show_model=columns >= 80,
     )

@@ -6,6 +6,11 @@ from fleetops.application.services.interaction_service import (
     InteractionKind, InteractionRequest, InteractionStatus,
 )
 from fleetops.console.renderers import render_entry, render_interaction, render_welcome
+from fleetops.console.presentation import (
+    ConsolePresentationProjector,
+    ToolPresentationState,
+    safe_entry_details,
+)
 from fleetops.console.view_model import ScrollbackEntry, ScrollbackEntryKind
 
 
@@ -39,6 +44,50 @@ def test_interaction_renders_exact_action_without_exposing_ids_by_default():
     assert "Update one file" in rendered
     assert request.interaction_id not in rendered
     assert request.interaction_id in render_interaction(request, details=True)
+    assert request.prepared_action_hash not in render_interaction(request, details=True)
+
+
+def test_entry_details_are_allowlisted_and_do_not_dump_nested_payloads():
+    entry = ScrollbackEntry(
+        "tool-1", ScrollbackEntryKind.TOOL, "updated", title="Edit file",
+        details={
+            "status": "succeeded",
+            "path": "src/app.py",
+            "lines_added": 3,
+            "request": {"authorization": "Bearer secret"},
+            "stdout": "private output",
+            "prepared_action_hash": "a" * 64,
+        },
+    )
+    rendered = safe_entry_details(entry)
+    assert "Status" in rendered and "src/app.py" in rendered
+    assert "secret" not in rendered
+    assert "private output" not in rendered
+    assert "a" * 64 not in rendered
+
+
+def test_tool_projector_preserves_unknown_and_only_exposes_safe_details():
+    projected = ConsolePresentationProjector.tool(
+        call_id="call-1", tool_name="run_command", status="unknown",
+        summary="Effect could not be confirmed",
+        details={
+            "target": "app-01",
+            "effect_kind": "write",
+            "artifact_ids": ["artifact-1"],
+            "request": {"token": "secret"},
+        },
+    )
+    assert projected.lifecycle is ToolPresentationState.UNKNOWN
+    assert projected.target == "app-01"
+    assert projected.artifact_refs == ("artifact-1",)
+    assert all("secret" not in row.value for row in projected.detail_rows)
+
+    rendered = render_entry(ScrollbackEntry(
+        "tool-unknown", ScrollbackEntryKind.TOOL,
+        "Effect could not be confirmed", title="run_command",
+        details={"status": "unknown", "call_id": "call-1"},
+    ))
+    assert rendered.startswith("! ")
 
 
 def test_assistant_message_is_not_truncated():
@@ -47,3 +96,15 @@ def test_assistant_message_is_not_truncated():
         "assistant", ScrollbackEntryKind.ASSISTANT, content,
     ))
     assert "final-tail" in rendered
+
+
+def test_turn_summary_is_honest_about_unreported_usage_and_duration():
+    from fleetops.console.renderers import render_turn_summary
+
+    rendered = render_turn_summary(
+        agent="fleetops", model="test", duration_seconds=None,
+        input_tokens=0, output_tokens=0, tools=2, usage_reported=False,
+    )
+    assert "duration unavailable" in rendered
+    assert "usage not reported by provider" in rendered
+    assert "unknown" not in rendered

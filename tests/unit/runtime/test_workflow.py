@@ -24,6 +24,13 @@ from fleetops.llm.types import (
     LLMResponse,
     LLMRole,
     TokenUsage,
+    LLMToolSpec,
+    ModelCapabilities,
+)
+from fleetops.agent_runtime.run_context import RunUsageAccumulator
+from fleetops.llm.events import (
+    response_finish, response_start, tool_call, tool_input_delta,
+    tool_input_end, tool_input_start,
 )
 from fleetops.llm.errors import LLMCallError, LLMErrorCategory, LLMErrorInfo
 from fleetops.testing.fake_llm import FakeLLM
@@ -76,6 +83,33 @@ def context_for(definition, *, limits=None, fake_llm=None):
     return context, sink, node_context
 
 
+class FragmentedCompletionLLM:
+    model_id = "fake-model"
+    capabilities = ModelCapabilities(True, False, True, 128_000)
+
+    async def stream(self, request):
+        del request
+        started = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+        chunks = (
+            '{"outcome":"informational","answer":"Hel',
+            'lo ',
+            'world","claimed_action_ids":[],"secret":"not-visible"}',
+        )
+        yield response_start("response-1", self.model_id, started)
+        yield tool_input_start("completion-1", "fleetops_submit_completion")
+        for chunk in chunks:
+            yield tool_input_delta("completion-1", chunk)
+        arguments = "".join(chunks)
+        yield tool_input_end("completion-1")
+        yield tool_call("completion-1", "fleetops_submit_completion", arguments)
+        usage = TokenUsage(input_tokens=5, output_tokens=3)
+        yield response_finish(FinishReason.TOOL_CALLS, usage, 2)
+
+    async def generate(self, request):
+        from fleetops.llm.collector import collect_stream
+        return await collect_stream(self.stream(request))
+
+
 @pytest.mark.asyncio
 async def test_two_nodes_route_and_complete_once():
     definition = WorkflowDefinition(
@@ -90,6 +124,34 @@ async def test_two_nodes_route_and_complete_once():
     assert outcome.status is RunStatus.COMPLETED
     assert outcome.state.visits == ("first", "second")
     assert [event.type for event in sink.events].count(RuntimeEventType.RUN_STARTED) == 1
+
+
+@pytest.mark.asyncio
+async def test_completion_answer_is_projected_as_safe_incremental_text():
+    definition = WorkflowDefinition(
+        "test.workflow", "v1", "node",
+        {"node": RouteNode("node", "done")}, {("node", "done"): END},
+    )
+    _, sink, node_context = context_for(
+        definition, fake_llm=FragmentedCompletionLLM()
+    )
+    request = LLMRequest(
+        messages=(LLMMessage(role=LLMRole.USER, content="hi"),),
+        tools=(LLMToolSpec(
+            name="fleetops_submit_completion", description="complete",
+            input_schema={"type": "object"}, presentation_text_field="answer",
+        ),),
+    )
+
+    response = await node_context.call_llm(request)
+
+    deltas = [
+        event.payload["text"] for event in sink.events
+        if event.type is RuntimeEventType.LLM_TEXT_DELTA
+    ]
+    assert deltas == ["Hel", "lo ", "world"]
+    assert response.tool_calls[0].arguments_json.endswith('"not-visible"}')
+    assert "not-visible" not in str(deltas)
 
 
 @pytest.mark.asyncio
@@ -323,3 +385,17 @@ async def test_llm_usage_over_budget_emits_completed_once_then_raises():
     assert len(completed) == 1
     assert completed[0].payload["over_budget"] is True
     assert node_context.run.budget.tokens == 8
+
+
+def test_run_usage_is_complete_only_when_every_call_reports_usage():
+    usage = RunUsageAccumulator()
+    usage.record_llm(
+        input_tokens=3, output_tokens=2, cached_tokens=0,
+        latency_ms=10, usage_reported=True,
+    )
+    assert usage.usage_reported is True
+    usage.record_llm(
+        input_tokens=0, output_tokens=0, cached_tokens=0,
+        latency_ms=5, usage_reported=False,
+    )
+    assert usage.usage_reported is False

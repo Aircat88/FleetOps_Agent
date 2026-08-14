@@ -19,6 +19,7 @@ from fleetops.console.view_model import (
     ScrollbackEntry,
     ScrollbackEntryKind,
 )
+from fleetops.console.presentation import ConsolePresentationProjector, TOOL_MARKS
 
 
 FLEET_LOGO = r""" _____ _     _____ _____ _____
@@ -116,11 +117,27 @@ def render_entry(entry: ScrollbackEntry, *, width: int = 100) -> str:
         )
     if entry.kind is ScrollbackEntryKind.TOOL:
         content = _bounded(entry.content, width=width)
-        status = str(entry.details.get("status", "completed"))
-        mark = "✓" if status in {"completed", "success", "partial"} else "×"
-        title = tool_display_name(entry.title or "Tool")
+        presentation = ConsolePresentationProjector.tool(
+            call_id=str(entry.details.get("call_id", "")) or None,
+            tool_name=entry.title or "Tool",
+            status=str(entry.details.get("status", "unknown")),
+            summary=content,
+            details=entry.details,
+        )
+        mark = TOOL_MARKS[presentation.lifecycle]
+        title = tool_display_name(presentation.tool_name)
         suffix = f"  {content}" if content else ""
         return _truncate(f"{mark} {title}{suffix}", width)
+    if entry.kind is ScrollbackEntryKind.PERMISSION:
+        status = str(entry.details.get("status", "awaiting_approval"))
+        request = entry.details.get("request")
+        request_kind = getattr(getattr(request, "kind", None), "value", None)
+        if status == "awaiting_approval":
+            if request_kind == "user_input":
+                return _fit_lines((entry.title or "INPUT REQUIRED", entry.content, "", "Type your answer to continue."), width)
+            return _fit_lines((entry.title or "PERMISSION REQUIRED", entry.content, "[Approve once]  Approve for session  Reject"), width)
+        mark = "✓" if status.startswith("approved") else "−"
+        return _truncate(f"{mark} {entry.content}", width)
     if entry.kind is ScrollbackEntryKind.SUMMARY:
         return _truncate(f"▣ {entry.content}", width)
     if entry.kind is ScrollbackEntryKind.WARNING:
@@ -154,12 +171,12 @@ def render_interaction(
         preview = payload.get("preview", {})
         if isinstance(preview, Mapping):
             lines.append(str(preview.get("summary", "Exact prepared action")))
-        lines.append("Choose: [Approve once]  [Reject]")
+        lines.append("Choose: [Approve once]  Approve for session  Reject")
     else:
         lines.extend((str(payload.get("prompt", "Input is required.")), "", "Type your answer to continue."))
     if details:
         lines.extend(("", f"Interaction  {request.interaction_id}",
-                      f"Action hash  {request.prepared_action_hash or 'none'}"))
+                      f"Status       {request.status.value}"))
     return _fit_lines(lines, width)
 
 
@@ -187,18 +204,22 @@ def render_error(
 def render_turn_summary(
     *, agent: str, model: str, duration_seconds: float | None,
     input_tokens: int | None, output_tokens: int | None, tools: int,
-    status: str = "completed", files_changed: int = 0,
+    status: str = "completed", files_changed: int = 0, cached_tokens: int = 0,
+    usage_reported: bool = True,
 ) -> str:
-    duration = f"{duration_seconds:.1f}s" if duration_seconds is not None else "duration unknown"
+    duration = f"{duration_seconds:.1f}s" if duration_seconds is not None else "duration unavailable"
     usage = (
         f"{input_tokens:,} in / {output_tokens:,} out"
-        if input_tokens is not None and output_tokens is not None else "usage unknown"
+        if usage_reported and input_tokens is not None and output_tokens is not None
+        else "usage not reported by provider"
     )
     if status != "completed":
         duration = f"{status} after {duration}"
     parts = [agent, model, duration, usage, f"{tools} tools"]
     if files_changed:
         parts.append(f"{files_changed} files changed")
+    if cached_tokens:
+        parts.append(f"cache {cached_tokens:,}")
     return "▣ " + " · ".join(parts)
 
 

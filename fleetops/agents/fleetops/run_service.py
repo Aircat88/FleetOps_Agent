@@ -21,6 +21,7 @@ from fleetops.agents.fleetops.tool_calls import (
     ToolCallStatus,
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
+from fleetops.agents.fleetops.session_schemas import RunPresentation
 from fleetops.llm.types import LLMMessage, LLMRole
 from fleetops.application.services.interaction_service import InteractionRequest
 
@@ -55,7 +56,7 @@ class PersistentRunCoordinator:
         spec: RunSpec,
         query: str,
         interaction: InteractionRequest | None = None,
-    ) -> tuple[RunOutcome[FleetOpsAgentState], SessionRecord, str]:
+    ) -> tuple[RunOutcome[FleetOpsAgentState], SessionRecord, RunPresentation]:
         now = datetime.now(timezone.utc)
         run_id = f"r-{uuid4().hex}"
         run = RunRecord(
@@ -119,6 +120,7 @@ class PersistentRunCoordinator:
                 input_tokens=context.usage.input_tokens,
                 output_tokens=context.usage.output_tokens,
                 cached_tokens=context.usage.cached_tokens,
+                usage_reported=context.usage.usage_reported,
                 llm_latency_ms=context.usage.llm_latency_ms,
                 tool_latency_ms=context.usage.tool_latency_ms,
             )
@@ -164,7 +166,10 @@ class PersistentRunCoordinator:
             updated, expected_revision=current.revision
         ):
             raise RuntimeError("Session completion CAS failed")
-        return outcome, updated, run_id
+        persisted = await self._store.get_run(run_id)
+        if persisted is None:
+            raise RuntimeError("Committed Run could not be reloaded")
+        return outcome, updated, _run_presentation(persisted, outcome)
 
     async def _finalize_run_tool_calls(
         self, session_id: str, run_id: str, *, preserve_interaction: bool
@@ -273,21 +278,45 @@ class PersistentRunCoordinator:
 
 
 def _llm_messages(records: tuple[MessageRecord, ...]) -> tuple[LLMMessage, ...]:
-    result = []
-    for record in records:
-        if record.kind is MessageKind.COMPACTION:
-            continue
-        calls = tuple(record.protocol.get("tool_calls", ()))
-        tool_call_id = record.protocol.get("tool_call_id")
-        result.append(
-            LLMMessage(
-                role=LLMRole(record.role.value),
-                content=record.content,
-                tool_calls=calls,
-                tool_call_id=record.protocol.get("tool_call_id"),
-            )
+    compaction = next(
+        (item for item in reversed(records) if item.kind is MessageKind.COMPACTION),
+        None,
+    )
+    if compaction is not None and compaction.tail_start_message_id is not None:
+        tail_index = next(
+            (
+                index
+                for index, item in enumerate(records)
+                if item.message_id == compaction.tail_start_message_id
+            ),
+            None,
         )
-    return tuple(result)
+        if tail_index is not None:
+            projected = [
+                LLMMessage(role=LLMRole.SYSTEM, content=compaction.content or "")
+            ]
+            projected.extend(
+                _message_to_llm(item)
+                for item in records[tail_index:]
+                if item.kind is not MessageKind.COMPACTION
+            )
+            return tuple(projected)
+
+    return tuple(
+        _message_to_llm(item)
+        for item in records
+        if item.kind is not MessageKind.COMPACTION
+    )
+
+
+def _message_to_llm(record: MessageRecord) -> LLMMessage:
+    calls = tuple(record.protocol.get("tool_calls", ()))
+    return LLMMessage(
+        role=LLMRole(record.role.value),
+        content=record.content,
+        tool_calls=calls,
+        tool_call_id=record.protocol.get("tool_call_id"),
+    )
 
 
 def _response_phase(response) -> SessionPhase:
@@ -297,4 +326,28 @@ def _response_phase(response) -> SessionPhase:
         SessionPhase.AWAITING_INTERACTION
         if response.status.value in {"needs_approval", "needs_user_input"}
         else SessionPhase.DISCUSSION
+    )
+
+
+def _run_presentation(
+    run: RunRecord, outcome: RunOutcome[FleetOpsAgentState]
+) -> RunPresentation:
+    duration_ms = (
+        max(0, round((run.completed_at - run.started_at).total_seconds() * 1000))
+        if run.started_at is not None and run.completed_at is not None else None
+    )
+    status = {
+        RunStatus.COMPLETED: "completed",
+        RunStatus.CANCELLED: "cancelled",
+        RunStatus.INTERRUPTED: "interrupted",
+        RunStatus.FAILED: "partial" if outcome.state.response and outcome.state.response.completion_outcome == "partial" else "failed",
+    }.get(run.status, "failed")
+    return RunPresentation(
+        run_id=run.run_id, status=status,
+        started_at=run.started_at, completed_at=run.completed_at,
+        duration_ms=duration_ms, llm_calls=run.llm_calls, tool_calls=run.tool_calls,
+        input_tokens=run.input_tokens, output_tokens=run.output_tokens,
+        cached_tokens=run.cached_tokens, llm_latency_ms=run.llm_latency_ms,
+        tool_latency_ms=run.tool_latency_ms, estimated_cost=run.estimated_cost,
+        usage_reported=run.usage_reported,
     )

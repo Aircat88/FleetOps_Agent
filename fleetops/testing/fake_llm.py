@@ -100,6 +100,13 @@ def response_events(response: LLMResponse) -> tuple[LLMStreamEvent, ...]:
             tool_input_end(call.id),
             tool_call(call.id, call.name, call.arguments_json),
         ))
-    events.append(usage_event(response.usage))
-    events.append(response_finish(response.finish_reason, response.usage, response.latency_ms))
+    explicit_usage = bool(
+        response.usage.model_fields_set
+        & {"input_tokens", "output_tokens", "cached_tokens", "total_tokens"}
+    )
+    usage = response.usage.model_copy(update={
+        "reported": response.usage.reported or explicit_usage,
+    })
+    events.append(usage_event(usage))
+    events.append(response_finish(response.finish_reason, usage, response.latency_ms))
     return tuple(events)
