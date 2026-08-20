@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from io import StringIO
+import json
 
 from fleetops.application.services.interaction_service import (
     InteractionKind, InteractionRequest, InteractionStatus,
 )
 from fleetops.console.cli import PROGRAM_NAME, _parser
 from fleetops.console.display import ConsoleIO
-from fleetops.console.view_model import InteractionRequested
+from fleetops.console.transcript import SessionTranscript
+from fleetops.console.view_model import InteractionDecided, InteractionRequested
+from fleetops.security.redaction import SecretRedactor
 
 
 def _request() -> InteractionRequest:
@@ -41,3 +44,32 @@ def test_console_projects_one_interaction_decision_state():
     assert state.decision is not None
     assert state.decision.kind.value == "interaction"
     assert "Which service?" in stream.getvalue()
+
+
+def test_console_ui_action_transcript_includes_decision_status_generically(tmp_path):
+    transcript = SessionTranscript(
+        tmp_path,
+        environment_id="demo",
+        debug=False,
+        redactor=SecretRedactor(),
+    )
+    io = ConsoleIO(StringIO(), transcript=transcript)
+
+    io.dispatch(InteractionDecided("approved_once"))
+    io.dispatch(InteractionDecided("xxxxx"))
+    transcript.finish("completed")
+
+    records = [
+        json.loads(line)
+        for line in transcript.path.read_text(encoding="utf-8").splitlines()
+    ]
+    decided = [
+        record["data"]
+        for record in records
+        if record.get("event") == "console_ui_action"
+        and record.get("data", {}).get("action") == "InteractionDecided"
+    ]
+    assert decided == [
+        {"action": "InteractionDecided", "status": "approved_once"},
+        {"action": "InteractionDecided", "status": "xxxxx"},
+    ]

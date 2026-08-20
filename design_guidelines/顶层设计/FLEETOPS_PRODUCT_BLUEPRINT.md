@@ -1,12 +1,12 @@
 # FleetOps Agent 产品与开发纲领
 
-> 文档状态：Phase 6.2 通用能力边界修正中的当前产品基线
+> 文档状态：Phase 7 WebUI 接入与浏览器交互中的当前产品基线
 >
-> 产品阶段：Phase 6.2 通用能力边界与 Tool 治理修正（进行中）
+> 产品阶段：Phase 7 WebUI 接入与浏览器交互（进行中）
 >
-> 当前里程碑：Phase 0～5.5 已完成；Phase 6 机制基线已落地，Phase 6.2 正在清除场景驱动的能力特例化
+> 当前里程碑：Phase 0～6 已完成；Phase 7 正在接入本机单用户 WebUI，优先复用 nanobot 的成熟对话界面
 >
-> 最近更新：2026-08-13
+> 最近更新：2026-08-20
 >
 > 文档作用：统一产品定位、Agent 范式、系统边界、开发优先级和验收标准。实现如与本文冲突，应先更新本文并说明原因。
 
@@ -62,7 +62,7 @@ Phase 5 至少通过以下四类完整场景证明产品身份：
 3. **混合本地/远程：** 例如本地编写 UDP 发包器，通过 SFTP/SSH 在远端部署接收器，并以真实收发输出验收。
 4. **治理与恢复：** 默认模式完成精确/复用审批和动作变化再审批；高度自动化模式验证范围授权；程序重启后恢复 Session，等待中的动作继续绑定原对象，未知外部效果不会被错误重放。
 
-既有四节点服务拓扑继续作为多主机 canary、失败停止、恢复验证和 Evidence 的差异化验收环境，但不再定义产品全部场景。RAG、长期事故记忆、GUI 和多 Agent 继续属于后续增强。
+既有四节点服务拓扑继续作为多主机 canary、失败停止、恢复验证和 Evidence 的差异化验收环境，但不再定义产品全部场景。Phase 7 先交付本机单用户浏览器 WebUI；RAG、长期事故记忆、桌面封装和多 Agent 继续按真实需求排序。
 
 ### 2.2 代表性任务
 
@@ -419,7 +419,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图与文档索引
 
-Phase 0～5.5 已完成；Phase 6 的通用运行机制已形成基线，但能力边界尚未闭环，当前进入 Phase 6.2“通用能力边界与 Tool 治理修正”。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
+Phase 0～6 已完成；当前进入 Phase 7“WebUI 接入与浏览器交互”。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
 
 ### 9.1 新任务阅读规则
 
@@ -441,7 +441,8 @@ Phase 0～5.5 已完成；Phase 6 的通用运行机制已形成基线，但能�
 | Phase 5 产品走向纠偏与核心架构收敛（已完成） | [Phase 5 产品决策与架构收敛](../具体设计文档/Phase%205%20产品方向与核心架构收敛/PHASE5_PRODUCT_DECISIONS_AND_ARCHITECTURE_CONVERGENCE_20260807.md)、[逐文件实施与迁移计划](../具体设计文档/Phase%205%20产品方向与核心架构收敛/Phase%205%20逐文件实施与迁移计划.md) | 通用对话/Coding/混合任务定位、结构化文件/SFTP/Web、两种 Session 授权、持久恢复、Artifact、项目指令、单一 ToolCall、LLM compaction、Change Ledger 和架构减重均已闭环 |
 | Phase 5.5.1 CLI 实时使用体验闭环（已完成） | [Phase 5.5.1 行动指南](../具体设计文档/Phase%205.5%20真实使用体验闭环/PHASE5_5_1_CLI_LIVE_EXPERIENCE_ACTION_GUIDE.md) | 端到端流式输出、运行中取消、下一轮 FIFO 输入队列、启动 preflight/doctor 与真实 Provider Demo |
 | Phase 5.5.2 CLI 体验优化（已完成） | [Phase 5.5.2 实施规格](../具体设计文档/Phase%205.5%20真实使用体验闭环/PHASE5_5_2_CLI_EXPERIENCE_OPTIMIZATION_GUIDE.md) | retained CLI、长消息、滚动、输入队列、决定页、冻结 ToolCall 恢复和真实 Provider 验证 |
-| Phase 6 通用智能工作流与复杂任务能力（当前为 6.2） | [Phase 6 开发指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_GENERAL_AGENT_REASONING_AND_EXECUTION_GUIDE.md)、[Phase 6.2 修正指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_2_GENERALIZED_CAPABILITY_BOUNDARIES_AND_TOOL_GOVERNANCE_GUIDE.md) | 保持单一 Agent Loop、PreparedAction 和完成门禁；删除场景 Tool，恢复稳定基础能力与模型组合，建立新 Tool 准入门禁 |
+| Phase 6 通用智能工作流与复杂任务能力（已完成） | [Phase 6 开发指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_GENERAL_AGENT_REASONING_AND_EXECUTION_GUIDE.md)、[Phase 6.2 修正指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_2_GENERALIZED_CAPABILITY_BOUNDARIES_AND_TOOL_GOVERNANCE_GUIDE.md) | 单一 Agent Loop、PreparedAction、结构化失败、恢复投影、完成门禁和通用能力边界修正 |
+| Phase 7 WebUI 接入与浏览器交互（进行中） | [Phase 7 WebUI 开发指南](../具体设计文档/Phase%207%20WebUI%20接入与浏览器交互/PHASE7_WEBUI_IMPLEMENTATION_GUIDE.md) | 本机单用户浏览器 WebUI；严格复用 nanobot 布局、颜色和动效；新增 FleetOps Gateway、REST/WebSocket 适配、治理交互和占位页面；浏览器与未来桌面壳使用同一构建产物 |
 
 跨阶段文档只存放在首要责任阶段，其他阶段通过章节链接复用，不复制文件。阶段评审记录与其评审对象归档在同一目录。
 
@@ -460,7 +461,8 @@ Phase 0～5.5 已完成；Phase 6 的通用运行机制已形成基线，但能�
 | Phase 5.5 | 已完成 | 5.5.1 完成实时输出、取消、FIFO 队列、自检与真实 Demo；5.5.2 完成 retained CLI、决定页、长内容、冻结调用恢复与体验收口 |
 | Phase 5.5.1 | 已完成 | 端到端流式输出、运行中取消、下一轮 FIFO 队列、启动自检和真实 Provider Demo |
 | Phase 5.5.2 | 已完成 | CLI 信息层级、输入与滚动、计划/审批交互、Session 回放、冻结 ToolCall 和真实 Provider 验证 |
-| Phase 6 | 进行中（6.2） | 单一 Agent Loop 和 PreparedAction 等机制基线已落地；当前清除 Python 场景 Tool 及同类扩张诱因，以跨领域同路径验收完成能力边界收口 |
+| Phase 6 | 已完成 | 单一 Agent Loop、PreparedAction、结构化失败、可信恢复投影、完成门禁和通用能力边界修正已按阶段范围收口 |
+| Phase 7 | 进行中 | 本机单用户 WebUI；浏览器优先，严格复用 nanobot 视觉；第一阶段完成对话、流式、历史、取消、审批、用户输入、Workspace 和机器范围；未实现页面保留占位；桌面壳开发模式验证同一内容区一致性 |
 
 ### 9.3 Phase 3 收口记录（2026-07-27）
 
@@ -492,6 +494,12 @@ Phase 6 因此于当时启动。其权威方案见 [Phase 6 通用智能工作�
 
 截至 2026-08-13，Phase 6 的单一 Agent Loop、PreparedAction 唯一审批与执行对象、TaskPlan 退出授权链、结构化失败修复、可信恢复投影和程序性完成门禁已形成机制基线。但 Phase 6.1 又将一次 Python 环境调查固化为专用 Tool、Port 和 Adapter，说明开放世界能力边界尚未闭环。项目因此切换到 Phase 6.2；在专用纵向切片删除、通用本机调查主路径恢复、Prompt 与准入门禁修正、跨领域同路径验收完成前，不得宣称 Phase 6 整体完成。
 
+### 9.7 Phase 6 收口与 Phase 7 开工记录（2026-08-20）
+
+Phase 6 及 Phase 6.2 已按既定范围完成：单一 Agent Loop、PreparedAction 单一事实、结构化失败、可信恢复投影、程序性完成门禁和通用能力边界修正均作为后续开发基线保留。阶段 6 的历史问题、删除清单和验收证据继续保留在 Phase 6 目录，不在本文复制。
+
+Phase 7 根据产品决策启动，目标是接入本机单用户浏览器 WebUI。实现优先复用 `D:\CodexWorkSpace\nanobot-main\webui` 的 React/Vite/Tailwind 对话界面，通过 FleetOps Gateway 适配 REST/WebSocket，不复制 nanobot 的业务后端。第一阶段完成对话、流式输出、Session 历史、取消、审批、用户输入、Workspace 和机器范围；Settings、Apps、Automations、Skills、附件、文件预览等暂未实现能力保留为明确占位。详细方案见 [Phase 7 WebUI 接入与浏览器交互开发指南](../具体设计文档/Phase%207%20WebUI%20接入与浏览器交互/PHASE7_WEBUI_IMPLEMENTATION_GUIDE.md)。
+
 ## 10. Phase 5 完成验收与后续边界
 
 详细完成定义以 [Phase 5 文档第 9 章](../具体设计文档/Phase%205%20产品方向与核心架构收敛/PHASE5_PRODUCT_DECISIONS_AND_ARCHITECTURE_CONVERGENCE_20260807.md#9-phase-5-完成定义) 为准。顶层必须同时满足：
@@ -512,9 +520,9 @@ RAG、长期事故记忆、LSP、浏览器自动化、Session fork/revert、Comm
 
 上述条件已经满足，**Phase 5 标记为已完成**。真实 Provider、Docker SSH/SFTP 和发行安装需在发布目标环境执行烟测；这属于发布门禁，不回滚阶段架构完成状态。
 
-### 10.1 Phase 6 机制基线与 Phase 6.2 当前重点
+### 10.1 Phase 6 完成基线与 Phase 7 当前重点
 
-Phase 6 已按以下顺序形成单 Agent 通用任务机制基线；Phase 6.2 修改能力边界时必须保持这些合同：
+Phase 6 已按以下顺序形成单 Agent 通用任务机制基线；Phase 7 的 Gateway、WebSocket 和 UI 适配必须保持这些合同：
 
 1. **P0：单一 Agent Loop。** 删除 `ReasonNode` 的 Tool 名/错误码特判和计划专用 Workflow route；新 Tool 只通过 Registry 与统一合同接入。
 2. **P0：PreparedAction 单一事实。** 现有 ActionPlan 原位演进为 Runtime 生成的精确执行对象；Policy、审批、审计与 executor 消费同一 hash。
@@ -523,9 +531,9 @@ Phase 6 已按以下顺序形成单 Agent 通用任务机制基线；Phase 6.2 �
 5. **P1：可信上下文与完成门禁。** unresolved call、Interaction、验证事实从 Store 投影；Runtime 只做程序性门禁，模型负责语义完成判断。
 6. **P1：真实模型泛化评测。** 以动态合成 Tool、任务/措辞/顺序扰动和至少两个真实模型证明能力来自统一机制。
 
-Git/LSP、发布硬化、Skills/Commands、MCP、RAG/长期记忆和 GUI 仍按真实需求另行排序，不得混入 Phase 6 主循环修复。
+Git/LSP、发布硬化、Skills/Commands、MCP、RAG/长期记忆和桌面封装仍按真实需求另行排序，不得绕过 Phase 6 合同进入 WebUI。
 
-Phase 6.2 当前只处理能力抽象和扩展治理：删除 `local_system_inspect` 及其依赖切片，使 Python、Java、Node 和未预先命名对象通过同一个受治理本机执行能力调查；把专业知识留给模型/Skill，把供应商差异留给 Adapter/Plugin，把安全判断建立在调用级 effect/resource 事实上。详细修改顺序和 No-Go 条件以 Phase 6.2 修正指南为准。
+Phase 6.2 的能力抽象和扩展治理已经完成。Phase 7 当前只处理 WebUI Delivery：浏览器通信、Session/Run 事件投影、审批与输入交互、单用户本机 Token、前端复用和暂未支持页面占位。详细修改顺序、参考代码和 No-Go 条件以 Phase 7 WebUI 开发指南为准。
 
 ## 11. 文档维护与对外叙事
 

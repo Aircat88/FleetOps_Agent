@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Awaitable
+from dataclasses import fields
 from typing import Callable, TextIO
 
 from fleetops.agent_runtime.events import RuntimeEvent
@@ -45,6 +46,23 @@ from fleetops.console.view_model import (
     TurnCompleted as UiTurnCompleted,
     UiAction,
 )
+
+
+def _ui_action_payload(action: UiAction) -> dict[str, object]:
+    """Serialize any UiAction dataclass generically for the transcript.
+
+    Every UiAction is a frozen dataclass. Field-driven serialization keeps the
+    console_ui_action transcript event complete without per-action branches:
+    adding a new action or a new field (for example a future decision status)
+    is recorded automatically. The SessionTranscript redacts strings and falls
+    back to str() for non-scalar values before writing JSONL.
+    """
+    payload = {
+        field.name: getattr(action, field.name)
+        for field in fields(action)
+    }
+    payload["action"] = type(action).__name__
+    return payload
 
 
 class ConsoleIO:
@@ -102,7 +120,7 @@ class ConsoleIO:
     def dispatch(self, action: UiAction) -> ConsoleViewState:
         previous = self.reducer.state
         state = self.reducer.reduce(action)
-        self.event("console_ui_action", {"action": type(action).__name__})
+        self.event("console_ui_action", _ui_action_payload(action))
         if self._state_renderer is not None:
             self._state_renderer(state)
         else:
