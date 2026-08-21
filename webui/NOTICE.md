@@ -9,3 +9,6 @@ are Copyright (c) 2026 FleetOps contributors.
 
 The files under `public/brand/` are temporary upstream assets and are explicit
 replacement points for future FleetOps artwork.
+
+The bundled Noto Sans SC variable font is distributed under the SIL Open Font
+License 1.1. See `NOTO_SANS_SC_LICENSE`.

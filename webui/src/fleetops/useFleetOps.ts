@@ -1,40 +1,63 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { UIMessage } from "@/lib/types";
 
 import { FleetOpsApi } from "./api";
+import {
+  appendOptimisticUser,
+  applyLiveFrame,
+  finishRun,
+  prependReplay,
+  projectReplay,
+} from "./projectThread";
 import type {
+  Bootstrap,
+  FleetOpsCapabilities,
+  FleetOpsCommand,
   FleetOpsSession,
   Interaction,
-  ReplayEntry,
   ServerFrame,
   SettingsSnapshot,
   ThreadSnapshot,
   WorkspaceSnapshot,
 } from "./types";
 
-type ConnectionState = "connecting" | "connected" | "reconnecting" | "offline";
+export type ConnectionState = "connecting" | "connected" | "reconnecting" | "offline";
 
-export interface Activity {
-  id: string;
-  runId: string;
-  event: string;
-  label: string;
-  status?: string;
-  details: Record<string, unknown>;
+interface SessionView {
+  messages: UIMessage[];
+  interaction: Interaction | null;
+  running: boolean;
+  runStartedAt: number | null;
+  terminalStatus: string | null;
+  hasMoreBefore: boolean;
+  beforeCursor: number | null;
+  loadingOlder: boolean;
 }
+
+const EMPTY_VIEW: SessionView = {
+  messages: [], interaction: null, running: false, runStartedAt: null,
+  terminalStatus: null, hasMoreBefore: false, beforeCursor: null, loadingOlder: false,
+};
+
+const DEFAULT_CAPABILITIES: FleetOpsCapabilities = {
+  attachments: false, model_selection: false, voice_transcription: false,
+  file_preview: false, fork: false, slash_commands: false, guidance_queue: false,
+  workspace: false, machine_scope: false, approval: false, user_input: false,
+};
 
 export function useFleetOps() {
   const api = useMemo(() => new FleetOpsApi(), []);
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
   const retryRef = useRef(0);
+  const pendingMessageRef = useRef<string | null>(null);
   const activeIdRef = useRef<string | null>(initialSessionId());
   const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
+  const [commands, setCommands] = useState<FleetOpsCommand[]>([]);
   const [sessions, setSessions] = useState<FleetOpsSession[]>([]);
   const [activeId, setActiveIdState] = useState<string | null>(activeIdRef.current);
-  const [messages, setMessages] = useState<ReplayEntry[]>([]);
-  const [activities, setActivities] = useState<Activity[]>([]);
-  const [interaction, setInteraction] = useState<Interaction | null>(null);
-  const [running, setRunning] = useState(false);
+  const [views, setViews] = useState<Record<string, SessionView>>({});
   const [error, setError] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSnapshot | null>(null);
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
@@ -46,100 +69,166 @@ export function useFleetOps() {
   }, []);
 
   const refreshSessions = useCallback(async () => {
-    const value = await api.sessions();
-    setSessions(value.sort((a, b) => b.updated_at.localeCompare(a.updated_at)));
+    const value = sortSessions(await api.sessions());
+    setSessions(value);
     return value;
   }, [api]);
 
-  const applyThread = useCallback((snapshot: ThreadSnapshot) => {
+  const replaceThread = useCallback((snapshot: ThreadSnapshot) => {
+    const sessionId = snapshot.session.session_id;
     setSessions((current) => upsertSession(current, snapshot.session));
-    setMessages(snapshot.messages);
-    setInteraction(snapshot.interaction);
-    setRunning(snapshot.session.status === "running");
+    setViews((current) => ({
+      ...current,
+      [sessionId]: {
+        ...(current[sessionId] ?? EMPTY_VIEW),
+        messages: projectReplay(snapshot.messages),
+        interaction: snapshot.interaction,
+        running: snapshot.session.status === "running",
+        terminalStatus: snapshot.session.status === "running" ? null : snapshot.session.phase,
+        hasMoreBefore: snapshot.page?.has_more_before ?? false,
+        beforeCursor: snapshot.page?.before_cursor ?? null,
+        loadingOlder: false,
+      },
+    }));
   }, []);
+
+  const reconcileThread = useCallback(async (sessionId: string) => {
+    try {
+      replaceThread(await api.thread(sessionId));
+    } catch (reason) {
+      if (sessionId === activeIdRef.current) setError(errorMessage(reason, "无法刷新 Session 事实"));
+    }
+  }, [api, replaceThread]);
 
   const handleFrame = useCallback((frame: ServerFrame) => {
     const sessionId = typeof frame.session_id === "string" ? frame.session_id : null;
     if (frame.type === "attached") {
       const snapshot = frame as unknown as ThreadSnapshot & ServerFrame;
       setActiveId(snapshot.session.session_id);
-      applyThread(snapshot);
+      replaceThread(snapshot);
+      const pending = pendingMessageRef.current;
+      if (pending && socketRef.current?.readyState === WebSocket.OPEN) {
+        pendingMessageRef.current = null;
+        socketRef.current.send(JSON.stringify({
+          type: "message",
+          session_id: snapshot.session.session_id,
+          text: pending,
+          revision: snapshot.session.revision,
+        }));
+        setViews((current) => updateView(current, snapshot.session.session_id, (view) => ({
+          ...view,
+          messages: appendOptimisticUser(view.messages, pending),
+          running: true,
+          runStartedAt: Date.now() / 1000,
+        })));
+      }
       return;
     }
     if (frame.type === "session_updated") {
       const session = frame.session as FleetOpsSession;
       setSessions((current) => upsertSession(current, session));
-      setRunning(session.status === "running");
+      if (session.session_id === activeIdRef.current) {
+        setViews((current) => updateView(current, session.session_id, (view) => ({
+          ...view, running: session.status === "running",
+        })));
+      }
       return;
     }
-    if (sessionId && sessionId !== activeIdRef.current) return;
-    if (frame.type === "delta") {
-      const runId = String(frame.run_id || "run");
-      const text = String(frame.text || "");
-      setRunning(true);
-      setMessages((current) => appendDelta(current, runId, text, String(frame.occurred_at || new Date().toISOString())));
-      return;
-    }
-    if (frame.type === "activity") {
-      const event = String(frame.event || "activity");
-      const status = typeof frame.status === "string" ? frame.status : undefined;
-      setActivities((current) => mergeActivity(current, frame, event, status));
-      if (event === "session_state_changed" && frame.state === "running") setRunning(true);
+    if (!sessionId || sessionId !== activeIdRef.current) return;
+    if (frame.type === "delta" || frame.type === "activity") {
+      setViews((current) => updateView(current, sessionId, (view) => ({
+        ...view,
+        messages: applyLiveFrame(view.messages, frame),
+        running: frame.type === "delta" || frame.state === "running" || view.running,
+        runStartedAt: view.runStartedAt ?? frameStartedAt(frame),
+        terminalStatus: null,
+      })));
       return;
     }
     if (frame.type === "fleetops_approval" || frame.type === "fleetops_input") {
       if (frame.session) setSessions((current) => upsertSession(current, frame.session as FleetOpsSession));
-      if (frame.interaction) {
-        setInteraction(frame.interaction as Interaction);
-        setRunning(false);
-      }
+      setViews((current) => updateView(current, sessionId, (view) => ({
+        ...view,
+        interaction: (frame.interaction as Interaction | undefined) ?? view.interaction,
+        running: false,
+      })));
       return;
     }
     if (frame.type === "turn_end") {
-      setRunning(false);
-      void refreshSessions();
+      const runId = String(frame.run_id || "run");
+      setViews((current) => updateView(current, sessionId, (view) => ({
+        ...view,
+        messages: finishRun(view.messages, runId),
+        interaction: null,
+        running: false,
+        runStartedAt: null,
+        terminalStatus: String(frame.status || "completed"),
+      })));
+      void Promise.all([refreshSessions(), reconcileThread(sessionId)]);
       return;
     }
     if (frame.type === "cancel_requested") {
-      setRunning(false);
+      setViews((current) => updateView(current, sessionId, (view) => ({
+        ...view, terminalStatus: "cancelling",
+      })));
       return;
     }
     if (frame.type === "error") {
       const detail = frame.error as { message?: string } | undefined;
       setError(detail?.message || "FleetOps 请求失败");
-      setRunning(false);
+      setViews((current) => updateView(current, sessionId, (view) => ({
+        ...view, running: false, runStartedAt: null, terminalStatus: "failed",
+      })));
     }
-  }, [applyThread, refreshSessions, setActiveId]);
+  }, [reconcileThread, refreshSessions, replaceThread, setActiveId]);
 
   const connect = useCallback(async () => {
     setConnection(retryRef.current ? "reconnecting" : "connecting");
     try {
-      const bootstrap = await api.bootstrap();
-      const socket = new WebSocket(api.websocketUrl(bootstrap));
+      const rawBootstrap = await api.bootstrap();
+      const nextBootstrap = {
+        ...rawBootstrap,
+        capabilities: { ...DEFAULT_CAPABILITIES, ...rawBootstrap.capabilities },
+      };
+      setBootstrap(nextBootstrap);
+      const socket = new WebSocket(api.websocketUrl(nextBootstrap));
       socketRef.current = socket;
       socket.onopen = () => {
         retryRef.current = 0;
         setConnection("connected");
         if (activeIdRef.current) socket.send(JSON.stringify({ type: "attach", session_id: activeIdRef.current }));
       };
-      socket.onmessage = (event) => handleFrame(JSON.parse(String(event.data)) as ServerFrame);
+      socket.onmessage = (event) => {
+        try {
+          handleFrame(JSON.parse(String(event.data)) as ServerFrame);
+        } catch {
+          setError("Gateway 返回了无法识别的数据。");
+        }
+      };
       socket.onclose = () => {
         if (socketRef.current !== socket) return;
         setConnection("reconnecting");
         retryRef.current += 1;
-        reconnectRef.current = window.setTimeout(() => void connect(), Math.min(10_000, 500 * 2 ** retryRef.current));
+        reconnectRef.current = window.setTimeout(() => void connect(), retryDelay(retryRef.current));
       };
       socket.onerror = () => socket.close();
       await Promise.all([
         refreshSessions(),
         api.workspaces().then(setWorkspaces),
         api.settings().then(setSettings),
+        nextBootstrap.capabilities.slash_commands
+          ? api.commands().then(setCommands)
+          : Promise.resolve(setCommands([])),
       ]);
+      setError(null);
     } catch (reason) {
+      const failedSocket = socketRef.current;
+      socketRef.current = null;
+      failedSocket?.close();
       setConnection("offline");
-      setError(reason instanceof Error ? reason.message : "无法连接 FleetOps Gateway");
+      setError(errorMessage(reason, "无法连接 FleetOps Gateway"));
       retryRef.current += 1;
-      reconnectRef.current = window.setTimeout(() => void connect(), Math.min(10_000, 500 * 2 ** retryRef.current));
+      reconnectRef.current = window.setTimeout(() => void connect(), retryDelay(retryRef.current));
     }
   }, [api, handleFrame, refreshSessions]);
 
@@ -164,76 +253,108 @@ export function useFleetOps() {
   }, []);
 
   const newChat = useCallback(() => {
-    setMessages([]);
-    setActivities([]);
-    setInteraction(null);
     setError(null);
     send({ type: "new_chat" });
   }, [send]);
 
   const attach = useCallback((sessionId: string) => {
     setActiveId(sessionId);
-    setMessages([]);
-    setActivities([]);
-    setInteraction(null);
     setError(null);
     send({ type: "attach", session_id: sessionId });
   }, [send, setActiveId]);
-
-  const submit = useCallback((text: string) => {
-    const session = sessions.find((item) => item.session_id === activeIdRef.current);
-    if (!session || !text.trim()) return false;
-    const sent = send({ type: "message", session_id: session.session_id, text: text.trim(), revision: session.revision });
-    if (sent) {
-      setMessages((current) => [...current, localUserMessage(text.trim())]);
-      setRunning(true);
-      setError(null);
-    }
-    return sent;
-  }, [send, sessions]);
 
   const cancel = useCallback(() => {
     if (activeIdRef.current) send({ type: "stop", session_id: activeIdRef.current });
   }, [send]);
 
+  const submit = useCallback((text: string) => {
+    const trimmed = text.trim();
+    if (trimmed === "/new") { newChat(); return true; }
+    if (trimmed === "/stop") { cancel(); return true; }
+    const session = sessions.find((item) => item.session_id === activeIdRef.current);
+    if (!trimmed) return false;
+    if (!session) {
+      pendingMessageRef.current = trimmed;
+      return send({ type: "new_chat" });
+    }
+    const sent = send({ type: "message", session_id: session.session_id, text: trimmed, revision: session.revision });
+    if (sent) {
+      setViews((current) => updateView(current, session.session_id, (view) => ({
+        ...view,
+        messages: appendOptimisticUser(view.messages, trimmed),
+        interaction: null,
+        running: true,
+        runStartedAt: Date.now() / 1000,
+        terminalStatus: null,
+      })));
+      setError(null);
+    }
+    return sent;
+  }, [cancel, newChat, send, sessions]);
+
   const reply = useCallback((response: Record<string, unknown>) => {
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
-    if (!session || !interaction) return;
+    const view = session ? views[session.session_id] : null;
+    if (!session || !view?.interaction) return;
+    const interaction = view.interaction;
     if (send({
-      type: "interaction_response",
-      session_id: session.session_id,
-      revision: session.revision,
-      interaction_id: interaction.interaction_id,
+      type: "interaction_response", session_id: session.session_id,
+      revision: session.revision, interaction_id: interaction.interaction_id,
       interaction_revision: interaction.record_revision,
-      prepared_action_hash: interaction.prepared_action_hash,
-      response,
+      prepared_action_hash: interaction.prepared_action_hash, response,
     })) {
-      setInteraction(null);
-      setRunning(true);
+      setViews((current) => updateView(current, session.session_id, (currentView) => ({
+        ...currentView, interaction: null, running: true, runStartedAt: Date.now() / 1000,
+      })));
     }
-  }, [interaction, send, sessions]);
+  }, [send, sessions, views]);
 
   const setScope = useCallback((changes: Record<string, unknown>) => {
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
-    if (!session) return;
-    send({ type: "set_workspace_scope", session_id: session.session_id, revision: session.revision, ...changes });
+    if (session) send({ type: "set_workspace_scope", session_id: session.session_id, revision: session.revision, ...changes });
   }, [send, sessions]);
+
+  const loadOlder = useCallback(async () => {
+    const sessionId = activeIdRef.current;
+    const view = sessionId ? views[sessionId] : null;
+    if (!sessionId || !view?.hasMoreBefore || view.loadingOlder || view.beforeCursor == null) return;
+    setViews((current) => updateView(current, sessionId, (item) => ({ ...item, loadingOlder: true })));
+    try {
+      const snapshot = await api.thread(sessionId, view.beforeCursor, 160);
+      setViews((current) => updateView(current, sessionId, (item) => ({
+        ...item,
+        messages: prependReplay(item.messages, snapshot.messages),
+        hasMoreBefore: snapshot.page.has_more_before,
+        beforeCursor: snapshot.page.before_cursor,
+        loadingOlder: false,
+      })));
+    } catch (reason) {
+      setError(errorMessage(reason, "无法读取更早的历史消息"));
+      setViews((current) => updateView(current, sessionId, (item) => ({ ...item, loadingOlder: false })));
+    }
+  }, [api, views]);
 
   const closeSession = useCallback(async (session: FleetOpsSession) => {
     await api.closeSession(session);
     const next = (await refreshSessions()).find((item) => item.session_id !== session.session_id) ?? null;
+    setViews((current) => {
+      const remaining = { ...current };
+      delete remaining[session.session_id];
+      return remaining;
+    });
     if (activeIdRef.current === session.session_id) {
       setActiveId(next?.session_id ?? null);
-      setMessages([]);
       if (next) send({ type: "attach", session_id: next.session_id });
     }
   }, [api, refreshSessions, send, setActiveId]);
 
   const activeSession = sessions.find((item) => item.session_id === activeId) ?? null;
+  const activeView = activeId ? views[activeId] ?? EMPTY_VIEW : EMPTY_VIEW;
   return {
-    connection, sessions, activeSession, messages, activities, interaction, running,
-    error, workspaces, settings, newChat, attach, submit, cancel, reply, setScope,
-    closeSession, clearError: () => setError(null),
+    connection, bootstrap, capabilities: bootstrap?.capabilities ?? DEFAULT_CAPABILITIES,
+    commands, sessions, activeSession, ...activeView, error, workspaces, settings,
+    newChat, attach, submit, cancel, reply, setScope, loadOlder, closeSession,
+    clearError: () => setError(null),
   };
 }
 
@@ -242,45 +363,28 @@ function initialSessionId(): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+function updateView(current: Record<string, SessionView>, sessionId: string, update: (view: SessionView) => SessionView) {
+  return { ...current, [sessionId]: update(current[sessionId] ?? EMPTY_VIEW) };
+}
+
+function sortSessions(values: FleetOpsSession[]): FleetOpsSession[] {
+  return [...values].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.session_id.localeCompare(b.session_id));
+}
+
 function upsertSession(current: FleetOpsSession[], next: FleetOpsSession): FleetOpsSession[] {
-  return [next, ...current.filter((item) => item.session_id !== next.session_id)]
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  return sortSessions([next, ...current.filter((item) => item.session_id !== next.session_id)]);
 }
 
-function localUserMessage(content: string): ReplayEntry {
-  return {
-    entry_id: crypto.randomUUID(), sequence: Number.MAX_SAFE_INTEGER, run_id: null,
-    kind: "user", content, tool_name: null, tool_status: null, tool_summary: null,
-    created_at: new Date().toISOString(),
-  };
+function frameStartedAt(frame: ServerFrame): number {
+  if (typeof frame.occurred_at !== "string") return Date.now() / 1000;
+  const parsed = Date.parse(frame.occurred_at);
+  return Number.isFinite(parsed) ? parsed / 1000 : Date.now() / 1000;
 }
 
-function appendDelta(current: ReplayEntry[], runId: string, text: string, createdAt: string): ReplayEntry[] {
-  const id = `stream-${runId}`;
-  const index = current.findIndex((item) => item.entry_id === id);
-  if (index < 0) return [...current, {
-    entry_id: id, sequence: Number.MAX_SAFE_INTEGER, run_id: runId, kind: "assistant",
-    content: text, tool_name: null, tool_status: null, tool_summary: null, created_at: createdAt,
-  }];
-  const next = [...current];
-  next[index] = { ...next[index], content: `${next[index].content ?? ""}${text}` };
-  return next;
+function retryDelay(attempt: number): number {
+  return Math.min(10_000, 500 * 2 ** attempt);
 }
 
-function mergeActivity(current: Activity[], frame: ServerFrame, event: string, status?: string): Activity[] {
-  const runId = String(frame.run_id || "run");
-  const callId = String(frame.call_id || frame.prepared_action_id || `${event}-${frame.sequence}`);
-  const id = `${runId}:${callId}`;
-  const label = String(frame.capability_name || frame.message || activityLabel(event));
-  const next: Activity = { id, runId, event, label, status, details: frame };
-  const index = current.findIndex((item) => item.id === id);
-  if (index < 0) return [...current, next];
-  return current.map((item, itemIndex) => itemIndex === index ? { ...item, ...next } : item);
-}
-
-function activityLabel(event: string): string {
-  if (event.startsWith("action_")) return "受控动作";
-  if (event === "tool_input_status") return "正在准备能力参数";
-  if (event === "capability_completed") return "能力已完成";
-  return "运行进度";
+function errorMessage(reason: unknown, fallback: string): string {
+  return reason instanceof Error ? reason.message : fallback;
 }

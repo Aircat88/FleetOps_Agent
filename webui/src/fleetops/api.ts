@@ -1,5 +1,6 @@
 import type {
   Bootstrap,
+  FleetOpsCommand,
   FleetOpsSession,
   SettingsSnapshot,
   ThreadSnapshot,
@@ -21,8 +22,15 @@ export class FleetOpsApi {
     return value.sessions;
   }
 
-  thread(sessionId: string): Promise<ThreadSnapshot> {
-    return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/webui-thread`);
+  thread(sessionId: string, before?: number | null, limit = 500): Promise<ThreadSnapshot> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (before != null) query.set("before", String(before));
+    return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/webui-thread?${query}`);
+  }
+
+  async commands(): Promise<FleetOpsCommand[]> {
+    const value = await this.get<{ commands: FleetOpsCommand[] }>("/api/commands");
+    return value.commands;
   }
 
   workspaces(): Promise<WorkspaceSnapshot> {
@@ -82,7 +90,26 @@ export class FleetOpsApi {
 }
 
 async function readJson<T>(response: Response): Promise<T> {
-  const value = (await response.json()) as T & { error?: { message?: string } };
-  if (!response.ok) throw new Error(value.error?.message || `Request failed (${response.status})`);
+  const raw = typeof response.text === "function" ? await response.text() : "";
+  let value: (T & { error?: { message?: string } }) | null = null;
+  if (raw) {
+    try {
+      value = JSON.parse(raw) as T & { error?: { message?: string } };
+    } catch {
+      if (response.ok) throw new Error("Gateway returned invalid JSON");
+    }
+  } else if (typeof response.json === "function") {
+    try {
+      value = (await response.json()) as T & { error?: { message?: string } };
+    } catch {
+      if (response.ok) throw new Error("Gateway returned invalid JSON");
+    }
+  }
+  if (!response.ok) {
+    if (value?.error?.message) throw new Error(value.error.message);
+    const detail = raw.trim();
+    throw new Error(detail ? `Request failed (${response.status}): ${detail}` : `Request failed (${response.status})`);
+  }
+  if (value === null) throw new Error("Gateway returned an empty response");
   return value;
 }

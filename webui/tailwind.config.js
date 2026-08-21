@@ -16,6 +16,7 @@ export default {
     extend: {
       fontFamily: {
         sans: [
+          '"Noto Sans SC Variable"',
           "system-ui",
           "-apple-system",
           "BlinkMacSystemFont",

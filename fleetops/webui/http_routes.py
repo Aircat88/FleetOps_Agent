@@ -8,9 +8,25 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from fleetops.agents.fleetops.session_schemas import SessionServiceError
+from fleetops.agents.fleetops.session_schemas import SessionErrorCode, SessionServiceError
+from fleetops.agents.fleetops.session_store import SessionStatus
 from fleetops.webui.auth import bearer_token, is_local_origin
-from fleetops.webui.projections import session_payload, thread_payload
+from fleetops.webui.projections import session_display_payload, thread_payload
+
+
+WEBUI_CAPABILITIES = {
+    "attachments": False,
+    "model_selection": False,
+    "voice_transcription": False,
+    "file_preview": False,
+    "fork": False,
+    "slash_commands": True,
+    "guidance_queue": False,
+    "workspace": True,
+    "machine_scope": True,
+    "approval": True,
+    "user_input": True,
+}
 
 
 def _json(data: Any, status_code: int = 200) -> JSONResponse:
@@ -51,6 +67,7 @@ async def bootstrap(request: Request) -> JSONResponse:
             "environment_id": gateway.environment_id,
             "model_display_name": gateway.application.runtime.model_id,
             "limits": {"message_chars": 64_000, "frame_bytes": gateway.max_frame_bytes},
+            "capabilities": WEBUI_CAPABILITIES,
         }
     )
 
@@ -60,7 +77,24 @@ async def sessions(request: Request) -> JSONResponse:
         return _reject_auth()
     gateway = request.app.state.gateway
     values = await gateway.application.sessions.list_sessions(actor_id=gateway.actor_id)
-    return _json({"sessions": [session_payload(item) for item in values]})
+    results = []
+    for item in values:
+        if item.status in {SessionStatus.CLOSED, SessionStatus.EXPIRED}:
+            continue
+        try:
+            results.append(
+                await gateway.application.sessions.resume_session(
+                    session_id=item.session_id,
+                    actor_id=gateway.actor_id,
+                )
+            )
+        except SessionServiceError as exc:
+            # A session can close after list_sessions() returns. Closed sessions
+            # are deleted from the WebUI's perspective, so omit that race too.
+            if exc.code is SessionErrorCode.CLOSED:
+                continue
+            raise
+    return _json({"sessions": [session_display_payload(item) for item in results]})
 
 
 async def thread(request: Request) -> JSONResponse:
@@ -165,8 +199,22 @@ async def commands(request: Request) -> JSONResponse:
     return _json(
         {
             "commands": [
-                {"name": "new", "description": "新建会话"},
-                {"name": "cancel", "description": "取消当前运行"},
+                {
+                    "command": "/new",
+                    "title": "新建会话",
+                    "description": "创建一个新的 FleetOps 会话",
+                    "icon": "square-pen",
+                    "lifecycle": "finalize_active_turn",
+                    "acceptsArgs": False,
+                },
+                {
+                    "command": "/stop",
+                    "title": "停止当前运行",
+                    "description": "取消当前 Session 正在执行的 Run",
+                    "icon": "square",
+                    "lifecycle": "stop_active_turn",
+                    "acceptsArgs": False,
+                },
             ]
         }
     )

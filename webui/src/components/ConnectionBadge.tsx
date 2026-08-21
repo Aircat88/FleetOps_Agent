@@ -24,13 +24,21 @@ const COPY: Record<ConnectionStatus, { color: string }> = {
   },
 };
 
-export function ConnectionBadge() {
-  const { t } = useTranslation();
+export function ConnectionBadge({ status: statusOverride }: { status?: ConnectionStatus }) {
+  if (statusOverride) return <ConnectionBadgeView status={statusOverride} />;
+  return <ClientConnectionBadge />;
+}
+
+function ClientConnectionBadge() {
   const { client } = useClient();
   const [status, setStatus] = useState<ConnectionStatus>(client.status);
 
   useEffect(() => client.onStatus(setStatus), [client]);
+  return <ConnectionBadgeView status={status} />;
+}
 
+function ConnectionBadgeView({ status }: { status: ConnectionStatus }) {
+  const { t } = useTranslation();
   const meta = COPY[status];
   const pulsing =
     status === "connecting" ||

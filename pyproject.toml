@@ -36,6 +36,9 @@ fleetops-console = "fleetops.console.cli:main"
 [tool.setuptools.packages.find]
 include = ["fleetops*"]
 
+[tool.setuptools]
+license-files = ["webui/NANOBOT_LICENSE", "webui/NOTO_SANS_SC_LICENSE", "webui/NOTICE.md"]
+
 [tool.setuptools.package-data]
 "fleetops.webui" = ["dist/**/*"]
 

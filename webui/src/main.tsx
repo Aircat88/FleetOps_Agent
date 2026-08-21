@@ -1,4 +1,5 @@
 import ReactDOM from "react-dom/client";
+import "@fontsource-variable/noto-sans-sc";
 
 import FleetOpsApp from "./FleetOpsApp";
 import "./globals.css";

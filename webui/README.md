@@ -18,6 +18,19 @@ The source app is built with Vite + React 18 + TypeScript + Tailwind 3 +
 shadcn/ui. It talks to the gateway over the WebSocket multiplex protocol and
 reads session metadata from the embedded REST surface on the same port.
 
+The production entry remains `main.tsx -> FleetOpsApp.tsx`, but
+`FleetOpsApp.tsx` is only the FleetOps routing and capability assembly layer.
+The visible chat surface uses the reused nanobot `Sidebar`, `ThreadHeader`,
+`ThreadViewport`, `ThreadMessages`, `MessageBubble`, `AgentActivityCluster`,
+and `ThreadComposer` chain. FleetOps replay and live events are converted to a
+single `UIMessage[]` in `src/fleetops/projectThread.ts`; visual components do
+not consume FleetOps WebSocket frames directly.
+
+Unsupported controls are driven by the `GET /webui/bootstrap` capability
+manifest. Attachments, model selection, voice, preview, fork, and guidance
+queue remain inert when their capability is false. The UI never calls the
+copied nanobot Provider, Channel, or settings business APIs.
+
 ## Layout
 
 ```text
@@ -83,8 +96,28 @@ The gateway picks up the new bundle on the next restart.
 ```bash
 npm.cmd test
 npm.cmd run lint
+npm.cmd run build
+npm.cmd run check:upstream
 npm.cmd run test:e2e
+npm.cmd run test:e2e:real
 ```
+
+The mock suite owns the stable `1280x800`, `1440x900`, and `390x844`
+visual baselines. The real suite starts Uvicorn with the FleetOps ASGI app,
+uses a deterministic `FakeLLM`, and exercises REST and WebSocket traffic
+without browser route mocks.
+
+From the repository root, verify that the built WebUI and its notices enter
+the Python wheel:
+
+```bash
+python -m pytest tests/packaging/test_webui_wheel.py -q
+```
+
+`NANOBOT_UPSTREAM.json` records the source hash baseline and registered adapter
+files. Set `NANOBOT_WEBUI_ROOT` when the reference checkout is not at
+`D:/CodexWorkSpace/nanobot-main/webui`. Refreshing the baseline is an explicit
+maintainer action: `node ./scripts/check-nanobot-sync.mjs --write`.
 
 ## Desktop development
 

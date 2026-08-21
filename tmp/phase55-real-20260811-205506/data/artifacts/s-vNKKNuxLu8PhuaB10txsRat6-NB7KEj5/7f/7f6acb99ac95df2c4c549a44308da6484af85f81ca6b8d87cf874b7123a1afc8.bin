@@ -1,1 +1,0 @@
-{"data":{"content_hash":"91d877f99bb89322343ea0006e9bc76ceb8827b38237f8924bf949bc9b3b14c5","encoding":"utf-8","newline":"\n","next_offset":null,"path":"result.txt","text":"FleetOps phase 5.5 smoke\nVERIFIED\n","total_lines":2,"truncated":false},"raw_output":"FleetOps phase 5.5 smoke\nVERIFIED\n","schema_version":1,"target_ids":[],"target_results":[],"tool_name":"read_file"}

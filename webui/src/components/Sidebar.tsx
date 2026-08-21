@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import type {
   ChatSummary,
+  ConnectionStatus,
   SidebarViewState,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -57,6 +58,12 @@ interface SidebarProps {
   archivedCount?: number;
   defaultWorkspacePath?: string | null;
   hostChromeInset?: boolean;
+  connectionStatus?: ConnectionStatus;
+  sessionActionCapabilities?: {
+    pin?: boolean;
+    rename?: boolean;
+    archive?: boolean;
+  };
 }
 
 type NavigatorWithUserAgentData = Navigator & {
@@ -220,6 +227,7 @@ export function Sidebar(props: SidebarProps) {
             actionMenuPortalContainer={
               props.containActionMenus ? menuPortalContainer : undefined
             }
+            actionCapabilities={props.sessionActionCapabilities}
           />
         )}
       </div>
@@ -237,7 +245,7 @@ export function Sidebar(props: SidebarProps) {
           className={collapsed ? undefined : "flex-1"}
           icon={<Settings className="h-4 w-4" />}
         />
-        <ConnectionBadge />
+        <ConnectionBadge status={props.connectionStatus} />
       </div>
     </nav>
   );

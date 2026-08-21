@@ -12,12 +12,41 @@ from fleetops.agents.fleetops.session_schemas import (
 from fleetops.interfaces.events import ProductEvent
 
 MAX_THREAD_MESSAGES = 500
+SESSION_TITLE_CHARS = 80
+SESSION_PREVIEW_CHARS = 160
 
 
 def session_payload(metadata: SessionMetadata) -> dict[str, Any]:
     value = metadata.model_dump(mode="json")
     value.pop("actor_id", None)
     return value
+
+
+def session_display_payload(result: SessionResumeResult) -> dict[str, Any]:
+    """Project rebuildable list copy from the first meaningful replay entries."""
+    value = session_payload(result.metadata)
+    user_texts = [
+        entry.content.strip()
+        for entry in result.replay
+        if entry.kind == "user" and entry.content and entry.content.strip()
+    ]
+    visible_texts = [
+        entry.content.strip()
+        for entry in result.replay
+        if entry.kind in {"user", "assistant"} and entry.content and entry.content.strip()
+    ]
+    title_source = user_texts[0] if user_texts else (visible_texts[0] if visible_texts else "")
+    preview_source = visible_texts[-1] if visible_texts else ""
+    value["title"] = _compact_text(title_source, SESSION_TITLE_CHARS)
+    value["preview"] = _compact_text(preview_source, SESSION_PREVIEW_CHARS)
+    return value
+
+
+def _compact_text(value: str, limit: int) -> str:
+    compact = " ".join(value.split())
+    if len(compact) <= limit:
+        return compact
+    return f"{compact[: limit - 1].rstrip()}..."
 
 
 def replay_payload(entry: SessionReplayEntry) -> dict[str, Any]:
@@ -37,7 +66,7 @@ def thread_payload(
     has_more_before = len(messages) > limit
     page = messages[-limit:] if messages else []
     return {
-        "session": session_payload(result.metadata),
+        "session": session_display_payload(result),
         "messages": page,
         "interaction": (
             result.interaction_request.model_dump(mode="json")

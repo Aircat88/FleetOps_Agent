@@ -28,6 +28,8 @@ export interface FleetOpsSession {
   updated_at: string;
   usage: SessionUsage;
   run_ids: string[];
+  title?: string;
+  preview?: string;
 }
 
 export interface ReplayEntry {
@@ -56,6 +58,25 @@ export interface ThreadSnapshot {
   session: FleetOpsSession;
   messages: ReplayEntry[];
   interaction: Interaction | null;
+  page: {
+    has_more_before: boolean;
+    before_cursor: number | null;
+    limit: number;
+  };
+}
+
+export interface FleetOpsCapabilities {
+  attachments: boolean;
+  model_selection: boolean;
+  voice_transcription: boolean;
+  file_preview: boolean;
+  fork: boolean;
+  slash_commands: boolean;
+  guidance_queue: boolean;
+  workspace: boolean;
+  machine_scope: boolean;
+  approval: boolean;
+  user_input: boolean;
 }
 
 export interface Bootstrap {
@@ -65,6 +86,16 @@ export interface Bootstrap {
   environment_id: string;
   model_display_name: string;
   limits: { message_chars: number; frame_bytes: number };
+  capabilities: FleetOpsCapabilities;
+}
+
+export interface FleetOpsCommand {
+  command: string;
+  title: string;
+  description: string;
+  icon: string;
+  lifecycle: "side_channel" | "finalize_active_turn" | "stop_active_turn" | "agent_turn" | "agent_turn_with_args";
+  acceptsArgs: boolean;
 }
 
 export interface WorkspaceSnapshot {

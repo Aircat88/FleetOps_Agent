@@ -187,6 +187,9 @@ interface ThreadComposerProps {
   pendingQueueKey?: string | null;
   transcriptionProvider?: string | null;
   ingressLimits?: WebUIIngressLimits | null;
+  attachmentsEnabled?: boolean;
+  attachmentsUnavailableLabel?: string;
+  guidanceQueueEnabled?: boolean;
 }
 
 const COMMAND_ICONS: Record<string, LucideIcon> = {
@@ -814,6 +817,9 @@ export function ThreadComposer({
   pendingQueueKey = null,
   transcriptionProvider = null,
   ingressLimits = null,
+  attachmentsEnabled = true,
+  attachmentsUnavailableLabel,
+  guidanceQueueEnabled = true,
 }: ThreadComposerProps) {
   const { t } = useTranslation();
   const [value, setValue] = useState("");
@@ -905,6 +911,10 @@ export function ThreadComposer({
   const addFiles = useCallback(
     (files: File[]) => {
       if (files.length === 0) return;
+      if (!attachmentsEnabled) {
+        setInlineError(attachmentsUnavailableLabel ?? "Attachments are not supported by this server");
+        return;
+      }
       secondEnterPromptIdRef.current = null;
       const { rejected } = enqueue(files);
       if (rejected.length > 0) {
@@ -913,7 +923,7 @@ export function ThreadComposer({
         setInlineError(null);
       }
     },
-    [enqueue, formatRejection],
+    [attachmentsEnabled, attachmentsUnavailableLabel, enqueue, formatRejection],
   );
 
   const {
@@ -950,6 +960,8 @@ export function ThreadComposer({
     && hasComposerContent;
   const canOpenModelSettings = Boolean(modelNeedsSetup && onModelBadgeClick && !disabled);
   const canQueueGuidance =
+    guidanceQueueEnabled
+    &&
     isStreaming
     && !disabled
     && !modelNeedsSetup
@@ -1730,7 +1742,7 @@ export function ThreadComposer({
     [removeChip],
   );
 
-  const attachButtonDisabled = disabled || full;
+  const attachButtonDisabled = disabled || full || !attachmentsEnabled;
   const showVoiceButton = Boolean(onTranscribeAudio);
   const voiceRecordingStatusLabel = t("thread.composer.voice.recordingStatus", {
     time: voiceRecorder.elapsedLabel,
@@ -1935,6 +1947,7 @@ export function ThreadComposer({
               variant="ghost"
               disabled={attachButtonDisabled}
               aria-label={t("thread.composer.attachImage")}
+              title={!attachmentsEnabled ? attachmentsUnavailableLabel : undefined}
               onClick={() => fileInputRef.current?.click()}
               className={cn(
                 "rounded-full text-muted-foreground hover:text-foreground",
@@ -1971,7 +1984,7 @@ export function ThreadComposer({
                 providerLabel={modelProviderLabel}
                 needsSetup={modelNeedsSetup}
                 isHero={isHero}
-                onClick={modelNeedsSetup ? onModelBadgeClick : undefined}
+                onClick={onModelBadgeClick}
               />
             ) : null}
             {showVoiceButton ? (

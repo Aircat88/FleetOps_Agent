@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useFleetOps } from "@/fleetops/useFleetOps";
+import { FleetOpsApi } from "@/fleetops/api";
 import type { FleetOpsSession, Interaction, ReplayEntry } from "@/fleetops/types";
 
 class MockWebSocket {
@@ -115,6 +116,11 @@ describe("FleetOps browser adapter", () => {
         environment_id: "demo",
         model_display_name: "fake-model",
         limits: { message_chars: 64_000, frame_bytes: 131_072 },
+        capabilities: {
+          attachments: false, model_selection: false, voice_transcription: false,
+          file_preview: false, fork: false, slash_commands: true, guidance_queue: false,
+          workspace: true, machine_scope: true, approval: true, user_input: true,
+        },
       });
       if (path === "/api/sessions") return response({ sessions: [session()] });
       if (path === "/api/workspaces") return response({
@@ -130,6 +136,14 @@ describe("FleetOps browser adapter", () => {
         persistence: "sqlite",
         local_only: true,
         ssh_host_key_verified: false,
+      });
+      if (path === "/api/commands") return response({ commands: [
+        { command: "/new", title: "New", description: "New chat", icon: "square-pen", lifecycle: "finalize_active_turn", acceptsArgs: false },
+        { command: "/stop", title: "Stop", description: "Stop run", icon: "square", lifecycle: "stop_active_turn", acceptsArgs: false },
+      ] });
+      if (path.startsWith("/api/sessions/session-one/webui-thread")) return response({
+        session: session(), messages: [], interaction: null,
+        page: { has_more_before: false, before_cursor: null, limit: 500 },
       });
       throw new Error(`Unexpected fetch: ${path}`);
     }));
@@ -153,10 +167,12 @@ describe("FleetOps browser adapter", () => {
         message({ entry_id: "tool-one", kind: "tool", content: null, tool_name: "read_file", tool_status: "succeeded" }),
       ],
       interaction: interaction("approval"),
+      page: { has_more_before: false, before_cursor: 1, limit: 500 },
     }));
 
     expect(result.current.activeSession?.revision).toBe(3);
-    expect(result.current.messages.map((item) => item.kind)).toEqual(["user", "assistant", "tool"]);
+    expect(result.current.messages.map((item) => item.role)).toEqual(["user", "assistant", "assistant"]);
+    expect(result.current.messages.map((item) => item.kind)).toEqual([undefined, undefined, "trace"]);
     expect(result.current.interaction?.kind).toBe("approval");
     expect(result.current.running).toBe(true);
 
@@ -171,11 +187,59 @@ describe("FleetOps browser adapter", () => {
     unmount();
   });
 
+  it("reports a plain-text gateway failure without a JSON syntax error", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: false,
+      status: 500,
+      text: async () => "Internal Server Error",
+    } as Response)));
+
+    await expect(new FleetOpsApi().sessions()).rejects.toThrow(
+      "Request failed (500): Internal Server Error",
+    );
+  });
+
+  it("keeps initialization failures stable and closes the failed socket", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/webui/bootstrap") return response({
+        token: "local-token",
+        expires_at: "2026-08-20T12:15:00Z",
+        ws_path: "/webui/ws",
+        environment_id: "demo",
+        model_display_name: "fake-model",
+        limits: { message_chars: 64_000, frame_bytes: 131_072 },
+        capabilities: { slash_commands: true },
+      });
+      if (path === "/api/sessions") return {
+        ok: false,
+        status: 500,
+        text: async () => "Internal Server Error",
+      } as Response;
+      if (path === "/api/workspaces") return response({ machines: [], controls: {} });
+      if (path === "/api/settings") return response({});
+      if (path === "/api/commands") return response({ commands: [] });
+      throw new Error(`Unexpected fetch: ${path}`);
+    }));
+
+    const { result, unmount } = renderHook(() => useFleetOps());
+    await waitFor(() => expect(result.current.error).toBe(
+      "Request failed (500): Internal Server Error",
+    ));
+    expect(result.current.connection).toBe("offline");
+    expect(MockWebSocket.instances[0].readyState).toBe(3);
+    expect(result.current.error).not.toContain("Unexpected token");
+    unmount();
+  });
+
   it("maps live frames, isolates sessions, and exposes stale revisions", async () => {
     const { result, unmount } = renderHook(() => useFleetOps());
     await waitFor(() => expect(result.current.connection).toBe("connected"));
     const socket = MockWebSocket.instances[0];
-    act(() => socket.emit({ type: "attached", session: session(), messages: [], interaction: null }));
+    act(() => socket.emit({
+      type: "attached", session: session(), messages: [], interaction: null,
+      page: { has_more_before: false, before_cursor: null, limit: 500 },
+    }));
 
     act(() => {
       socket.emit({ type: "delta", session_id: "session-two", run_id: "other", text: "wrong" });
@@ -185,9 +249,16 @@ describe("FleetOps browser adapter", () => {
       socket.emit({ type: "activity", session_id: "session-one", run_id: "run-one", call_id: "call-two", event: "capability_completed", capability_name: "edit_file", status: "interrupted" });
     });
 
-    expect(result.current.messages).toHaveLength(1);
-    expect(result.current.messages[0].content).toBe("FleetOps");
-    expect(result.current.activities.map((item) => item.status)).toEqual(["unknown", "interrupted"]);
+    expect(result.current.messages).toHaveLength(3);
+    expect(result.current.messages.find((item) => item.id === "stream-run-one")?.content).toBe("FleetOps");
+    expect(result.current.messages.filter((item) => item.kind === "trace").map((item) => item.traces?.[0]))
+      .toEqual(["shell - unknown", "edit_file - interrupted"]);
+
+    act(() => socket.emit({
+      type: "session_updated",
+      session: session({ session_id: "session-two", status: "running" }),
+    }));
+    expect(result.current.running).toBe(true);
 
     act(() => socket.emit({
       type: "fleetops_approval",
@@ -206,6 +277,12 @@ describe("FleetOps browser adapter", () => {
     expect(result.current.interaction?.kind).toBe("user_input");
 
     act(() => socket.emit({ type: "turn_end", session_id: "session-one", run_id: "run-one", status: "completed" }));
+    expect(result.current.running).toBe(false);
+
+    act(() => socket.emit({
+      type: "session_updated",
+      session: session({ session_id: "session-two", status: "running" }),
+    }));
     expect(result.current.running).toBe(false);
 
     act(() => socket.emit({

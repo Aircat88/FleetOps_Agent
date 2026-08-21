@@ -203,6 +203,19 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
         bootstrap = client.get(
             "/webui/bootstrap", headers={"Origin": "http://127.0.0.1:5173"}
         ).json()
+        assert bootstrap["capabilities"] == {
+            "attachments": False,
+            "model_selection": False,
+            "voice_transcription": False,
+            "file_preview": False,
+            "fork": False,
+            "slash_commands": True,
+            "guidance_queue": False,
+            "workspace": True,
+            "machine_scope": True,
+            "approval": True,
+            "user_input": True,
+        }
         headers = {"Authorization": f"Bearer {bootstrap['token']}"}
         assert client.get("/api/sessions", headers=headers).json() == {"sessions": []}
 
@@ -232,6 +245,36 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
         ).json()
         assert [item["kind"] for item in thread["messages"]] == ["user", "assistant"]
         assert thread["messages"][-1]["content"] == "FleetOps is ready."
+        listed = client.get("/api/sessions", headers=headers).json()["sessions"]
+        assert listed[0]["title"] == "hello"
+        assert listed[0]["preview"] == "FleetOps is ready."
+
+
+def test_closed_session_is_omitted_from_session_list(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        with client.websocket_connect(
+            f"{bootstrap['ws_path']}?token={bootstrap['token']}"
+        ) as socket:
+            socket.send_json({"type": "new_chat"})
+            session = socket.receive_json()["session"]
+
+        closed = client.post(
+            f"/api/sessions/{session['session_id']}/delete",
+            headers=headers,
+            json={"revision": session["revision"]},
+        )
+        assert closed.status_code == 200
+        listed = client.get("/api/sessions", headers=headers)
+        assert listed.status_code == 200
+        assert listed.json() == {"sessions": []}
 
 
 def test_foreign_origin_and_oversized_frame_are_rejected(tmp_path) -> None:
@@ -511,7 +554,12 @@ def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:
         settings = client.get("/api/settings", headers=headers).json()
         assert settings["local_only"] is True
         assert settings["persistence"] == "sqlite"
-        assert client.get("/api/commands", headers=headers).json()["commands"]
+        commands = client.get("/api/commands", headers=headers).json()["commands"]
+        assert [item["command"] for item in commands] == ["/new", "/stop"]
+        assert [item["lifecycle"] for item in commands] == [
+            "finalize_active_turn",
+            "stop_active_turn",
+        ]
         assert client.get("/api/usage", headers=headers).json()["supported"] is False
         assert client.get("/api/settings/skills", headers=headers).json()["supported"] is False
         assert client.get("/api/sessions/does-not-exist", headers=headers).json()["supported"] is False

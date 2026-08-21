@@ -5,8 +5,10 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { StreamError } from "@/lib/nanobot-client";
 
+export type FleetOpsStreamError = { kind: "fleetops"; message: string };
+
 interface StreamErrorNoticeProps {
-  error: StreamError;
+  error: StreamError | FleetOpsStreamError;
   onDismiss: () => void;
 }
 
@@ -53,7 +55,7 @@ export function StreamErrorNotice({ error, onDismiss }: StreamErrorNoticeProps) 
 }
 
 function resolveCopy(
-  error: StreamError,
+  error: StreamError | FleetOpsStreamError,
   t: (key: string) => string,
 ): { title: string; body: string } {
   switch (error.kind) {
@@ -66,6 +68,11 @@ function resolveCopy(
       return {
         title: t("errors.workspaceScopeRejected.title"),
         body: t("errors.workspaceScopeRejected.body"),
+      };
+    case "fleetops":
+      return {
+        title: "FleetOps request failed",
+        body: error.message,
       };
     default: {
       // Exhaustiveness guard: if a new StreamError kind is added, TS will

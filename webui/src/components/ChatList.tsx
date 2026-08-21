@@ -70,6 +70,11 @@ interface ChatListProps {
   actionMenuPortalContainer?: HTMLElement | null;
   loading?: boolean;
   emptyLabel?: string;
+  actionCapabilities?: {
+    pin?: boolean;
+    rename?: boolean;
+    archive?: boolean;
+  };
 }
 
 export const ChatList = memo(function ChatList({
@@ -99,6 +104,7 @@ export const ChatList = memo(function ChatList({
   actionMenuPortalContainer,
   loading,
   emptyLabel,
+  actionCapabilities = { pin: true, rename: true, archive: true },
 }: ChatListProps) {
   const { t } = useTranslation();
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_SESSIONS);
@@ -317,6 +323,7 @@ export const ChatList = memo(function ChatList({
                             >
                               <DropdownMenuItem
                                 onSelect={() => onTogglePin(s.key)}
+                                disabled={!actionCapabilities.pin}
                                 className={ACTION_MENU_ITEM_CLASS}
                               >
                                 {isPinned ? (
@@ -328,6 +335,7 @@ export const ChatList = memo(function ChatList({
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onSelect={() => onRequestRename(s.key, title)}
+                                disabled={!actionCapabilities.rename}
                                 className={ACTION_MENU_ITEM_CLASS}
                               >
                                 <Pencil className="h-4 w-4 shrink-0" />
@@ -335,6 +343,7 @@ export const ChatList = memo(function ChatList({
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onSelect={() => onToggleArchive(s.key)}
+                                disabled={!actionCapabilities.archive}
                                 className={ACTION_MENU_ITEM_CLASS}
                               >
                                 {isArchived ? (

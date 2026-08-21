@@ -14,6 +14,7 @@ const pageErrors = new WeakMap<Page, string[]>();
 
 test.afterEach(async ({ page }) => {
   expect(pageErrors.get(page) || []).toEqual([]);
+  await page.close();
 });
 
 function makeSession(id: string): Json {
@@ -43,6 +44,8 @@ function makeSession(id: string): Json {
       usage_complete: true,
     },
     run_ids: [],
+    title: "New session",
+    preview: "",
   };
 }
 
@@ -59,6 +62,17 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
     for (const socket of sockets) socket.send(JSON.stringify(frame));
   };
 
+  const threadSnapshot = (sessionId: string) => ({
+    session: sessions.get(sessionId),
+    messages: history.get(sessionId) || [],
+    interaction: interactions.get(sessionId) || null,
+    page: {
+      has_more_before: false,
+      before_cursor: (history.get(sessionId)?.[0]?.sequence as number | undefined) ?? null,
+      limit: 500,
+    },
+  });
+
   await page.route("**/webui/bootstrap", (route) => route.fulfill({
     json: {
       token: "playwright-token",
@@ -68,6 +82,27 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
       environment_id: "demo",
       model_display_name: "fake-model",
       limits: { message_chars: 64_000, frame_bytes: 131_072 },
+      capabilities: {
+        attachments: false,
+        model_selection: false,
+        voice_transcription: false,
+        file_preview: false,
+        fork: false,
+        slash_commands: true,
+        guidance_queue: false,
+        workspace: true,
+        machine_scope: true,
+        approval: true,
+        user_input: true,
+      },
+    },
+  }));
+  await page.route("**/api/commands", (route) => route.fulfill({
+    json: {
+      commands: [
+        { command: "/new", title: "New chat", description: "Start a new chat", icon: "square-pen", lifecycle: "finalize_active_turn", acceptsArgs: false },
+        { command: "/stop", title: "Stop", description: "Stop the active turn", icon: "square", lifecycle: "stop_active_turn", acceptsArgs: false },
+      ],
     },
   }));
   await page.route("**/api/sessions", (route) => route.fulfill({
@@ -92,6 +127,15 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
       ssh_host_key_verified: false,
     },
   }));
+  await page.route("**/api/sessions/*/webui-thread*", async (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
+    const snapshot = threadSnapshot(id);
+    if (!snapshot.session) {
+      await route.fulfill({ status: 404, json: { error: { message: "Session not found" } } });
+      return;
+    }
+    await route.fulfill({ json: snapshot });
+  });
   await page.route("**/api/sessions/*/delete", async (route) => {
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
     sessions.delete(id);
@@ -112,18 +156,13 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
         const current = makeSession(id);
         sessions.set(id, current);
         history.set(id, []);
-        socket.send(JSON.stringify({ type: "attached", session: current, messages: [], interaction: null }));
+        socket.send(JSON.stringify({ type: "attached", ...threadSnapshot(id) }));
         return;
       }
       const sessionId = String(frame.session_id || "");
       const current = sessions.get(sessionId);
       if (type === "attach" && current) {
-        socket.send(JSON.stringify({
-          type: "attached",
-          session: current,
-          messages: history.get(sessionId) || [],
-          interaction: interactions.get(sessionId) || null,
-        }));
+        socket.send(JSON.stringify({ type: "attached", ...threadSnapshot(sessionId) }));
         return;
       }
       if (!current) return;
@@ -141,6 +180,8 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
           tool_summary: null,
           created_at: NOW,
         });
+        current.title = text;
+        current.preview = text;
         current.status = "running";
         current.revision = Number(current.revision) + 1;
         socket.send(JSON.stringify({ type: "session_updated", session: current }));
@@ -188,6 +229,7 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
           tool_summary: null,
           created_at: NOW,
         });
+        current.preview = answer;
         socket.send(JSON.stringify({ type: "delta", session_id: sessionId, run_id: runId, sequence, occurred_at: NOW, text: "Answer: " }));
         socket.send(JSON.stringify({ type: "delta", session_id: sessionId, run_id: runId, sequence: sequence + 1, occurred_at: NOW, text }));
         current.status = "open";
@@ -197,6 +239,7 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
       if (type === "stop") {
         current.status = "open";
         socket.send(JSON.stringify({ type: "cancel_requested", session_id: sessionId, run_id: `run-${sequence}`, status: "cancelling" }));
+        socket.send(JSON.stringify({ type: "turn_end", session_id: sessionId, run_id: `run-${sequence}`, status: "cancelled" }));
         return;
       }
       if (type === "interaction_response") {
@@ -223,7 +266,9 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
     interactionResponses,
     socketCount: () => sockets.length,
     disconnect: async () => {
-      await Promise.all([...sockets].map((socket) => socket.close({ code: 1012, reason: "gateway restart" })));
+      for (const socket of [...sockets]) {
+        void socket.close({ code: 1012, reason: "gateway restart" });
+      }
     },
   };
 }
@@ -232,66 +277,62 @@ async function openApp(page: Page): Promise<MockGateway> {
   const browserErrors: string[] = [];
   pageErrors.set(page, browserErrors);
   page.on("pageerror", (error) => browserErrors.push(error.message));
+  await page.addInitScript(() => localStorage.setItem("fleetops.locale", "en"));
+  await page.clock.setFixedTime(new Date(NOW));
   const gateway = await installMockGateway(page);
   await page.goto("/");
-  await expect(page.getByRole("status")).toContainText("已连接");
+  await expect(page.getByRole("status")).toContainText("Connected");
   expect(browserErrors).toEqual([]);
   return gateway;
 }
 
-async function createSession(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "开始新会话" }).click();
-  await expect(page.getByPlaceholder("给 FleetOps 发送消息")).toBeVisible();
-}
-
 async function submit(page: Page, text: string): Promise<void> {
-  const composer = page.getByPlaceholder("给 FleetOps 发送消息");
+  const composer = page.getByRole("textbox", { name: "Message input" });
   await composer.fill(text);
   await composer.press("Enter");
 }
 
 test("creates a session, streams an answer, and restores history after reload", async ({ page }) => {
   await openApp(page);
-  await createSession(page);
   await submit(page, "hello browser");
 
-  await expect(page.getByText("Answer: hello browser")).toBeVisible();
+  const messages = page.getByTestId("thread-message-region");
+  await expect(messages.getByText("Answer: hello browser")).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("status")).toContainText("已连接");
-  await expect(page.getByText("Answer: hello browser")).toBeVisible();
-  await expect(page.getByText("hello browser", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("Connected");
+  await expect(messages.getByText("Answer: hello browser")).toBeVisible();
+  await expect(messages.getByText("hello browser", { exact: true })).toBeVisible();
 });
 
 test("keeps events isolated while switching between sessions", async ({ page }) => {
   const gateway = await openApp(page);
-  await createSession(page);
+  const messages = page.getByTestId("thread-message-region");
   await submit(page, "first session");
-  await expect(page.getByText("Answer: first session")).toBeVisible();
+  await expect(messages.getByText("Answer: first session")).toBeVisible();
 
-  await page.getByRole("button", { name: "新建会话" }).click();
-  await expect(page.getByPlaceholder("给 FleetOps 发送消息")).toBeVisible();
+  await page.getByRole("button", { name: "New chat" }).click();
+  await expect(page.getByRole("textbox", { name: "Message input" })).toBeVisible();
   gateway.send({ type: "delta", session_id: "session-1", run_id: "foreign", text: "FOREIGN EVENT" });
   await submit(page, "second session");
 
-  await expect(page.getByText("Answer: second session")).toBeVisible();
-  await expect(page.getByText("FOREIGN EVENT")).toHaveCount(0);
-  await page.getByRole("button", { name: /^会话 ssion-1/ }).click();
-  await expect(page.getByText("Answer: first session")).toBeVisible();
-  await expect(page.getByText("Answer: second session")).toHaveCount(0);
+  await expect(messages.getByText("Answer: second session")).toBeVisible();
+  await expect(messages.getByText("FOREIGN EVENT")).toHaveCount(0);
+  await page.getByText("first session", { exact: true }).first().click();
+  await expect(messages.getByText("Answer: first session")).toBeVisible();
+  await expect(messages.getByText("Answer: second session")).toHaveCount(0);
 });
 
 test("handles cancellation, approval choices, user input, scope, and reconnect", async ({ page }) => {
   const gateway = await openApp(page);
-  await createSession(page);
 
   await submit(page, "slow operation");
-  await expect(page.getByRole("button", { name: "取消运行" })).toBeVisible();
-  await page.getByRole("button", { name: "取消运行" }).click();
-  await expect(page.getByRole("button", { name: "发送" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop response" })).toBeVisible();
+  await page.getByRole("button", { name: "Stop response" }).click();
+  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
 
   for (const [button, decision] of [
     ["批准一次", "approve_once"],
-    ["本会话批准", "approve_for_session"],
+    ["本 Session 批准", "approve_for_session"],
     ["拒绝", "reject"],
   ] as const) {
     await submit(page, `approval ${decision}`);
@@ -300,27 +341,48 @@ test("handles cancellation, approval choices, user input, scope, and reconnect",
   }
 
   await submit(page, "input required");
-  await page.getByLabel("回复").fill("staging");
+  await page.getByLabel("Which environment should FleetOps inspect?").fill("staging");
   await page.getByRole("button", { name: "继续" }).click();
   await expect.poll(() => gateway.interactionResponses.at(-1)?.response).toEqual({ answer: "staging" });
 
-  await page.getByRole("button", { name: "workspace" }).click();
-  await page.getByLabel("执行范围").getByText("Node A").click();
-  await page.getByLabel("执行范围").getByLabel("运行模式").selectOption("full_auto");
-  await page.getByRole("button", { name: "应用" }).click();
-  await expect(page.getByText(/全自动/)).toBeVisible();
+  await page.getByRole("button", { name: "Workspace access mode" }).click();
+  await page.getByRole("menuitem", { name: "Full Access" }).click();
+  await expect(page.getByRole("button", { name: "Workspace access mode" })).toContainText("Full Access");
+
+  await page.getByRole("button", { name: "本机范围" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Node A" }).click();
+  await expect(page.getByRole("button", { name: "1 台机器" })).toBeVisible();
 
   await gateway.disconnect();
-  await expect(page.getByRole("status")).toContainText("正在重连");
+  await expect(page.getByRole("status")).toContainText("Reconnecting");
   await expect.poll(() => gateway.socketCount(), { timeout: 5_000 }).toBe(1);
-  await expect(page.getByRole("status")).toContainText("已连接");
+  await expect(page.getByRole("status")).toContainText("Connected");
 });
 
 test("has no root overflow at the required desktop and mobile viewports", async ({ page }) => {
+  const externalRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== "http://127.0.0.1:5187" && !["data:", "blob:"].includes(url.protocol)) {
+      externalRequests.push(request.url());
+    }
+  });
   await openApp(page);
-  await createSession(page);
   await submit(page, "responsive layout with a very long workspace-safe response");
-  await expect(page.getByText(/Answer: responsive layout/)).toBeVisible();
+  await expect(page.getByTestId("thread-message-region").getByText(/Answer: responsive layout/)).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => {
+    await document.fonts.ready;
+    return {
+      configured: getComputedStyle(document.body).fontFamily.startsWith(
+        '"Noto Sans SC Variable"',
+      ),
+      loaded: Array.from(document.fonts).some(
+        (font) => font.family === "Noto Sans SC Variable" && font.status === "loaded",
+      ),
+    };
+  })).toEqual({ configured: true, loaded: true });
+  await expect(page.locator("body")).not.toContainText(/nanobot/i);
+  expect(externalRequests).toEqual([]);
 
   for (const viewport of [
     { width: 1280, height: 800, name: "desktop-1280x800" },

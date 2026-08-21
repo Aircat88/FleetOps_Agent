@@ -41,3 +41,10 @@ htmlcov/
 
 # Local upstream source research snapshots
 /design_guidelines/参考代码/opencode/
+# Local temporary and generated tool output
+/tmp/
+/.probe-*/
+/.research-cache/
+/.trash/
+/.import_linter_cache/
+/webui/test-results/

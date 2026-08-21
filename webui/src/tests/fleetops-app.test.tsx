@@ -1,56 +1,67 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FleetOpsSession } from "@/fleetops/types";
 
 const actions = {
-  newChat: vi.fn(),
-  attach: vi.fn(),
-  submit: vi.fn(),
-  cancel: vi.fn(),
-  reply: vi.fn(),
-  setScope: vi.fn(),
-  closeSession: vi.fn(),
-  clearError: vi.fn(),
+  newChat: vi.fn(), attach: vi.fn(), submit: vi.fn(), cancel: vi.fn(),
+  reply: vi.fn(), setScope: vi.fn(), loadOlder: vi.fn(), closeSession: vi.fn(), clearError: vi.fn(),
 };
 
 const activeSession = {
-  session_id: "session-one",
-  environment_id: "demo",
-  model_id: "fake-model",
-  status: "open",
-  phase: "idle",
-  mode: "approval_required",
-  revision: 2,
-  workspace_root: "D:/workspace",
-  machine_scope: [],
-  scope_revision: 1,
-  created_at: "2026-08-20T12:00:00Z",
-  updated_at: "2026-08-20T12:00:00Z",
+  session_id: "session-one", environment_id: "demo", model_id: "fake-model",
+  status: "open", phase: "idle", mode: "approval_required", revision: 2,
+  workspace_root: "D:/workspace", machine_scope: [], scope_revision: 1,
+  created_at: "2026-08-20T12:00:00Z", updated_at: "2026-08-20T12:00:00Z",
+  title: "Inspect service", preview: "Inspect the order service",
   usage: {
     total_runs: 1, total_llm_calls: 1, total_tool_calls: 2,
     input_tokens: 1, output_tokens: 1, cached_tokens: 0,
-    llm_latency_ms: 1, tool_latency_ms: 1, estimated_cost: null,
-    usage_complete: true,
+    llm_latency_ms: 1, tool_latency_ms: 1, estimated_cost: null, usage_complete: true,
   },
   run_ids: ["run-one"],
 } satisfies FleetOpsSession;
 
+const capabilities = {
+  attachments: false, model_selection: false, voice_transcription: false,
+  file_preview: false, fork: false, slash_commands: true, guidance_queue: false,
+  workspace: true, machine_scope: true, approval: true, user_input: true,
+};
+
 vi.mock("@/fleetops/useFleetOps", () => ({
   useFleetOps: () => ({
     connection: "connected",
-    sessions: [activeSession],
-    activeSession,
-    messages: [],
-    activities: [
-      { id: "unknown", runId: "run-one", event: "capability_completed", label: "shell", status: "unknown", details: {} },
-      { id: "interrupted", runId: "run-one", event: "capability_completed", label: "edit_file", status: "interrupted", details: {} },
+    bootstrap: {
+      token: "token", expires_at: "2026-08-20T12:15:00Z", ws_path: "/webui/ws",
+      environment_id: "demo", model_display_name: "fake-model",
+      limits: { message_chars: 64_000, frame_bytes: 131_072 }, capabilities,
+    },
+    capabilities,
+    commands: [
+      { command: "/new", title: "New chat", description: "New chat", icon: "square-pen", lifecycle: "finalize_active_turn", acceptsArgs: false },
+      { command: "/stop", title: "Stop", description: "Stop", icon: "square", lifecycle: "stop_active_turn", acceptsArgs: false },
     ],
-    interaction: null,
-    running: false,
-    error: null,
-    workspaces: { default_workspace_root: "D:/workspace", machines: [], controls: { workspace: true, machine_scope: true, mode: true } },
-    settings: null,
+    sessions: [activeSession], activeSession,
+    messages: [
+      { id: "user", role: "user", content: "inspect", createdAt: 1, turnId: "run-one", turnPhase: "user", turnSeq: 0 },
+      {
+        id: "activity", role: "assistant", kind: "trace", content: "",
+        traces: ["shell - interrupted"],
+        toolEvents: [{ call_id: "call-one", name: "shell", phase: "error", error: { status: "interrupted" } }],
+        createdAt: 2, turnId: "run-one", turnPhase: "activity", turnSeq: 1,
+      },
+    ],
+    interaction: null, running: false, runStartedAt: null, terminalStatus: "interrupted",
+    hasMoreBefore: false, beforeCursor: null, loadingOlder: false, error: null,
+    workspaces: {
+      default_workspace_root: "D:/workspace", machines: [],
+      controls: { workspace: true, machine_scope: true, mode: true },
+    },
+    settings: {
+      environment_id: "demo", model_id: "fake-model", policy_version: "v1",
+      default_workspace_root: "D:/workspace", persistence: "sqlite",
+      local_only: true, ssh_host_key_verified: false,
+    },
     ...actions,
   }),
 }));
@@ -63,20 +74,23 @@ describe("FleetOps application surface", () => {
     window.history.replaceState(null, "", "/#/chat/session-one");
   });
 
-  it("renders unknown and interrupted tool outcomes explicitly", () => {
+  it("uses the nanobot production thread chain and capability-gates attachments", () => {
     render(<FleetOpsApp />);
-    const activity = screen.getByRole("region", { name: "工具活动" });
-    expect(within(activity).getByText(/unknown/)).toBeInTheDocument();
-    expect(within(activity).getByText(/interrupted/)).toBeInTheDocument();
+
+    expect(screen.getByRole("navigation")).toBeInTheDocument();
+    expect(screen.getByTestId("thread-message-region")).toBeInTheDocument();
+    expect(screen.getByTestId("thread-composer-dock")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /message/i })).toBeInTheDocument();
+    expect(screen.getByTitle("当前 FleetOps Gateway 暂不支持附件")).toBeDisabled();
+    expect(screen.getByText("fake-model")).toBeInTheDocument();
   });
 
   it.each(["Apps", "Automations", "Skills"])("keeps %s visible and read-only", (label) => {
     render(<FleetOpsApp />);
-    fireEvent.click(screen.getAllByRole("button", { name: label })[0]);
+    fireEvent.click(screen.getByRole("button", { name: label }));
 
     expect(screen.getByRole("heading", { name: label, level: 2 })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "暂未支持" })).toBeDisabled();
-    expect(screen.getByText(/不会发送无效操作/)).toBeInTheDocument();
+    expect(screen.getByText(/不会发送 nanobot Provider/)).toBeInTheDocument();
     expect(actions.submit).not.toHaveBeenCalled();
     expect(actions.setScope).not.toHaveBeenCalled();
   });
