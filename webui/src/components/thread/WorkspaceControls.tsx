@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import {
   isAbsoluteWorkspacePath,
   projectNameFromPath,
+  sameWorkspacePath,
   scopeWithAccessMode,
   selectedProjectScope,
   shortWorkspacePath,
@@ -31,6 +32,7 @@ export function WorkspaceProjectPicker({
   scope,
   defaultScope,
   controls,
+  treatDefaultWorkspaceAsProject = false,
   error,
   onChange,
 }: {
@@ -39,6 +41,7 @@ export function WorkspaceProjectPicker({
   scope: WorkspaceScopePayload | null;
   defaultScope: WorkspaceScopePayload | null;
   controls: WorkspacesPayload["controls"] | null;
+  treatDefaultWorkspaceAsProject?: boolean;
   error?: string | null;
   onChange?: (scope: WorkspaceScopePayload) => void;
 }) {
@@ -47,7 +50,12 @@ export function WorkspaceProjectPicker({
   const [pathDraft, setPathDraft] = useState("");
   const [pathError, setPathError] = useState<string | null>(null);
   const [pickingFolder, setPickingFolder] = useState(false);
-  const currentProjectScope = selectedProjectScope(scope, defaultScope);
+  const currentProjectScope = treatDefaultWorkspaceAsProject
+    ? scope
+    : selectedProjectScope(scope, defaultScope);
+  const defaultProjectSelected = treatDefaultWorkspaceAsProject
+    ? Boolean(scope && defaultScope && sameWorkspacePath(scope.project_path, defaultScope.project_path))
+    : !currentProjectScope;
   const projectLabel = currentProjectScope
     ? currentProjectScope.project_name || projectNameFromPath(currentProjectScope.project_path)
     : t("thread.composer.workspace.projectPlaceholder");
@@ -173,7 +181,7 @@ export function WorkspaceProjectPicker({
                 {shortWorkspacePath(defaultScope.project_path)}
               </span>
             </span>
-            {!currentProjectScope ? <Check className="h-4 w-4 text-foreground/80" /> : null}
+            {defaultProjectSelected ? <Check className="h-4 w-4 text-foreground/80" /> : null}
           </DropdownMenuItem>
           <div className="my-1 h-px bg-border/45" />
           <div

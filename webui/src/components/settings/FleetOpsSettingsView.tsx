@@ -9,12 +9,15 @@ import {
   type SettingsSectionKey,
 } from "@/components/settings/SettingsView";
 import { Button } from "@/components/ui/button";
+import { SkillsCatalogSettings } from "@/components/settings/SkillsCatalogSettings";
 import type { FleetOpsCapabilities, FleetOpsSession, SettingsSnapshot } from "@/fleetops/types";
+import { useSkills } from "@/hooks/useSkills";
 
 export function FleetOpsSettingsView({
   initialSection = "overview",
   showSidebar = true,
   settings,
+  token,
   session,
   capabilities,
   theme,
@@ -25,6 +28,7 @@ export function FleetOpsSettingsView({
   initialSection?: SettingsSectionKey;
   showSidebar?: boolean;
   settings: SettingsSnapshot | null;
+  token: string;
   session: FleetOpsSession | null;
   capabilities: FleetOpsCapabilities;
   theme: "light" | "dark";
@@ -33,6 +37,7 @@ export function FleetOpsSettingsView({
   onSectionChange?: (section: SettingsSectionKey) => void;
 }) {
   const [section, setSection] = useState<SettingsSectionKey>(initialSection);
+  const skills = useSkills(token, session?.workspace_root);
   useEffect(() => setSection(initialSection), [initialSection]);
   const select = (next: SettingsSectionKey) => {
     setSection(next);
@@ -59,6 +64,8 @@ export function FleetOpsSettingsView({
             settings={settings}
             session={session}
             capabilities={capabilities}
+            skills={skills}
+            token={token}
             theme={theme}
             onToggleTheme={onToggleTheme}
           />
@@ -68,11 +75,13 @@ export function FleetOpsSettingsView({
   );
 }
 
-function SettingsBody({ section, settings, session, capabilities, theme, onToggleTheme }: {
+function SettingsBody({ section, settings, session, capabilities, skills, token, theme, onToggleTheme }: {
   section: SettingsSectionKey;
   settings: SettingsSnapshot | null;
   session: FleetOpsSession | null;
   capabilities: FleetOpsCapabilities;
+  skills: import("@/lib/types").SkillSummary[];
+  token: string;
   theme: "light" | "dark";
   onToggleTheme: () => void;
 }) {
@@ -129,6 +138,9 @@ function SettingsBody({ section, settings, session, capabilities, theme, onToggl
       <ReadOnly title="Default workspace" value={settings?.default_workspace_root} />
       <ReadOnly title="Access" value={settings?.local_only ? "This device only" : "Unavailable"} />
     </SettingsGroup>;
+  }
+  if (section === "skills") {
+    return <SkillsCatalogSettings skills={skills} token={token} workspaceRoot={session?.workspace_root} />;
   }
   const supported = section === "browser" ? false
     : section === "voice" ? capabilities.voice_transcription

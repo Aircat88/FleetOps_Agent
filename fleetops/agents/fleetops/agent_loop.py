@@ -49,6 +49,7 @@ from fleetops.agents.fleetops.tool_calls import (
 from fleetops.agents.fleetops.run_termination import project_run_termination
 from fleetops.application.services.change_ledger import append_tool_result
 from fleetops.application.services.interaction_service import InteractionRequest, InteractionKind
+from fleetops.application.services.skill_service import SkillService
 from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole, LLMToolCall, LLMToolSpec
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
@@ -66,6 +67,7 @@ class AgentLoop:
     tool_names: tuple[str, ...]
     assembler: FleetOpsContextAssembler
     session_store: SessionStore | None
+    skills: SkillService | None = None
     completion_gate: CompletionGate = CompletionGate()
 
     async def run(
@@ -204,6 +206,12 @@ class AgentLoop:
         ]
         if instructions:
             fixed.append(LLMMessage(role=LLMRole.SYSTEM, content=instructions))
+        if self.skills is not None:
+            catalog = self.skills.render_catalog(
+                await self.skills.catalog_for_run(context.run_id)
+            )
+            if catalog is not None:
+                fixed.append(LLMMessage(role=LLMRole.SYSTEM, content=catalog))
         task_record = await self._current_task_record(context)
         if task_record is not None:
             fixed.append(LLMMessage(

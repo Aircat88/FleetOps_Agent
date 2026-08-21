@@ -670,10 +670,12 @@ describe("ThreadComposer", () => {
         }}
         workspaceDefaultScope={defaultScope}
         workspaceControls={{ can_change_project: true, can_use_full_access: true }}
+        treatDefaultWorkspaceAsProject
         onWorkspaceScopeChange={onWorkspaceScopeChange}
       />,
     );
 
+    expect(screen.getByRole("button", { name: "Choose project" })).toHaveTextContent("workspace");
     fireEvent.pointerDown(screen.getByRole("button", { name: "Choose project" }));
 
     expect(await screen.findByRole("menuitem", { name: /Default workspace/ })).toBeInTheDocument();
@@ -1147,15 +1149,24 @@ describe("ThreadComposer", () => {
   });
 
   it("opens skills only from a $ reference anywhere", () => {
+    const onSend = vi.fn();
     render(
         <ThreadComposer
-          onSend={vi.fn()}
+          onSend={onSend}
           placeholder="Type your message..."
           skills={[{
-            name: "github",
+            skill_id: `sk_${"a".repeat(64)}`,
+            display_name: "github",
             description: "Work with pull requests and issues",
-            source: "builtin",
-            available: true,
+            version: null,
+            content_sha256: "a".repeat(64),
+            revision: 1,
+            source_type: "local_zip_unverified",
+            publisher_status: "本地导入，未验证发布者",
+            retired: false,
+            effective_enabled: true,
+            enablement_revision: 1,
+            requirements: { bins: [], env: [], missing_bins: [], missing_env: [] },
           }]}
           slashCommands={COMMANDS}
         />,
@@ -1173,7 +1184,12 @@ describe("ThreadComposer", () => {
 
     fireEvent.keyDown(input, { key: "Tab" });
 
-    expect(input).toHaveValue("please use $github ");
+    expect(input).toHaveValue("please use ");
+    expect(screen.getByLabelText("移除 Skill github")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(onSend).toHaveBeenCalledWith("please use", undefined, {
+      selectedSkillIds: [`sk_${"a".repeat(64)}`],
+    });
   });
 
   it("shows right-side source badges so users can distinguish CLI apps from MCP servers", () => {

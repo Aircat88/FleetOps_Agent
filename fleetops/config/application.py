@@ -5,6 +5,8 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from fleetops.application.services.skill_service import SkillLimits
+
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 # `workspace_root` is only the fallback when a Session does not choose its own.
@@ -38,6 +40,7 @@ class FleetOpsSettings(BaseSettings):
     deny_patterns_path: Path = Path("config/policies/deny_patterns.yaml")
     workspace_root: Path = _DEFAULT_WORKSPACE_ROOT
     app_data_root: Path = _DEFAULT_DATA_ROOT
+    skills_root: Path | None = None
     session_db_path: Path | None = None
     artifact_root: Path | None = None
     machine_config_path: Path | None = None
@@ -62,4 +65,27 @@ class FleetOpsSettings(BaseSettings):
         self.credential_store_path = self.credential_store_path or root / "credentials.json"
         self.audit_path = self.audit_path or root / "audit" / "audit.jsonl"
         self.trace_path = self.trace_path or root / "trace" / "runtime.jsonl"
+        self.skills_root = self.skills_root or root / "skills"
         return self
+
+
+class SkillSettings(BaseSettings):
+    """Fixed server-side Skill import limits; they intentionally have no UI control."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="FLEETOPS_SKILLS_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    max_archive_bytes: int = Field(default=32 * 1024 * 1024, gt=0)
+    max_file_count: int = Field(default=512, gt=0)
+    max_file_bytes: int = Field(default=4 * 1024 * 1024, gt=0)
+    max_total_bytes: int = Field(default=32 * 1024 * 1024, gt=0)
+    max_compression_ratio: int = Field(default=100, gt=0)
+    max_skill_markdown_bytes: int = Field(default=256 * 1024, gt=0)
+    staging_ttl_seconds: int = Field(default=1_800, gt=0)
+
+    def limits(self) -> SkillLimits:
+        return SkillLimits(**self.model_dump())

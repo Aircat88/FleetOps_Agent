@@ -259,22 +259,22 @@ describe("webui API helpers", () => {
     expect(header["X-Nanobot-Automation-Values"]).not.toContain("每日");
   });
 
-  it("fetches the WebUI skill summary", async () => {
+  it("fetches the FleetOps Skill summary", async () => {
     await fetchSkills("tok");
 
     expect(fetch).toHaveBeenCalledWith(
-      "/api/webui/skills",
+      "/api/skills",
       expect.objectContaining({
         headers: { Authorization: "Bearer tok" },
       }),
     );
   });
 
-  it("percent-encodes skill names when fetching skill details", async () => {
+  it("percent-encodes Skill IDs when fetching Skill details", async () => {
     await fetchSkillDetail("tok", "current web");
 
     expect(fetch).toHaveBeenCalledWith(
-      "/api/webui/skills/current%20web",
+      "/api/skills/current%20web",
       expect.objectContaining({
         headers: { Authorization: "Bearer tok" },
       }),

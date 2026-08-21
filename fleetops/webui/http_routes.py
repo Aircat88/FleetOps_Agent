@@ -10,6 +10,7 @@ from starlette.responses import JSONResponse, Response
 
 from fleetops.agents.fleetops.session_schemas import SessionErrorCode, SessionServiceError
 from fleetops.agents.fleetops.session_store import SessionStatus
+from fleetops.application.services.skill_service import SkillServiceError
 from fleetops.webui.auth import bearer_token, is_local_origin
 from fleetops.webui.projections import session_display_payload, thread_payload
 
@@ -47,6 +48,15 @@ def _reject_auth() -> JSONResponse:
 def _service_error(exc: SessionServiceError) -> JSONResponse:
     status = 404 if exc.code.value == "session_not_found" else 409
     return _json({"error": {"code": exc.code.value, "message": str(exc)}}, status)
+
+
+def _skill_error(exc: SkillServiceError) -> JSONResponse:
+    status = 409 if exc.code in {"stale_revision", "import_not_confirmable"} else 422
+    if exc.code in {"import_not_found", "selected_skill_invalid"}:
+        status = 404
+    if exc.code == "import_expired":
+        status = 410
+    return _json({"error": {"code": exc.code, "message": exc.safe_message}}, status)
 
 
 async def health(_request: Request) -> JSONResponse:
@@ -297,6 +307,134 @@ async def commands(request: Request) -> JSONResponse:
             ]
         }
     )
+
+
+async def skills(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    try:
+        workspace_root = request.query_params.get("workspace_root")
+        values = await gateway.application.skills.list_skills(workspace_root)
+    except SkillServiceError as exc:
+        return _skill_error(exc)
+    return _json({"skills": list(values)})
+
+
+async def skill_detail(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    try:
+        detail = await gateway.application.skills.skill_detail(
+            request.path_params["skill_id"], request.query_params.get("workspace_root")
+        )
+    except SkillServiceError as exc:
+        return _skill_error(exc)
+    if detail is None:
+        return _json({"error": {"code": "selected_skill_invalid", "message": "Skill is unavailable"}}, 404)
+    return _json(detail)
+
+
+async def skill_import(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    staged = await gateway.application.skills.begin_import()
+    try:
+        content_length = request.headers.get("content-length")
+        if content_length is not None and int(content_length) > gateway.application.skills.limits.max_archive_bytes:
+            await gateway.application.skills.reject_import(staged.import_id, "archive_too_large")
+            raise SkillServiceError("archive_too_large", "Archive exceeds the configured size limit")
+        payload = await request.body()
+        result = await gateway.application.skills.preflight_import(
+            import_id=staged.import_id,
+            archive=payload,
+            filename=request.headers.get("x-skill-filename", ""),
+            content_type=request.headers.get("content-type"),
+        )
+    except (SkillServiceError, ValueError) as exc:
+        if not isinstance(exc, SkillServiceError):
+            exc = SkillServiceError("invalid_content_type", "Invalid import request")
+        return _skill_error(exc)
+    return _json(result, 201)
+
+
+async def confirm_skill_import(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    try:
+        result = await request.app.state.gateway.application.skills.confirm_import(
+            request.path_params["import_id"]
+        )
+    except SkillServiceError as exc:
+        return _skill_error(exc)
+    return _json(result)
+
+
+async def cancel_skill_import(request: Request) -> Response:
+    if not _authorized(request):
+        return _reject_auth()
+    try:
+        await request.app.state.gateway.application.skills.cancel_import(
+            request.path_params["import_id"]
+        )
+    except SkillServiceError as exc:
+        return _skill_error(exc)
+    return Response(status_code=204)
+
+
+async def update_skill_enablement(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    try:
+        body = await request.json()
+        revision = await request.app.state.gateway.application.skills.set_enablement(
+            request.path_params["skill_id"],
+            scope_kind=str(body.get("scope_kind") or ""),
+            workspace_root=body.get("workspace_root"),
+            enabled=request.url.path.endswith("/enable"),
+            expected_revision=int(body.get("expected_revision")),
+            reason=body.get("reason"),
+        )
+    except SkillServiceError as exc:
+        return _skill_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "scope_invalid", "message": "Invalid Skill scope request"}}, 422)
+    return _json({"skill_id": request.path_params["skill_id"], "revision": revision})
+
+
+async def retire_skill(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    try:
+        body = await request.json()
+        result = await request.app.state.gateway.application.skills.retire(
+            request.path_params["skill_id"],
+            expected_revision=int(body.get("expected_revision")),
+            reason=body.get("reason"),
+        )
+    except SkillServiceError as exc:
+        return _skill_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "stale_revision", "message": "Invalid retirement request"}}, 422)
+    return _json(result)
+
+
+async def run_skills(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    run = await gateway.application.session_store.get_run(request.path_params["run_id"])
+    if run is None:
+        return _json({"error": {"code": "run_not_found", "message": "Run was not found"}}, 404)
+    try:
+        await gateway.application.sessions.get_session(
+            session_id=run.session_id, actor_id=gateway.actor_id
+        )
+    except SessionServiceError:
+        return _json({"error": {"code": "run_not_found", "message": "Run was not found"}}, 404)
+    return _json(await gateway.application.skills.run_history(run.run_id))
 
 
 async def unsupported(request: Request) -> JSONResponse:

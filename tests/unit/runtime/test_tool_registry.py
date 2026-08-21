@@ -18,6 +18,8 @@ from fleetops.tools.builtin.local_execute_command import LocalExecuteCommandTool
 from fleetops.tools.core.types import ToolEffectKind, ToolEffectMode
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
+from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
+from fleetops.application.services.skill_service import SkillService
 
 
 def dependencies(workspace_root: Path) -> ToolDependencies:
@@ -36,6 +38,7 @@ def dependencies(workspace_root: Path) -> ToolDependencies:
         artifacts=MemoryArtifactStore(),
         web=object(),  # type: ignore[arg-type]
         task_records=object(),
+        skills=SkillService(SQLiteSessionStore(workspace_root / "sessions.sqlite3"), root=workspace_root / "skills"),
     )
 
 
@@ -53,6 +56,7 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
         "calculator_calculate_expression",
         "local_execute_command",
         "read_file",
+        "read_skill",
         "list_files",
         "search_text",
         "create_file",

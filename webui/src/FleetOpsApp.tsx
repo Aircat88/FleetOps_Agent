@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { FleetOpsSession, WorkspaceSnapshot } from "@/fleetops/types";
 import { useFleetOps, type ConnectionState } from "@/fleetops/useFleetOps";
+import { useSkills } from "@/hooks/useSkills";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
 import { deriveTitle } from "@/lib/format";
 import type {
@@ -99,7 +100,10 @@ export default function FleetOpsApp() {
       onToggleArchive={() => {}}
       onToggleGroup={() => {}}
       onRequestRenameProject={() => {}}
-      onNewChatInProject={() => fleet.newChat()}
+      onNewChatInProject={(projectPath, projectName) => {
+        openView("chat");
+        fleet.newChat(workspaceScopeForProject(projectPath, projectName));
+      }}
       onOpenSettings={() => { setSettingsSection("overview"); openView("settings"); }}
       onOpenApps={() => openView("apps")}
       onOpenSkills={() => openView("skills")}
@@ -157,6 +161,7 @@ export default function FleetOpsApp() {
             <FleetOpsSessionInfoPopover
               sessionId={fleet.activeSession.session_id}
               load={fleet.loadSessionInfo}
+              loadRunSkills={fleet.loadRunSkills}
               open={sessionInfoOpen}
               onOpenChange={setSessionInfoOpen}
             />
@@ -177,6 +182,7 @@ export default function FleetOpsApp() {
             showSidebar={view === "settings"}
             session={fleet.activeSession}
             settings={fleet.settings}
+            token={fleet.bootstrap?.token ?? ""}
             capabilities={fleet.capabilities}
             theme={theme}
             onToggleTheme={toggleTheme}
@@ -230,7 +236,7 @@ function FleetOpsThread({
   fleet: ReturnType<typeof useFleetOps>;
   onOpenModels: () => void;
 }) {
-  const workspaceScope = toWorkspaceScope(fleet.activeSession);
+  const workspaceScope = toWorkspaceScope(fleet.activeSession) ?? fleet.draftWorkspaceScope;
   const workspaceControls = toWorkspaceControls(fleet.workspaces, fleet.capabilities.workspace);
   const connected = fleet.connection === "connected";
   const slashCommands = fleet.commands as SlashCommand[];
@@ -239,6 +245,10 @@ function FleetOpsThread({
     ?? fleet.preferredModelId
     ?? fleet.bootstrap?.current_model?.profile_id
     ?? null;
+  const skills = useSkills(
+    fleet.bootstrap?.token ?? "",
+    workspaceScope?.project_path,
+  );
   const selectedModel = modelProfiles.find((item) => item.profile_id === selectedModelId)
     ?? fleet.bootstrap?.current_model
     ?? null;
@@ -252,9 +262,9 @@ function FleetOpsThread({
       ) : null}
       <ThreadComposer
         variant={fleet.messages.length ? "thread" : "hero"}
-        onSend={(content) => { fleet.submit(content); }}
+        onSend={(content, _images, options) => { fleet.submit(content, options?.selectedSkillIds); }}
         onStop={fleet.cancel}
-        disabled={!connected || Boolean(fleet.interaction)}
+        disabled={!connected || Boolean(fleet.interaction) || fleet.creatingSession}
         isStreaming={fleet.running}
         modelLabel={selectedModel?.label ?? fleet.activeSession?.model_id ?? null}
         modelProvider={selectedModel?.provider_id ?? null}
@@ -272,15 +282,23 @@ function FleetOpsThread({
         modelSelectionDisabled={fleet.running || Boolean(fleet.interaction)}
         allowRemoteProviderLogo={false}
         slashCommands={slashCommands}
+        skills={skills}
         runStartedAt={fleet.runStartedAt}
         workspaceScope={workspaceScope}
-        workspaceDefaultScope={workspaceScope ?? defaultWorkspaceScope(fleet.workspaces)}
+        workspaceDefaultScope={defaultWorkspaceScope(fleet.workspaces)}
         workspaceControls={workspaceControls}
-        workspaceScopeDisabled={!fleet.capabilities.workspace || !fleet.activeSession}
-        onWorkspaceScopeChange={(scope) => fleet.setScope({
-          workspace_root: scope.project_path,
-          mode: scope.access_mode === "full" ? "full_auto" : "approval_required",
-        })}
+        workspaceScopeDisabled={!fleet.capabilities.workspace}
+        treatDefaultWorkspaceAsProject
+        onWorkspaceScopeChange={(scope) => {
+          if (!fleet.activeSession) {
+            fleet.setDraftScope(scope);
+            return;
+          }
+          fleet.setScope({
+            workspace_root: scope.project_path,
+            mode: scope.access_mode === "full" ? "full_auto" : "approval_required",
+          });
+        }}
         attachmentsEnabled={fleet.capabilities.attachments}
         attachmentsUnavailableLabel="当前 FleetOps Gateway 暂不支持附件"
         guidanceQueueEnabled={fleet.capabilities.guidance_queue}
@@ -388,6 +406,15 @@ function defaultWorkspaceScope(workspaces: WorkspaceSnapshot | null): WorkspaceS
   return {
     project_path: workspaces.default_workspace_root,
     project_name: workspaces.default_workspace_root.split(/[\\/]/).filter(Boolean).at(-1),
+    access_mode: "restricted",
+    restrict_to_workspace: true,
+  };
+}
+
+function workspaceScopeForProject(projectPath: string, projectName: string): WorkspaceScopePayload {
+  return {
+    project_path: projectPath,
+    project_name: projectName,
     access_mode: "restricted",
     restrict_to_workspace: true,
   };

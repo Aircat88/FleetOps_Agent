@@ -194,6 +194,7 @@ class WebUIGateway:
                 user_input=frame.text,
                 actor_id=self.actor_id,
                 expected_revision=frame.revision,
+                selected_skill_ids=frame.selected_skill_ids,
             )
             metadata = await self.application.sessions.get_session(
                 session_id=frame.session_id, actor_id=self.actor_id

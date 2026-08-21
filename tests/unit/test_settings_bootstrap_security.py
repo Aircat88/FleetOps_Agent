@@ -231,6 +231,7 @@ async def test_application_close_retries_and_surfaces_local_audit_health(
         local_execution=local_execution,  # type: ignore[arg-type]
         local_driver=None,  # type: ignore[arg-type]
         session_expiry=Expiry(),  # type: ignore[arg-type]
+        skills=None,  # type: ignore[arg-type]
         default_workspace_root=None,  # type: ignore[arg-type]
     )
 

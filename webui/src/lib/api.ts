@@ -24,6 +24,7 @@ import type {
   SidebarStatePayload,
   SkillDetail,
   SkillsPayload,
+  SkillSummary,
   SlashCommand,
   SlashCommandLifecycle,
   TranscriptionSettingsUpdate,
@@ -279,10 +280,12 @@ export async function updateAutomation(
 
 export async function fetchSkills(
   token: string,
+  workspaceRoot?: string,
   base: string = "",
 ): Promise<SkillsPayload> {
+  const query = workspaceRoot ? `?workspace_root=${encodeURIComponent(workspaceRoot)}` : "";
   return request<SkillsPayload>(
-    `${base}/api/webui/skills`,
+    `${base}/api/skills${query}`,
     token,
     undefined,
     API_READ_TIMEOUT_MS,
@@ -291,13 +294,81 @@ export async function fetchSkills(
 
 export async function fetchSkillDetail(
   token: string,
-  name: string,
+  skillId: string,
   base: string = "",
 ): Promise<SkillDetail> {
   return request<SkillDetail>(
-    `${base}/api/webui/skills/${encodeURIComponent(name)}`,
+    `${base}/api/skills/${encodeURIComponent(skillId)}`,
     token,
     undefined,
+    API_READ_TIMEOUT_MS,
+  );
+}
+
+export async function previewSkillImport(token: string, file: File, base: string = "") {
+  return request<{
+    import_id: string;
+    expires_at: string;
+    preview: SkillSummary & { files: Array<{ path: string; bytes: number; sha256: string }> };
+    warning_codes: string[];
+  }>(
+    `${base}/api/skills/imports`,
+    token,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/zip",
+        "X-Skill-Filename": file.name,
+      },
+      body: file,
+    },
+    API_READ_TIMEOUT_MS,
+  );
+}
+
+export async function confirmSkillImport(token: string, importId: string, base: string = "") {
+  return request<SkillSummary>(
+    `${base}/api/skills/imports/${encodeURIComponent(importId)}/confirm`,
+    token,
+    { method: "POST" },
+    API_READ_TIMEOUT_MS,
+  );
+}
+
+export async function cancelSkillImport(token: string, importId: string, base: string = "") {
+  const response = await fetchWithTimeout(
+    `${base}/api/skills/imports/${encodeURIComponent(importId)}`,
+    { method: "DELETE", headers: { Authorization: `Bearer ${token}` }, credentials: "same-origin" },
+    API_READ_TIMEOUT_MS,
+  );
+  if (!response.ok) throw new ApiError(response.status, `HTTP ${response.status}`);
+}
+
+export async function updateSkillEnablement(
+  token: string,
+  skillId: string,
+  enabled: boolean,
+  body: { scope_kind: "global" | "workspace"; workspace_root?: string; expected_revision: number; reason?: string },
+  base: string = "",
+) {
+  return request<{ skill_id: string; revision: number }>(
+    `${base}/api/skills/${encodeURIComponent(skillId)}/${enabled ? "enable" : "disable"}`,
+    token,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    API_READ_TIMEOUT_MS,
+  );
+}
+
+export async function retireSkill(
+  token: string,
+  skillId: string,
+  expected_revision: number,
+  base: string = "",
+) {
+  return request<SkillSummary>(
+    `${base}/api/skills/${encodeURIComponent(skillId)}/retire`,
+    token,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_revision }) },
     API_READ_TIMEOUT_MS,
   );
 }

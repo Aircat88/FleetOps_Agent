@@ -27,10 +27,12 @@ from fleetops.application.services.controlled_execution_service import Controlle
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.application.services.policy_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
+from fleetops.application.services.skill_service import SkillService
 from fleetops.application.services.local_process_service import LocalExecutionService
 from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context
 from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.application import EnvironmentProfile, FleetOpsSettings
+from fleetops.config.application import SkillSettings
 from fleetops.config.policy import load_deny_patterns, load_policy_config
 from fleetops.config.context import ContextSettings
 from fleetops.config.runtime import RuntimeSettings
@@ -73,11 +75,13 @@ class FleetOpsApplication:
     local_execution: LocalExecutionService
     local_driver: WindowsLocalProcessDriver
     session_expiry: SessionExpiryCoordinator
+    skills: SkillService
     default_workspace_root: Path
     model_profiles: tuple[LLMProfile, ...] = ()
 
     async def start(self) -> None:
         await self.session_store.initialize()
+        await self.skills.initialize()
         await self.session_store.recover_incomplete_tool_calls()
         await self.session_expiry.start()
 
@@ -138,6 +142,11 @@ def build_fleetops_application(
     default_workspace_root.mkdir(parents=True, exist_ok=True)
     inventory = InventoryService(inventory_record)
     session_store = SQLiteSessionStore(app_config.session_db_path)
+    skills = SkillService(
+        session_store,
+        root=app_config.skills_root,
+        limits=SkillSettings().limits(),
+    )
     artifacts = FileArtifactStore(
         app_config.artifact_root, metadata_index=session_store
     )
@@ -188,6 +197,7 @@ def build_fleetops_application(
         artifacts=artifacts,
         web=web,
         task_records=session_store,
+        skills=skills,
     )
     registry = ToolLoader().load(agent_config.tools, tool_deps)
     if any(not item.read_only for item in registry.snapshot().definitions):
@@ -221,6 +231,7 @@ def build_fleetops_application(
         assembler=FleetOpsContextAssembler(context_config),
         run_audit=RunAuditService(audit),
         session_store=session_store,
+        skills=skills,
     )
     event_sink: EventSink = (
         BestEffortEventSink(JsonlEventSink(app_config.trace_path))
@@ -312,6 +323,7 @@ def build_fleetops_application(
         local_execution=local_execution,
         local_driver=local_driver,
         session_expiry=session_expiry,
+        skills=skills,
         default_workspace_root=default_workspace_root,
         model_profiles=safe_profiles,
     )

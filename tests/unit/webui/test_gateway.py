@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import asyncio
 import time
+from io import BytesIO
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -30,6 +32,7 @@ from fleetops.webui.event_hub import SessionEventHub
 def _settings(tmp_path) -> FleetOpsSettings:
     return FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
+        app_data_root=tmp_path / "app-data",
         session_db_path=tmp_path / "sessions.sqlite3",
         artifact_root=tmp_path / "artifacts",
         credential_store_path=tmp_path / "credentials.json",
@@ -643,3 +646,43 @@ def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:
         assert client.get("/api/usage", headers=headers).json()["supported"] is False
         assert client.get("/api/settings/skills", headers=headers).json()["supported"] is False
         assert client.get("/api/sessions/does-not-exist", headers=headers).json()["supported"] is False
+
+
+def test_skill_routes_use_preview_confirm_and_enablement_facts(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub
+    )
+    app = create_webui_app(application, event_hub=hub)
+    archive = BytesIO()
+    with zipfile.ZipFile(archive, "w") as source:
+        source.writestr("demo/SKILL.md", "---\nname: Demo Skill\ndescription: Safe demo\n---\n# Demo\n")
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {
+            "Authorization": f"Bearer {bootstrap['token']}",
+            "Content-Type": "application/zip",
+            "X-Skill-Filename": "demo.zip",
+        }
+        preview = client.post("/api/skills/imports", content=archive.getvalue(), headers=headers)
+        assert preview.status_code == 201
+        payload = preview.json()
+        assert payload["preview"]["display_name"] == "Demo Skill"
+        assert client.get("/api/skills", headers={"Authorization": headers["Authorization"]}).json()["skills"] == []
+
+        installed = client.post(
+            f"/api/skills/imports/{payload['import_id']}/confirm",
+            headers={"Authorization": headers["Authorization"]},
+        )
+        assert installed.status_code == 200
+        skill = installed.json()
+        enabled = client.post(
+            f"/api/skills/{skill['skill_id']}/enable",
+            headers={"Authorization": headers["Authorization"]},
+            json={"scope_kind": "global", "expected_revision": 0},
+        )
+        assert enabled.status_code == 200
+        catalog = client.get("/api/skills", headers={"Authorization": headers["Authorization"]}).json()["skills"]
+        assert catalog[0]["source_type"] == "local_zip_unverified"
+        assert catalog[0]["effective_enabled"] is True

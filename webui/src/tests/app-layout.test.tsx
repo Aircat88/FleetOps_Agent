@@ -379,31 +379,23 @@ describe("App layout", () => {
       "/api/settings": baseSettingsPayload(),
       "/api/settings/cli-apps": { apps: [], installed_count: 0, catalog_updated_at: "2026-04-18" },
       "/api/settings/mcp-presets": { presets: [], installed_count: 0 },
-      "/api/webui/skills": {
+      "/api/skills": {
         skills: [
-          { name: "cron", description: "Schedule reminders.", source: "builtin", available: true },
           {
-            name: "github",
+            skill_id: `sk_${"a".repeat(64)}`,
+            display_name: "github",
             description: "Work with GitHub.",
-            source: "builtin",
-            available: false,
-            unavailable_reason: "CLI: gh",
+            version: null,
+            content_sha256: "a".repeat(64),
+            revision: 1,
+            source_type: "local_zip_unverified",
+            publisher_status: "本地导入，未验证发布者",
+            retired: false,
+            effective_enabled: true,
+            enablement_revision: 1,
+            requirements: { bins: ["gh"], env: [], missing_bins: ["gh"], missing_env: [] },
           },
         ],
-      },
-      "/api/webui/skills/github": {
-        name: "github",
-        description: "Work with GitHub.",
-        source: "builtin",
-        available: false,
-        unavailable_reason: "CLI: gh",
-        requirements: {
-          bins: ["gh"],
-          env: [],
-          missing_bins: ["gh"],
-          missing_env: [],
-        },
-        raw_markdown: "---\nname: github\n---\nUse GitHub CLI.",
       },
     });
 
@@ -416,9 +408,8 @@ describe("App layout", () => {
     fireEvent.click(skillsButton);
 
     expect(await screen.findByRole("heading", { name: "Skills" })).toBeInTheDocument();
-    expect(screen.getByText("cron")).toBeInTheDocument();
     expect(screen.getByText("github")).toBeInTheDocument();
-    expect(screen.getByText("Missing: CLI: gh")).toBeInTheDocument();
+    expect(screen.getByText("本地 Skill 目录")).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Sidebar navigation" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Settings sections" })).not.toBeInTheDocument();
     expect(within(sidebar).getByRole("button", { name: "Skills" })).toHaveAttribute(
@@ -429,18 +420,6 @@ describe("App layout", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(await screen.findByText(HERO_GREETING_PATTERN)).toBeInTheDocument();
-
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Skills" }));
-    expect(await screen.findByRole("heading", { name: "Skills" })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open details for github" }));
-
-    expect(await screen.findByRole("heading", { name: "github" })).toBeInTheDocument();
-    expect(screen.getByText("Unavailable reason")).toBeInTheDocument();
-    expect(screen.getAllByText("CLI: gh").length).toBeGreaterThan(0);
-    expect(screen.getByText("Missing CLI")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Raw SKILL.md"));
-    expect(screen.getByText(/Use GitHub CLI/)).toBeInTheDocument();
   });
 
   it("opens Automations from the main sidebar", async () => {

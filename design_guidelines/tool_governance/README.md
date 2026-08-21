@@ -12,6 +12,7 @@
 | `linux_execute_controlled_commands` | 远端受控变更与验证 | controlled shell | static | controlled execution | 既有核心能力 |
 | `local_execute_command` | 本机 PowerShell 进程与调用级治理 | local shell | dynamic | local execution runtime | 既有核心能力，Phase 6.2 修正 |
 | `read_file` / `list_files` / `search_text` | Workspace 受限读取 | internal | static | workspace port | 既有核心能力 |
+| `read_skill` | 已冻结 Run 内的外部 Skill 正文与 `references/` 只读渐进披露；不暴露本机路径、不执行脚本 | internal | static | skill service + Run snapshot | Phase 8.1 静态可信 Tool |
 | `create_file` / `edit_file` / `apply_patch` | Workspace 原子写入 | internal | static | workspace port | 既有核心能力 |
 | `sftp_upload` / `sftp_download` | 受管主机文件传输 | internal | static | remote access | 既有核心能力 |
 | `web_fetch` | HTTP 获取与 SSRF/大小边界 | internal | static | web port | 既有核心能力 |

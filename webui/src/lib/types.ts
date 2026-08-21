@@ -180,11 +180,19 @@ export interface SessionDeleteResult {
 }
 
 export interface SkillSummary {
-  name: string;
+  skill_id: string;
+  display_name: string;
   description: string;
-  source: "workspace" | "builtin" | string;
-  available: boolean;
-  unavailable_reason?: string;
+  version: string | null;
+  content_sha256: string;
+  revision: number;
+  source_type: "local_zip_unverified" | string;
+  publisher_status: string;
+  retired: boolean;
+  effective_enabled: boolean;
+  enablement_revision: number;
+  effective_scope_kind?: "global" | "workspace" | null;
+  requirements: SkillRequirements;
 }
 
 export interface SkillRequirements {
@@ -195,8 +203,15 @@ export interface SkillRequirements {
 }
 
 export interface SkillDetail extends SkillSummary {
-  requirements: SkillRequirements;
   raw_markdown: string;
+  files: Array<{ path: string; bytes: number; sha256: string }>;
+  metadata_warning_codes: string[];
+  enablements: Array<{
+    scope_kind: "global" | "workspace";
+    workspace_root: string | null;
+    enabled: boolean;
+    revision: number;
+  }>;
 }
 
 export interface SkillsPayload { skills: SkillSummary[]; }

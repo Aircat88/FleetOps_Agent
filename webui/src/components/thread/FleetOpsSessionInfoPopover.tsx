@@ -3,31 +3,42 @@ import { CircleAlert, ListTodo, RefreshCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import type { SessionInfoSnapshot } from "@/fleetops/types";
+import type { RunSkillsSnapshot, SessionInfoSnapshot } from "@/fleetops/types";
 
 export function FleetOpsSessionInfoPopover({
   sessionId,
   load,
+  loadRunSkills,
   open,
   onOpenChange,
 }: {
   sessionId: string;
   load: (sessionId: string) => Promise<SessionInfoSnapshot>;
+  loadRunSkills: (runId: string) => Promise<RunSkillsSnapshot>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const [info, setInfo] = useState<SessionInfoSnapshot | null>(null);
+  const [runSkills, setRunSkills] = useState<RunSkillsSnapshot | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     if (!open) return;
     let active = true;
     setInfo(null);
+    setRunSkills(null);
     setError(false);
     void load(sessionId)
-      .then((value) => { if (active) setInfo(value); })
+      .then(async (value) => {
+        if (!active) return;
+        setInfo(value);
+        if (value.latest_run) {
+          const skills = await loadRunSkills(value.latest_run.run_id);
+          if (active) setRunSkills(skills);
+        }
+      })
       .catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [load, open, sessionId]);
+  }, [load, loadRunSkills, open, sessionId]);
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -54,6 +65,13 @@ export function FleetOpsSessionInfoPopover({
             <Fact label="Workspace" value={info.session.workspace_root} wide />
             <Fact label="机器范围" value={info.session.machine_scope.join(", ") || "本机"} wide />
           </div>
+          {runSkills ? <section className="border-t border-border/45 pt-3">
+            <p className="mb-2 text-xs font-medium text-muted-foreground">本次 Run 的 Skills</p>
+            {runSkills.visible.length ? <div className="space-y-1.5 text-xs">
+              {runSkills.visible.map((skill) => <div key={skill.skill_id} className="flex items-center justify-between gap-2"><span className="truncate">{skill.display_name}{skill.selected_by_user ? "（用户选择）" : ""}</span><span className="shrink-0 text-muted-foreground">{skill.content_sha256.slice(0, 10)}</span></div>)}
+            </div> : <p className="text-xs text-muted-foreground">本次 Run 没有可见 Skill。</p>}
+            {runSkills.loaded.length ? <p className="mt-2 text-xs text-muted-foreground">实际读取：{runSkills.loaded.map((item) => item.reference_path ?? "SKILL.md").join("、")}</p> : null}
+          </section> : null}
         </div> : null}
       </DropdownMenuContent>
     </DropdownMenu>

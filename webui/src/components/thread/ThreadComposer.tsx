@@ -198,6 +198,7 @@ interface ThreadComposerProps {
   workspaceDefaultScope?: WorkspaceScopePayload | null;
   workspaceControls?: WorkspacesPayload["controls"] | null;
   workspaceScopeDisabled?: boolean;
+  treatDefaultWorkspaceAsProject?: boolean;
   workspaceError?: string | null;
   onWorkspaceScopeChange?: (scope: WorkspaceScopePayload) => void;
   pendingQueueKey?: string | null;
@@ -833,6 +834,7 @@ export function ThreadComposer({
   workspaceDefaultScope = null,
   workspaceControls = null,
   workspaceScopeDisabled = false,
+  treatDefaultWorkspaceAsProject = false,
   workspaceError = null,
   onWorkspaceScopeChange,
   pendingQueueKey = null,
@@ -844,6 +846,7 @@ export function ThreadComposer({
 }: ThreadComposerProps) {
   const { t } = useTranslation();
   const [value, setValue] = useState("");
+  const [selectedSkills, setSelectedSkills] = useState<SkillSummary[]>([]);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [slashMenuDismissed, setSlashMenuDismissed] = useState(false);
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
@@ -1025,20 +1028,20 @@ export function ThreadComposer({
     if (skillQuery !== null) {
       const query = skillQuery.text;
       return skills
-        .filter((skill) => skill.available)
+        .filter((skill) => skill.effective_enabled && !skill.retired)
         .filter((skill) => {
           const haystack = [
-            skill.name,
+            skill.display_name,
             skill.description,
           ].join(" ").toLowerCase();
           return haystack.includes(query);
         })
         .map((skill) => {
-          const command = `$${skill.name}`;
-          const description = skill.description || skill.name;
+          const command = `$${skill.display_name}`;
+          const description = skill.description || skill.display_name;
           return {
             command,
-            title: skill.name,
+            title: skill.display_name,
             description,
             detail: description,
             icon: "brain",
@@ -1385,9 +1388,22 @@ export function ThreadComposer({
       storeSlashRecents(nextRecents);
 
       if (skillQuery !== null) {
+        const chosenSkill = skills.find((skill) => `$${skill.display_name}` === command.command);
+        if (chosenSkill) {
+          if (selectedSkills.some((skill) => skill.skill_id === chosenSkill.skill_id)) {
+            setInlineError("该 Skill 已选择。");
+            return;
+          }
+          if (selectedSkills.length >= 5) {
+            setInlineError("每条消息最多可选择 5 个 Skill。");
+            return;
+          }
+          setSelectedSkills((current) => [...current, chosenSkill]);
+        }
+        const prefix = value.slice(0, skillQuery.start);
         const suffix = value.slice(skillQuery.end);
-        const inserted = `${command.command}${suffix.startsWith(" ") ? "" : " "}`;
-        const next = `${value.slice(0, skillQuery.start)}${inserted}${suffix}`;
+        const inserted = suffix.startsWith(" ") || /\s$/.test(prefix) ? "" : " ";
+        const next = `${prefix}${inserted}${suffix}`;
         const nextCursor = skillQuery.start + inserted.length;
         setValue(next);
         setCursorPosition(nextCursor);
@@ -1405,7 +1421,7 @@ export function ThreadComposer({
       setInlineError(null);
       resizeTextarea();
     },
-    [isStreaming, onStop, recentSlashCommands, resizeTextarea, skillQuery, value],
+    [isStreaming, onStop, recentSlashCommands, resizeTextarea, selectedSkills, skillQuery, skills, value],
   );
 
   const chooseMentionCandidate = useCallback(
@@ -1433,6 +1449,7 @@ export function ThreadComposer({
 
   const clearComposerText = useCallback(() => {
     setValue("");
+    setSelectedSkills([]);
     setInlineError(null);
     setSlashMenuDismissed(false);
     setCliAppMenuDismissed(false);
@@ -1583,16 +1600,18 @@ export function ThreadComposer({
     const attachedCliApps = activeCliMentionApps.map(cliAppMentionPayload);
     const attachedMcpPresets = activeMcpPresetMentions.map(mcpPresetMentionPayload);
     const options: SendOptions | undefined =
-      attachedCliApps.length > 0 || attachedMcpPresets.length > 0
+      attachedCliApps.length > 0 || attachedMcpPresets.length > 0 || selectedSkills.length > 0
         ? {
             ...(attachedCliApps.length > 0 ? { cliApps: attachedCliApps } : {}),
             ...(attachedMcpPresets.length > 0 ? { mcpPresets: attachedMcpPresets } : {}),
+            ...(selectedSkills.length > 0 ? { selectedSkillIds: selectedSkills.map((skill) => skill.skill_id) } : {}),
           }
         : undefined;
     const hasPlainTextCommandPayload =
       payload === undefined
       && attachedCliApps.length === 0
-      && attachedMcpPresets.length === 0;
+      && attachedMcpPresets.length === 0
+      && selectedSkills.length === 0;
     const slashLifecycle = hasPlainTextCommandPayload
       ? slashCommandLifecycle(content, slashCommands)
       : null;
@@ -1640,6 +1659,7 @@ export function ThreadComposer({
     onSend,
     onStop,
     readyImages,
+    selectedSkills,
     slashCommands,
     textTooLargeMessage,
     value,
@@ -1864,6 +1884,23 @@ export function ThreadComposer({
               if (dragId) moveQueuedPrompt(dragId, targetId);
             }}
           />
+        ) : null}
+        {selectedSkills.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5 px-3 pt-3" aria-label="Selected Skills">
+            {selectedSkills.map((skill) => (
+              <button
+                key={skill.skill_id}
+                type="button"
+                className="inline-flex max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-1 text-xs text-primary hover:bg-primary/15"
+                onClick={() => setSelectedSkills((current) => current.filter((item) => item.skill_id !== skill.skill_id))}
+                aria-label={`移除 Skill ${skill.display_name}`}
+              >
+                <Brain className="h-3.5 w-3.5 shrink-0" />
+                <span className="max-w-48 truncate">{skill.display_name}</span>
+                <X className="h-3.5 w-3.5 shrink-0" />
+              </button>
+            ))}
+          </div>
         ) : null}
         {images.length > 0 ? (
           <div
@@ -2099,6 +2136,7 @@ export function ThreadComposer({
           scope={workspaceScope}
           defaultScope={workspaceDefaultScope}
           controls={workspaceControls}
+          treatDefaultWorkspaceAsProject={treatDefaultWorkspaceAsProject}
           error={workspaceError}
           onChange={onWorkspaceScopeChange}
         />

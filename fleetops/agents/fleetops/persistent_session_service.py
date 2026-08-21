@@ -187,16 +187,25 @@ class PersistentFleetOpsSessionService:
         return record
 
     async def submit_message(
-        self, *, session_id: str, user_input: str, actor_id: str, expected_revision: int
+        self, *, session_id: str, user_input: str, actor_id: str, expected_revision: int,
+        selected_skill_ids: tuple[str, ...] = (),
     ) -> SessionTurnResult:
         self._require_accepting()
         record = await self._require(session_id, actor_id, expected_revision)
         if record.phase is SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.APPROVAL_REQUIRED)
         spec = self._spec(record)
-        outcome, updated, run = await self._runs.execute(
-            record, actor_id=actor_id, spec=spec, query=user_input
-        )
+        try:
+            outcome, updated, run = await self._runs.execute(
+                record, actor_id=actor_id, spec=spec, query=user_input,
+                selected_skill_ids=selected_skill_ids,
+            )
+        except ValueError as exc:
+            if str(exc) == "selected_skill_limit_exceeded":
+                raise SessionServiceError(SessionErrorCode.SELECTED_SKILL_LIMIT_EXCEEDED) from exc
+            if str(exc) == "selected_skill_invalid":
+                raise SessionServiceError(SessionErrorCode.SELECTED_SKILL_INVALID) from exc
+            raise
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
         return SessionTurnResult(

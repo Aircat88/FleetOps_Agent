@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { UIMessage } from "@/lib/types";
+import type { UIMessage, WorkspaceScopePayload } from "@/lib/types";
 
 import { FleetOpsApi } from "./api";
 import {
@@ -58,7 +58,7 @@ export function useFleetOps() {
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
   const retryRef = useRef(0);
-  const pendingMessageRef = useRef<string | null>(null);
+  const pendingMessageRef = useRef<{ text: string; selectedSkillIds: string[] } | null>(null);
   const pendingScopeRef = useRef<Record<string, PendingScopeMutation>>({});
   const activeIdRef = useRef<string | null>(initialSessionId());
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -71,6 +71,8 @@ export function useFleetOps() {
   const [workspaces, setWorkspaces] = useState<WorkspaceSnapshot | null>(null);
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [preferredModelId, setPreferredModelId] = useState<string | null>(null);
+  const [draftWorkspaceScope, setDraftWorkspaceScope] = useState<WorkspaceScopePayload | null>(null);
+  const [creatingSession, setCreatingSession] = useState(false);
 
   const setActiveId = useCallback((id: string | null) => {
     activeIdRef.current = id;
@@ -164,19 +166,23 @@ export function useFleetOps() {
       const pending = pendingMessageRef.current;
       if (pending && socketRef.current?.readyState === WebSocket.OPEN) {
         pendingMessageRef.current = null;
+        setDraftWorkspaceScope(null);
+        setCreatingSession(false);
         socketRef.current.send(JSON.stringify({
           type: "message",
           session_id: snapshot.session.session_id,
-          text: pending,
+          text: pending.text,
           revision: snapshot.session.revision,
+          ...(pending.selectedSkillIds.length ? { selected_skill_ids: pending.selectedSkillIds } : {}),
         }));
         setViews((current) => updateView(current, snapshot.session.session_id, (view) => ({
           ...view,
-          messages: appendOptimisticUser(view.messages, pending),
+          messages: appendOptimisticUser(view.messages, pending.text),
           running: true,
           runStartedAt: Date.now() / 1000,
         })));
       }
+      setCreatingSession(false);
       return;
     }
     if (frame.type === "session_updated") {
@@ -196,6 +202,10 @@ export function useFleetOps() {
     }
     if (frame.type === "error") {
       const detail = frame.error as { code?: string; message?: string } | undefined;
+      if (creatingSession && !sessionId) {
+        pendingMessageRef.current = null;
+        setCreatingSession(false);
+      }
       const pendingSessionId = sessionId && pendingScopeRef.current[sessionId]
         ? sessionId
         : activeIdRef.current && pendingScopeRef.current[activeIdRef.current]
@@ -352,32 +362,57 @@ export function useFleetOps() {
     return true;
   }, []);
 
-  const newChat = useCallback(() => {
+  const newChat = useCallback((workspaceScope: WorkspaceScopePayload | null = null) => {
+    if (creatingSession) return;
+    pendingMessageRef.current = null;
+    setActiveId(null);
+    setDraftWorkspaceScope(workspaceScope);
     setError(null);
-    send({ type: "new_chat", ...(preferredModelId ? { model_id: preferredModelId } : {}) });
-  }, [preferredModelId, send]);
+  }, [creatingSession, setActiveId]);
 
   const attach = useCallback((sessionId: string) => {
+    if (creatingSession) return;
     setActiveId(sessionId);
+    setDraftWorkspaceScope(null);
     setError(null);
     send({ type: "attach", session_id: sessionId });
-  }, [send, setActiveId]);
+  }, [creatingSession, send, setActiveId]);
 
   const cancel = useCallback(() => {
     if (activeIdRef.current) send({ type: "stop", session_id: activeIdRef.current });
   }, [send]);
 
-  const submit = useCallback((text: string) => {
+  const submit = useCallback((text: string, selectedSkillIds: string[] = []) => {
     const trimmed = text.trim();
     if (trimmed === "/new") { newChat(); return true; }
     if (trimmed === "/stop") { cancel(); return true; }
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
     if (!trimmed) return false;
     if (!session) {
-      pendingMessageRef.current = trimmed;
-      return send({ type: "new_chat", ...(preferredModelId ? { model_id: preferredModelId } : {}) });
+      if (creatingSession) return false;
+      if (!draftWorkspaceScope) {
+        setError("请先选择项目文件夹后再发送消息。");
+        return false;
+      }
+      pendingMessageRef.current = { text: trimmed, selectedSkillIds };
+      const sent = send({
+        type: "new_chat",
+        workspace_root: draftWorkspaceScope.project_path,
+        mode: draftWorkspaceScope.access_mode === "full" ? "full_auto" : "approval_required",
+        ...(preferredModelId ? { model_id: preferredModelId } : {}),
+      });
+      if (sent) {
+        setCreatingSession(true);
+        setError(null);
+      } else {
+        pendingMessageRef.current = null;
+      }
+      return sent;
     }
-    const sent = send({ type: "message", session_id: session.session_id, text: trimmed, revision: session.revision });
+    const sent = send({
+      type: "message", session_id: session.session_id, text: trimmed, revision: session.revision,
+      ...(selectedSkillIds.length ? { selected_skill_ids: selectedSkillIds } : {}),
+    });
     if (sent) {
       setViews((current) => updateView(current, session.session_id, (view) => ({
         ...view,
@@ -390,7 +425,12 @@ export function useFleetOps() {
       setError(null);
     }
     return sent;
-  }, [cancel, newChat, preferredModelId, send, sessions]);
+  }, [cancel, creatingSession, draftWorkspaceScope, newChat, preferredModelId, send, sessions]);
+
+  const setDraftScope = useCallback((scope: WorkspaceScopePayload) => {
+    setDraftWorkspaceScope(scope);
+    setError(null);
+  }, []);
 
   const selectModel = useCallback((modelId: string) => {
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
@@ -485,14 +525,16 @@ export function useFleetOps() {
   }, [api, refreshSessions, send, setActiveId]);
 
   const loadSessionInfo = useCallback((sessionId: string) => api.sessionInfo(sessionId), [api]);
+  const loadRunSkills = useCallback((runId: string) => api.runSkills(runId), [api]);
 
   const activeSession = sessions.find((item) => item.session_id === activeId) ?? null;
   const activeView = activeId ? views[activeId] ?? EMPTY_VIEW : EMPTY_VIEW;
   return {
     connection, bootstrap, capabilities: bootstrap?.capabilities ?? DEFAULT_CAPABILITIES,
     commands, sessions, activeSession, ...activeView, error, workspaces, settings,
+    draftWorkspaceScope, creatingSession,
     preferredModelId, selectModel,
-    newChat, attach, submit, cancel, reply, setScope, loadOlder, closeSession, loadSessionInfo,
+    newChat, attach, submit, cancel, reply, setScope, setDraftScope, loadOlder, closeSession, loadSessionInfo, loadRunSkills,
     clearError: () => setError(null),
   };
 }

@@ -116,7 +116,7 @@ describe("ChatList", () => {
     expect(screen.queryByText("Today")).not.toBeInTheDocument();
   });
 
-  it("keeps default workspace chats in the Chats section instead of a project folder", () => {
+  it("keeps default workspace chats in their own project folder", () => {
     const sessions = [
       session({
         chatId: "default",
@@ -156,11 +156,10 @@ describe("ChatList", () => {
 
     expect(screen.getByText("Projects")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "nanobot" })).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "workspace" })).not.toBeInTheDocument();
-
-    const chatsSection = screen.getByRole("region", { name: "Chats" });
-    expect(within(chatsSection).getByText("Default workspace chat")).toBeInTheDocument();
-    expect(within(chatsSection).queryByText("Project chat")).not.toBeInTheDocument();
+    const workspaceSection = screen.getByRole("region", { name: "workspace" });
+    expect(within(workspaceSection).getByText("Default workspace chat")).toBeInTheDocument();
+    expect(within(workspaceSection).queryByText("Project chat")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Chats" })).not.toBeInTheDocument();
   });
 
   it("can collapse a project group and keeps project rename separate from chat titles", async () => {
@@ -247,52 +246,28 @@ describe("ChatList", () => {
     expect(updated[0].firstElementChild).toHaveClass("h-2", "w-2");
   });
 
-  it("folds long default workspace chats and can show all", () => {
-    const sessions = Array.from({ length: 10 }, (_, index) =>
-      session({
-        chatId: `chat-${index}`,
-        title: `Chat ${index}`,
-        updatedAt: `2026-05-21T10:${String(index).padStart(2, "0")}:00Z`,
-        workspaceScope: {
-          project_path: "/Users/me/.nanobot/workspace",
-          project_name: "workspace",
-          access_mode: "restricted",
-        },
-      }),
-    );
-    const onToggleGroup = vi.fn();
-    const baseProps = {
-      sessions,
-      activeKey: null,
-      onSelect: vi.fn(),
-      onRequestDelete: vi.fn(),
-      onTogglePin: vi.fn(),
-      onRequestRename: vi.fn(),
-      onToggleArchive: vi.fn(),
-      onToggleGroup,
-      defaultWorkspacePath: "/Users/me/.nanobot/workspace",
-    };
-
-    const { rerender } = render(<ChatList {...baseProps} />);
-    const chatsSection = screen.getByRole("region", { name: "Chats" });
-
-    expect(within(chatsSection).getByText("Chat 9")).toBeInTheDocument();
-    expect(within(chatsSection).getByText("Chat 2")).toBeInTheDocument();
-    expect(within(chatsSection).queryByText("Chat 1")).not.toBeInTheDocument();
-    expect(within(chatsSection).queryByRole("button", { name: "Show all" })).not.toBeInTheDocument();
-    fireEvent.click(within(chatsSection).getByRole("button", { name: "2 hidden chats" }));
-
-    expect(onToggleGroup).toHaveBeenCalledWith("workspace:chats");
-
-    rerender(
+  it("keeps chats without a project scope in the Chats section", () => {
+    render(
       <ChatList
-        {...baseProps}
-        collapsedGroups={{ "workspace:chats": false }}
+        sessions={[
+          session({ chatId: "unassigned", title: "Unassigned chat" }),
+          session({
+            chatId: "project", title: "Project chat",
+            workspaceScope: {
+              project_path: "/Users/me/project", project_name: "project", access_mode: "restricted",
+            },
+          }),
+        ]}
+        activeKey="websocket:unassigned"
+        onSelect={vi.fn()}
+        onRequestDelete={vi.fn()}
+        onTogglePin={vi.fn()}
+        onRequestRename={vi.fn()}
+        onToggleArchive={vi.fn()}
       />,
     );
 
-    expect(within(chatsSection).getByText("Chat 0")).toBeInTheDocument();
-    expect(within(chatsSection).getByRole("button", { name: "Show less" })).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Chats" })).getByText("Unassigned chat")).toBeInTheDocument();
   });
 
   it("sorts Chats section among project groups by recency, not always last", () => {

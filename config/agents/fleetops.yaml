@@ -9,6 +9,7 @@ tools:
   - linux_execute_controlled_commands
   - local_execute_command
   - read_file
+  - read_skill
   - list_files
   - search_text
   - create_file

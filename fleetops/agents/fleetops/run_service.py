@@ -56,6 +56,7 @@ class PersistentRunCoordinator:
         spec: RunSpec,
         query: str,
         interaction: InteractionRequest | None = None,
+        selected_skill_ids: tuple[str, ...] = (),
     ) -> tuple[RunOutcome[FleetOpsAgentState], SessionRecord, RunPresentation]:
         now = datetime.now(timezone.utc)
         run_id = f"r-{uuid4().hex}"
@@ -69,7 +70,25 @@ class PersistentRunCoordinator:
             policy_snapshot={"version": spec.policy_version},
             started_at=now, completed_at=None,
         )
-        if not await self._store.claim_run(run, expected_session_revision=session.revision):
+        existing = await self._store.list_messages(session.session_id)
+        trigger = (
+            MessageRecord(
+                message_id=f"m-{uuid4().hex}", session_id=session.session_id,
+                run_id=run_id, sequence=len(existing) + 1, role=MessageRole.USER,
+                kind=MessageKind.TEXT, content=query,
+                protocol={"selected_skill_ids": list(selected_skill_ids)},
+                coverage_start_message_id=None, coverage_end_message_id=None,
+                tail_start_message_id=None, created_at=now,
+            )
+            if interaction is None else None
+        )
+        if not await self._store.claim_run_with_skill_snapshot(
+            run,
+            expected_session_revision=session.revision,
+            user_message=trigger,
+            workspace_root=session.workspace_root,
+            selected_skill_ids=selected_skill_ids,
+        ):
             raise RuntimeError("Session already has an active Run or its revision is stale")
         claimed = await self._store.get_session(session.session_id)
         assert claimed is not None
@@ -80,12 +99,7 @@ class PersistentRunCoordinator:
         self._active_runs.register(
             session.session_id, run_id, actor_id, context.cancellation
         )
-        existing = await self._store.list_messages(session.session_id)
         history = _llm_messages(existing)
-        if interaction is None:
-            await self._append_trigger_message(
-                session.session_id, run_id, MessageRole.USER, query
-            )
         try:
             if interaction is not None:
                 state = FleetOpsAgentState(
@@ -215,31 +229,6 @@ class PersistentRunCoordinator:
             )
             if not committed:
                 raise RuntimeError("Run ToolCall finalization CAS failed")
-
-    async def _append_trigger_message(
-        self,
-        session_id: str,
-        run_id: str,
-        role: MessageRole,
-        content: str,
-    ) -> None:
-        sequence = len(await self._store.list_messages(session_id)) + 1
-        await self._store.append_message(
-            MessageRecord(
-                message_id=f"m-{uuid4().hex}",
-                session_id=session_id,
-                run_id=run_id,
-                sequence=sequence,
-                role=role,
-                kind=MessageKind.TEXT,
-                content=content,
-                protocol={},
-                coverage_start_message_id=None,
-                coverage_end_message_id=None,
-                tail_start_message_id=None,
-                created_at=datetime.now(timezone.utc),
-            )
-        )
 
     async def _append_cancelled_assistant_message(
         self, session_id: str, run_id: str

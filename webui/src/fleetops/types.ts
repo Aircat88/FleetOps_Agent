@@ -151,4 +151,22 @@ export interface SessionInfoSnapshot {
   pending_interaction_count: number;
 }
 
+export interface RunSkillsSnapshot {
+  visible: Array<{
+    skill_id: string;
+    display_name: string;
+    version: string | null;
+    content_sha256: string;
+    scope_kind: "global" | "workspace";
+    selected_by_user: boolean;
+  }>;
+  loaded: Array<{
+    skill_id: string;
+    content_sha256: string;
+    resource_kind: "skill" | "reference";
+    reference_path: string | null;
+    loaded_at: string;
+  }>;
+}
+
 export type ServerFrame = Record<string, unknown> & { type: string };

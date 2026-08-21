@@ -481,6 +481,8 @@ export interface SendOptions {
   workspaceScope?: WorkspaceScopePayload | null;
   sideChannel?: boolean;
   finalizeActiveTurn?: boolean;
+  /** Stable IDs selected from FleetOps' current Skill catalog for this turn. */
+  selectedSkillIds?: string[];
 }
 
 function eventExtendsModelActivity(ev: InboundEvent): boolean {

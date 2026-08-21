@@ -26,6 +26,8 @@ class SessionErrorCode(StrEnum):
     UNAVAILABLE = "application_shutting_down"
     NO_ACTIVE_RUN = "no_active_run"
     MODEL_UNAVAILABLE = "session_model_unavailable"
+    SELECTED_SKILL_INVALID = "selected_skill_invalid"
+    SELECTED_SKILL_LIMIT_EXCEEDED = "selected_skill_limit_exceeded"
 
 
 _SAFE_ERROR_MESSAGES = {
@@ -43,6 +45,8 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.UNAVAILABLE: "Application is shutting down",
     SessionErrorCode.NO_ACTIVE_RUN: "Session has no active run",
     SessionErrorCode.MODEL_UNAVAILABLE: "Requested model is unavailable",
+    SessionErrorCode.SELECTED_SKILL_INVALID: "Selected Skill is not available in this workspace",
+    SessionErrorCode.SELECTED_SKILL_LIMIT_EXCEEDED: "At most five Skills can be selected per message",
 }
 
 

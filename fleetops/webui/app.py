@@ -17,15 +17,23 @@ from fleetops.webui.event_hub import SessionEventHub
 from fleetops.webui.http_routes import (
     bootstrap,
     artifact_content,
+    cancel_skill_import,
     close_session,
+    confirm_skill_import,
     commands,
     health,
     sessions,
     settings,
     session_info,
+    skill_detail,
+    skill_import,
+    skills,
+    retire_skill,
+    run_skills,
     thread,
     unsupported,
     usage,
+    update_skill_enablement,
     workspaces,
 )
 from fleetops.webui.ws_gateway import WebUIGateway
@@ -40,7 +48,7 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
         if origin is not None:
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
-            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Skill-Filename"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
         return response
 
@@ -81,6 +89,15 @@ def create_webui_app(
         Route("/api/workspaces", workspaces),
         Route("/api/settings", settings),
         Route("/api/settings/usage", usage),
+        Route("/api/skills", skills),
+        Route("/api/skills/imports", skill_import, methods=["POST"]),
+        Route("/api/skills/imports/{import_id:str}", cancel_skill_import, methods=["DELETE"]),
+        Route("/api/skills/imports/{import_id:str}/confirm", confirm_skill_import, methods=["POST"]),
+        Route("/api/skills/{skill_id:str}/enable", update_skill_enablement, methods=["POST"], name="enable_skill"),
+        Route("/api/skills/{skill_id:str}/disable", update_skill_enablement, methods=["POST"], name="disable_skill"),
+        Route("/api/skills/{skill_id:str}/retire", retire_skill, methods=["POST"]),
+        Route("/api/skills/{skill_id:str}", skill_detail),
+        Route("/api/runs/{run_id:str}/skills", run_skills),
         Route("/api/commands", commands),
         Route("/api/{feature:str}", unsupported),
         Route("/api/settings/{feature:str}", unsupported),

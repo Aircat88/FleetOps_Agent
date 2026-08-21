@@ -16,6 +16,7 @@ from fleetops.agents.fleetops.session_store import SessionStore
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.application.services.interaction_service import InteractionRequest
 from fleetops.application.services.run_audit import RunAuditContext, RunAuditService
+from fleetops.application.services.skill_service import SkillService
 from fleetops.llm.types import LLMMessage, LLMRole
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
@@ -41,11 +42,12 @@ class FleetOpsAgent:
         assembler: FleetOpsContextAssembler,
         run_audit: RunAuditService | None = None,
         session_store: SessionStore | None = None,
+        skills: SkillService | None = None,
     ) -> "FleetOpsAgent":
         names = tuple(sorted(tool_names))
         if names != tool_registry.snapshot().names:
             raise ValueError("Agent Tool names must match the frozen Registry")
-        loop = AgentLoop(runtime, tools, tool_registry, names, assembler, session_store)
+        loop = AgentLoop(runtime, tools, tool_registry, names, assembler, session_store, skills)
         return cls(runtime, tools, loop, names, run_audit, session_store)
 
     @property

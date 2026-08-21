@@ -17,17 +17,27 @@ const fleetopsAdapters = [
   "components/Sidebar.tsx",
   "components/AttachmentTile.tsx",
   "components/settings/SettingsView.tsx",
+  "components/settings/SkillsCatalogSettings.tsx",
   "components/thread/StreamErrorNotice.tsx",
   "components/thread/AgentActivityCluster.tsx",
   "components/thread/ThreadComposer.tsx",
   "components/thread/ThreadMessages.tsx",
   "components/thread/ThreadViewport.tsx",
+  "components/thread/WorkspaceControls.tsx",
+  "hooks/useNanobotStream.ts",
+  "hooks/useSkills.ts",
   "hooks/useTheme.ts",
+  "lib/api.ts",
+  "lib/chat-groups.ts",
   "lib/types.ts",
   "tests/main-randomuuid.test.tsx",
   "tests/setup.ts",
   "tests/thread-shell.test.tsx",
   "tests/thread-messages.test.tsx",
+  "tests/api.test.ts",
+  "tests/app-layout.test.tsx",
+  "tests/chat-list.test.tsx",
+  "tests/thread-composer.test.tsx",
 ];
 const allowedDifferences = [...brandOnly, ...fleetopsAdapters];
 const fleetopsOnly = [
@@ -38,6 +48,7 @@ const fleetopsOnly = [
   "components/thread/InteractionCard.tsx",
   "components/thread/RunStatusRow.tsx",
   "tests/fleetops-*",
+  "tests/use-fleetops-*.test.tsx",
   "vite-env.d.ts",
 ];
 
@@ -121,5 +132,6 @@ function isFleetOpsOnly(file) {
     || /^components\/(settings|thread)\/FleetOps.*\.tsx$/.test(file)
     || file === "components/thread/InteractionCard.tsx"
     || file === "components/thread/RunStatusRow.tsx"
-    || /^tests\/fleetops-/.test(file);
+    || /^tests\/fleetops-/.test(file)
+    || /^tests\/use-fleetops-.*\.test\.tsx$/.test(file);
 }

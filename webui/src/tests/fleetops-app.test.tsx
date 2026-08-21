@@ -6,7 +6,7 @@ import type { FleetOpsSession } from "@/fleetops/types";
 const actions = {
   newChat: vi.fn(), attach: vi.fn(), submit: vi.fn(), cancel: vi.fn(),
   reply: vi.fn(), setScope: vi.fn(), loadOlder: vi.fn(), closeSession: vi.fn(), clearError: vi.fn(),
-  selectModel: vi.fn(), loadSessionInfo: vi.fn(),
+  selectModel: vi.fn(), setDraftScope: vi.fn(), loadSessionInfo: vi.fn(),
 };
 
 const activeSession = {
@@ -62,6 +62,7 @@ vi.mock("@/fleetops/useFleetOps", () => ({
     ],
     interaction: null, running: false, runStartedAt: null, terminalStatus: "interrupted",
     hasMoreBefore: false, beforeCursor: null, loadingOlder: false, error: null,
+    draftWorkspaceScope: null, creatingSession: false,
     workspaces: {
       default_workspace_root: "D:/workspace", machines: [],
       controls: { workspace: true, machine_scope: true, mode: true },
@@ -102,7 +103,22 @@ describe("FleetOps application surface", () => {
     expect(actions.selectModel).toHaveBeenCalledWith("other-model");
   });
 
-  it.each(["Apps", "Automations", "Skills"])("keeps %s visible and read-only", (label) => {
+  it("starts a blank draft from the sidebar and preselects a project from its plus button", () => {
+    render(<FleetOpsApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    expect(actions.newChat).toHaveBeenLastCalledWith();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start a new chat in workspace" }));
+    expect(actions.newChat).toHaveBeenLastCalledWith({
+      project_path: "D:/workspace",
+      project_name: "workspace",
+      access_mode: "restricted",
+      restrict_to_workspace: true,
+    });
+  });
+
+  it.each(["Apps", "Automations"])("keeps %s visible and read-only", (label) => {
     render(<FleetOpsApp />);
     fireEvent.click(screen.getByRole("button", { name: label }));
 
@@ -110,5 +126,14 @@ describe("FleetOps application surface", () => {
     expect(screen.getByText(/当前版本未接入/)).toBeInTheDocument();
     expect(actions.submit).not.toHaveBeenCalled();
     expect(actions.setScope).not.toHaveBeenCalled();
+  });
+
+  it("opens the real local Skills catalog", () => {
+    render(<FleetOpsApp />);
+    fireEvent.click(screen.getByRole("button", { name: "Skills" }));
+
+    expect(screen.getByRole("heading", { name: "Skills", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText("本地 Skill 目录")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "导入 ZIP" })).toBeInTheDocument();
   });
 });

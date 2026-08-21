@@ -10,6 +10,7 @@ from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.application.ports.artifact import ArtifactStore
 from fleetops.application.ports.workspace import WorkspacePort
 from fleetops.application.ports.web import WebPort
+from fleetops.application.services.skill_service import SkillService
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,3 +24,4 @@ class ToolDependencies:
     artifacts: ArtifactStore | None = None
     web: WebPort | None = None
     task_records: object | None = None
+    skills: SkillService | None = None

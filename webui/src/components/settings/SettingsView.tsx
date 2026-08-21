@@ -1835,7 +1835,7 @@ export function SettingsView({
           />
         );
       case "skills":
-        return <SkillsCatalogSettings skills={skills} />;
+        return <SkillsCatalogSettings skills={skills} token={token} />;
       case "runtime":
         return (
           <RuntimeSettings

@@ -51,10 +51,16 @@ from fleetops.application.services.prepared_action_service import (
     SingleUseAuthorization,
 )
 from fleetops.application.services.verification_service import VerificationFact
+from fleetops.application.services.skill_service import (
+    SkillImport,
+    SkillLoad,
+    SkillPackage,
+    SkillSnapshot,
+)
 from fleetops.tools.core.types import ToolReceipt
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -99,6 +105,7 @@ class SQLiteSessionStore:
                 self._migration_5,
                 self._migration_6,
                 self._migration_7,
+                self._migration_8,
             )
             for next_version in range(version + 1, SCHEMA_VERSION + 1):
                 migrations[next_version - 1](connection)
@@ -458,6 +465,79 @@ class SQLiteSessionStore:
             )
 
     @staticmethod
+    def _migration_8(connection: sqlite3.Connection) -> None:
+        connection.executescript(
+            """
+            CREATE TABLE skill_packages (
+                skill_id TEXT PRIMARY KEY,
+                content_sha256 TEXT NOT NULL UNIQUE,
+                archive_sha256 TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                version TEXT,
+                manifest_json TEXT NOT NULL,
+                metadata_warning_codes_json TEXT NOT NULL,
+                files_json TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                installed_at TEXT NOT NULL,
+                retired_at TEXT
+            );
+            CREATE TABLE skill_imports (
+                import_id TEXT PRIMARY KEY,
+                archive_sha256 TEXT,
+                state TEXT NOT NULL,
+                preview_json TEXT,
+                warning_codes_json TEXT NOT NULL,
+                error_code TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                confirmed_at TEXT,
+                skill_id TEXT REFERENCES skill_packages(skill_id)
+            );
+            CREATE TABLE skill_enablements (
+                skill_id TEXT NOT NULL REFERENCES skill_packages(skill_id),
+                scope_kind TEXT NOT NULL CHECK(scope_kind IN ('global','workspace')),
+                scope_key TEXT NOT NULL,
+                workspace_root TEXT,
+                enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                updated_at TEXT NOT NULL,
+                reason TEXT,
+                PRIMARY KEY(skill_id, scope_kind, scope_key),
+                CHECK((scope_kind='global' AND scope_key='__global__' AND workspace_root IS NULL)
+                   OR (scope_kind='workspace' AND workspace_root IS NOT NULL))
+            );
+            CREATE TABLE run_skill_snapshots (
+                run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                skill_id TEXT NOT NULL REFERENCES skill_packages(skill_id),
+                content_sha256 TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                version TEXT,
+                description TEXT NOT NULL,
+                scope_kind TEXT NOT NULL,
+                workspace_root TEXT,
+                selected_by_user INTEGER NOT NULL CHECK(selected_by_user IN (0,1)),
+                catalog_position INTEGER NOT NULL,
+                PRIMARY KEY(run_id, skill_id)
+            );
+            CREATE TABLE run_skill_loads (
+                load_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                skill_id TEXT NOT NULL REFERENCES skill_packages(skill_id),
+                content_sha256 TEXT NOT NULL,
+                resource_kind TEXT NOT NULL CHECK(resource_kind IN ('skill','reference')),
+                reference_path TEXT,
+                source_call_id TEXT NOT NULL,
+                loaded_at TEXT NOT NULL,
+                CHECK((resource_kind='skill' AND reference_path IS NULL)
+                   OR (resource_kind='reference' AND reference_path IS NOT NULL))
+            );
+            CREATE INDEX idx_skill_imports_expiry ON skill_imports(state, expires_at);
+            CREATE INDEX idx_run_skill_loads_run ON run_skill_loads(run_id, loaded_at, load_id);
+            """
+        )
+
+    @staticmethod
     def _validate_v5_for_migration(connection: sqlite3.Connection) -> None:
         duplicate = connection.execute(
             """SELECT session_id, source_call_id, COUNT(*) AS count
@@ -604,6 +684,149 @@ class SQLiteSessionStore:
                 (_dump_datetime(datetime.now(timezone.utc)), record.session_id, expected_revision),
             )
             return True
+
+    async def claim_run_with_skill_snapshot(
+        self,
+        record: RunRecord,
+        *,
+        expected_session_revision: int,
+        user_message: MessageRecord | None,
+        workspace_root: str,
+        selected_skill_ids: tuple[str, ...] = (),
+    ) -> bool:
+        return await self._write(
+            self._claim_run_with_skill_snapshot_sync,
+            record,
+            expected_session_revision,
+            user_message,
+            workspace_root,
+            selected_skill_ids,
+        )
+
+    def _claim_run_with_skill_snapshot_sync(
+        self,
+        record: RunRecord,
+        expected_session_revision: int,
+        user_message: MessageRecord | None,
+        workspace_root: str,
+        selected_skill_ids: tuple[str, ...],
+    ) -> bool:
+        if record.status not in {RunStatus.PENDING, RunStatus.RUNNING}:
+            raise ValueError("claimed Run must be pending or running")
+        if len(selected_skill_ids) > 5:
+            raise ValueError("selected_skill_limit_exceeded")
+        if len(set(selected_skill_ids)) != len(selected_skill_ids):
+            raise ValueError("selected_skill_invalid")
+        with self._transaction() as connection:
+            session = connection.execute(
+                "SELECT revision, status FROM sessions WHERE session_id=?", (record.session_id,)
+            ).fetchone()
+            if session is None or session["revision"] != expected_session_revision:
+                return False
+            try:
+                connection.execute(
+                    """INSERT INTO runs(
+                    run_id, session_id, trigger, status, model_id,
+                    agent_snapshot_json, workflow_snapshot_json,
+                    prompt_snapshot_json, toolset_snapshot_json,
+                    policy_snapshot_json, started_at, completed_at, cancel_reason,
+                    input_tokens, output_tokens, cached_tokens, llm_latency_ms,
+                    tool_latency_ms, estimated_cost, llm_calls, tool_calls,
+                    usage_reported
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    _run_values(record),
+                )
+            except sqlite3.IntegrityError as exc:
+                if "one_active_run_per_session" in str(exc) or "UNIQUE" in str(exc):
+                    return False
+                raise
+            if user_message is not None:
+                if user_message.session_id != record.session_id or user_message.run_id != record.run_id:
+                    raise ValueError("user message must belong to claimed Run")
+                connection.execute(
+                    "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    _message_values(user_message),
+                )
+            snapshots: list[dict[str, Any]]
+            if user_message is None:
+                # Approval continuations preserve the previous frozen catalog;
+                # a later enablement cannot rewrite an in-flight conversation.
+                rows = connection.execute(
+                    """SELECT rss.* FROM run_skill_snapshots AS rss
+                    JOIN runs AS prior ON prior.run_id=rss.run_id
+                    WHERE prior.session_id=? AND prior.run_id != ?
+                    ORDER BY prior.started_at DESC, rss.catalog_position, rss.skill_id""",
+                    (record.session_id, record.run_id),
+                ).fetchall()
+                snapshots = [dict(row) for row in rows]
+                if snapshots:
+                    newest_run = rows[0]["run_id"]
+                    snapshots = [item for item in snapshots if item["run_id"] == newest_run]
+            else:
+                snapshots = self._effective_skill_catalog_sync(connection, workspace_root)
+                visible = {str(item["skill_id"]) for item in snapshots}
+                if any(item not in visible for item in selected_skill_ids):
+                    raise ValueError("selected_skill_invalid")
+                selected = set(selected_skill_ids)
+                snapshots.sort(key=lambda item: (
+                    str(item["skill_id"]) not in selected,
+                    str(item["display_name"]).casefold(), str(item["skill_id"])
+                ))
+                for position, item in enumerate(snapshots, start=1):
+                    item["selected_by_user"] = int(item["skill_id"] in selected)
+                    item["catalog_position"] = position
+            for item in snapshots:
+                connection.execute(
+                    """INSERT INTO run_skill_snapshots(
+                    run_id, skill_id, content_sha256, display_name, version, description,
+                    scope_kind, workspace_root, selected_by_user, catalog_position
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        record.run_id, item["skill_id"], item["content_sha256"],
+                        item["display_name"], item["version"], item["description"],
+                        item["scope_kind"], item["workspace_root"],
+                        int(item["selected_by_user"]), int(item["catalog_position"]),
+                    ),
+                )
+            connection.execute(
+                "UPDATE sessions SET status='running', revision=revision+1, updated_at=? "
+                "WHERE session_id=? AND revision=?",
+                (_dump_datetime(datetime.now(timezone.utc)), record.session_id, expected_session_revision),
+            )
+            return True
+
+    @staticmethod
+    def _effective_skill_catalog_sync(
+        connection: sqlite3.Connection, workspace_root: str
+    ) -> list[dict[str, Any]]:
+        key = workspace_root.casefold() if __import__("os").name == "nt" else workspace_root
+        rows = connection.execute(
+            """SELECT p.skill_id, p.content_sha256, p.display_name, p.version, p.description,
+            CASE WHEN w.skill_id IS NOT NULL THEN w.enabled
+                 WHEN g.skill_id IS NOT NULL THEN g.enabled ELSE 0 END AS effective_enabled,
+            CASE WHEN w.skill_id IS NOT NULL THEN w.scope_kind
+                 WHEN g.skill_id IS NOT NULL THEN g.scope_kind ELSE 'global' END AS scope_kind,
+            CASE WHEN w.skill_id IS NOT NULL THEN w.workspace_root
+                 WHEN g.skill_id IS NOT NULL THEN g.workspace_root ELSE NULL END AS workspace_root
+            FROM skill_packages AS p
+            LEFT JOIN skill_enablements AS g ON g.skill_id=p.skill_id
+              AND g.scope_kind='global' AND g.scope_key='__global__'
+            LEFT JOIN skill_enablements AS w ON w.skill_id=p.skill_id
+              AND w.scope_kind='workspace' AND w.scope_key=?
+            WHERE p.retired_at IS NULL
+            ORDER BY p.display_name COLLATE NOCASE, p.skill_id""",
+            (key,),
+        ).fetchall()
+        return [
+            {
+                "skill_id": row["skill_id"], "content_sha256": row["content_sha256"],
+                "display_name": row["display_name"], "version": row["version"],
+                "description": row["description"], "scope_kind": row["scope_kind"],
+                "workspace_root": row["workspace_root"], "selected_by_user": 0,
+                "catalog_position": 0,
+            }
+            for row in rows if bool(row["effective_enabled"])
+        ]
 
     async def finish_run(self, record: RunRecord) -> bool:
         return await self._write(self._finish_run_sync, record)
@@ -1966,6 +2189,358 @@ class SQLiteSessionStore:
             )
             return True
 
+    # Skill registry -----------------------------------------------------
+    # These methods deliberately live in the existing Session database so
+    # package lifecycle and Run provenance share one authoritative store.
+
+    async def create_skill_import(self, record: SkillImport) -> None:
+        await self._write(self._create_skill_import_sync, record)
+
+    def _create_skill_import_sync(self, record: SkillImport) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO skill_imports(
+                import_id, archive_sha256, state, preview_json, warning_codes_json,
+                error_code, created_at, expires_at, confirmed_at, skill_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                _skill_import_values(record),
+            )
+
+    async def update_skill_import_preview(
+        self, import_id: str, *, archive_sha256: str, preview: dict[str, Any],
+        warning_codes: tuple[str, ...],
+    ) -> None:
+        await self._write(
+            self._update_skill_import_preview_sync, import_id, archive_sha256,
+            preview, warning_codes,
+        )
+
+    def _update_skill_import_preview_sync(
+        self, import_id: str, archive_sha256: str, preview: dict[str, Any],
+        warning_codes: tuple[str, ...],
+    ) -> None:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE skill_imports SET archive_sha256=?, state='previewed',
+                preview_json=?, warning_codes_json=?, error_code=NULL
+                WHERE import_id=? AND state='staged'""",
+                (archive_sha256, _dump_json(preview), _dump_json(warning_codes), import_id),
+            )
+            if result.rowcount != 1:
+                raise ValueError("import_not_previewable")
+
+    async def record_skill_import_archive(self, import_id: str, archive_sha256: str) -> None:
+        await self._write(self._record_skill_import_archive_sync, import_id, archive_sha256)
+
+    def _record_skill_import_archive_sync(self, import_id: str, archive_sha256: str) -> None:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE skill_imports SET archive_sha256=?
+                WHERE import_id=? AND state='staged'""",
+                (archive_sha256, import_id),
+            )
+            if result.rowcount != 1:
+                raise ValueError("import_not_previewable")
+
+    async def reject_skill_import(self, import_id: str, code: str) -> None:
+        await self._write(self._reject_skill_import_sync, import_id, code)
+
+    def _reject_skill_import_sync(self, import_id: str, code: str) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """UPDATE skill_imports SET state='rejected', error_code=?
+                WHERE import_id=? AND state IN ('staged','previewed')""",
+                (code, import_id),
+            )
+
+    async def get_skill_import(self, import_id: str) -> SkillImport | None:
+        return await self._read(self._get_skill_import_sync, import_id)
+
+    def _get_skill_import_sync(self, import_id: str) -> SkillImport | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_imports WHERE import_id=?", (import_id,)
+            ).fetchone()
+        return _skill_import_from_row(row) if row is not None else None
+
+    async def expire_skill_imports(self, now: datetime) -> tuple[str, ...]:
+        return await self._write(self._expire_skill_imports_sync, now)
+
+    def _expire_skill_imports_sync(self, now: datetime) -> tuple[str, ...]:
+        with self._transaction() as connection:
+            rows = connection.execute(
+                """SELECT import_id FROM skill_imports
+                WHERE state IN ('staged','previewed') AND expires_at <= ?""",
+                (_dump_datetime(now),),
+            ).fetchall()
+            connection.execute(
+                """UPDATE skill_imports SET state='expired', error_code='import_expired'
+                WHERE state IN ('staged','previewed') AND expires_at <= ?""",
+                (_dump_datetime(now),),
+            )
+        return tuple(str(row["import_id"]) for row in rows)
+
+    async def cancel_skill_import(self, import_id: str) -> bool:
+        return await self._write(self._cancel_skill_import_sync, import_id)
+
+    def _cancel_skill_import_sync(self, import_id: str) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE skill_imports SET state='cancelled'
+                WHERE import_id=? AND state IN ('staged','previewed')""",
+                (import_id,),
+            )
+            return result.rowcount == 1
+
+    async def get_skill_package_by_hash(self, content_sha256: str) -> SkillPackage | None:
+        return await self._read(self._get_skill_package_by_hash_sync, content_sha256)
+
+    def _get_skill_package_by_hash_sync(self, content_sha256: str) -> SkillPackage | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_packages WHERE content_sha256=?", (content_sha256,)
+            ).fetchone()
+        return _skill_package_from_row(row) if row is not None else None
+
+    async def get_skill_package(self, skill_id: str) -> SkillPackage | None:
+        return await self._read(self._get_skill_package_sync, skill_id)
+
+    def _get_skill_package_sync(self, skill_id: str) -> SkillPackage | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_packages WHERE skill_id=?", (skill_id,)
+            ).fetchone()
+        return _skill_package_from_row(row) if row is not None else None
+
+    async def list_skill_packages(self) -> tuple[SkillPackage, ...]:
+        return await self._read(self._list_skill_packages_sync)
+
+    def _list_skill_packages_sync(self) -> tuple[SkillPackage, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM skill_packages ORDER BY display_name COLLATE NOCASE, skill_id"
+            ).fetchall()
+        return tuple(_skill_package_from_row(row) for row in rows)
+
+    async def install_skill_import(
+        self, import_id: str, package: SkillPackage | None, *, now: datetime
+    ) -> SkillPackage:
+        return await self._write(self._install_skill_import_sync, import_id, package, now)
+
+    def _install_skill_import_sync(
+        self, import_id: str, package: SkillPackage | None, now: datetime
+    ) -> SkillPackage:
+        with self._transaction() as connection:
+            item = connection.execute(
+                "SELECT * FROM skill_imports WHERE import_id=?", (import_id,)
+            ).fetchone()
+            if item is None:
+                raise ValueError("import_not_found")
+            if item["state"] == "installed":
+                row = connection.execute(
+                    "SELECT * FROM skill_packages WHERE skill_id=?", (item["skill_id"],)
+                ).fetchone()
+                if row is None:
+                    raise ValueError("installed_package_missing")
+                return _skill_package_from_row(row)
+            if item["state"] != "previewed":
+                raise ValueError("import_not_confirmable")
+            if package is not None:
+                connection.execute(
+                    """INSERT INTO skill_packages(
+                    skill_id, content_sha256, archive_sha256, display_name, description,
+                    version, manifest_json, metadata_warning_codes_json, files_json,
+                    revision, installed_at, retired_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    _skill_package_values(package),
+                )
+                row = connection.execute(
+                    "SELECT * FROM skill_packages WHERE skill_id=?", (package.skill_id,)
+                ).fetchone()
+            else:
+                preview = json.loads(item["preview_json"] or "{}")
+                row = connection.execute(
+                    "SELECT * FROM skill_packages WHERE content_sha256=?",
+                    (preview.get("content_sha256"),),
+                ).fetchone()
+            if row is None:
+                raise ValueError("package_missing")
+            result = connection.execute(
+                """UPDATE skill_imports SET state='installed', confirmed_at=?, skill_id=?,
+                error_code=NULL WHERE import_id=? AND state='previewed'""",
+                (_dump_datetime(now), row["skill_id"], import_id),
+            )
+            if result.rowcount != 1:
+                raise ValueError("import_not_confirmable")
+            return _skill_package_from_row(row)
+
+    async def set_skill_enablement(
+        self, skill_id: str, *, scope_kind: str, scope_key: str,
+        workspace_root: str | None, enabled: bool, expected_revision: int,
+        reason: str | None, now: datetime,
+    ) -> int:
+        return await self._write(
+            self._set_skill_enablement_sync, skill_id, scope_kind, scope_key,
+            workspace_root, enabled, expected_revision, reason, now,
+        )
+
+    def _set_skill_enablement_sync(
+        self, skill_id: str, scope_kind: str, scope_key: str,
+        workspace_root: str | None, enabled: bool, expected_revision: int,
+        reason: str | None, now: datetime,
+    ) -> int:
+        with self._transaction() as connection:
+            package = connection.execute(
+                "SELECT retired_at FROM skill_packages WHERE skill_id=?", (skill_id,)
+            ).fetchone()
+            if package is None:
+                raise ValueError("skill_missing")
+            if package["retired_at"] is not None and enabled:
+                raise ValueError("skill_retired")
+            current = connection.execute(
+                """SELECT revision FROM skill_enablements
+                WHERE skill_id=? AND scope_kind=? AND scope_key=?""",
+                (skill_id, scope_kind, scope_key),
+            ).fetchone()
+            if current is None:
+                if expected_revision != 0:
+                    raise ValueError("stale_revision")
+                revision = 1
+                connection.execute(
+                    """INSERT INTO skill_enablements(
+                    skill_id, scope_kind, scope_key, workspace_root, enabled,
+                    revision, updated_at, reason) VALUES (?,?,?,?,?,?,?,?)""",
+                    (skill_id, scope_kind, scope_key, workspace_root, int(enabled),
+                     revision, _dump_datetime(now), reason),
+                )
+                return revision
+            if int(current["revision"]) != expected_revision:
+                raise ValueError("stale_revision")
+            revision = expected_revision + 1
+            connection.execute(
+                """UPDATE skill_enablements SET workspace_root=?, enabled=?, revision=?,
+                updated_at=?, reason=? WHERE skill_id=? AND scope_kind=? AND scope_key=?
+                AND revision=?""",
+                (workspace_root, int(enabled), revision, _dump_datetime(now), reason,
+                 skill_id, scope_kind, scope_key, expected_revision),
+            )
+            return revision
+
+    async def retire_skill(
+        self, skill_id: str, *, expected_revision: int, reason: str | None,
+        now: datetime,
+    ) -> SkillPackage | None:
+        return await self._write(
+            self._retire_skill_sync, skill_id, expected_revision, reason, now
+        )
+
+    def _retire_skill_sync(
+        self, skill_id: str, expected_revision: int, reason: str | None,
+        now: datetime,
+    ) -> SkillPackage | None:
+        del reason  # retained in enablement audit only; package facts remain immutable.
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_packages WHERE skill_id=?", (skill_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            if int(row["revision"]) != expected_revision:
+                raise ValueError("stale_revision")
+            if row["retired_at"] is None:
+                connection.execute(
+                    """UPDATE skill_packages SET retired_at=?, revision=revision+1
+                    WHERE skill_id=? AND revision=?""",
+                    (_dump_datetime(now), skill_id, expected_revision),
+                )
+                row = connection.execute(
+                    "SELECT * FROM skill_packages WHERE skill_id=?", (skill_id,)
+                ).fetchone()
+            return _skill_package_from_row(row)
+
+    async def skill_enablements(self, skill_id: str) -> tuple[dict[str, Any], ...]:
+        return await self._read(self._skill_enablements_sync, skill_id)
+
+    def _skill_enablements_sync(self, skill_id: str) -> tuple[dict[str, Any], ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT scope_kind, workspace_root, enabled, revision, updated_at, reason
+                FROM skill_enablements WHERE skill_id=? ORDER BY scope_kind, scope_key""",
+                (skill_id,),
+            ).fetchall()
+        return tuple({
+            "scope_kind": row["scope_kind"], "workspace_root": row["workspace_root"],
+            "enabled": bool(row["enabled"]), "revision": int(row["revision"]),
+            "updated_at": row["updated_at"], "reason": row["reason"],
+        } for row in rows)
+
+    async def list_effective_skills(self, workspace_root: str) -> tuple[dict[str, Any], ...]:
+        return await self._read(self._list_effective_skills_sync, workspace_root)
+
+    def _list_effective_skills_sync(self, workspace_root: str) -> tuple[dict[str, Any], ...]:
+        key = workspace_root.casefold() if __import__("os").name == "nt" else workspace_root
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT p.skill_id,
+                CASE WHEN w.skill_id IS NOT NULL THEN w.enabled
+                     WHEN g.skill_id IS NOT NULL THEN g.enabled ELSE 0 END AS effective_enabled,
+                CASE WHEN w.skill_id IS NOT NULL THEN w.scope_kind
+                     WHEN g.skill_id IS NOT NULL THEN g.scope_kind ELSE NULL END AS scope_kind,
+                CASE WHEN w.skill_id IS NOT NULL THEN w.workspace_root
+                     WHEN g.skill_id IS NOT NULL THEN g.workspace_root ELSE NULL END AS workspace_root,
+                CASE WHEN w.skill_id IS NOT NULL THEN w.revision
+                     WHEN g.skill_id IS NOT NULL THEN g.revision ELSE 0 END AS revision
+                FROM skill_packages AS p
+                LEFT JOIN skill_enablements AS g ON g.skill_id=p.skill_id
+                  AND g.scope_kind='global' AND g.scope_key='__global__'
+                LEFT JOIN skill_enablements AS w ON w.skill_id=p.skill_id
+                  AND w.scope_kind='workspace' AND w.scope_key=?
+                WHERE p.retired_at IS NULL ORDER BY p.display_name COLLATE NOCASE, p.skill_id""",
+                (key,),
+            ).fetchall()
+        return tuple({
+            "skill_id": row["skill_id"], "effective_enabled": bool(row["effective_enabled"]),
+            "scope_kind": row["scope_kind"], "workspace_root": row["workspace_root"],
+            "revision": int(row["revision"]),
+        } for row in rows)
+
+    async def get_run_skill_snapshots(self, run_id: str) -> tuple[SkillSnapshot, ...]:
+        return await self._read(self._get_run_skill_snapshots_sync, run_id)
+
+    def _get_run_skill_snapshots_sync(self, run_id: str) -> tuple[SkillSnapshot, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT * FROM run_skill_snapshots WHERE run_id=?
+                ORDER BY catalog_position, skill_id""", (run_id,)
+            ).fetchall()
+        return tuple(_skill_snapshot_from_row(row) for row in rows)
+
+    async def append_run_skill_load(self, load: SkillLoad) -> None:
+        await self._write(self._append_run_skill_load_sync, load)
+
+    def _append_run_skill_load_sync(self, load: SkillLoad) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO run_skill_loads(
+                load_id, run_id, skill_id, content_sha256, resource_kind,
+                reference_path, source_call_id, loaded_at
+                ) VALUES (?,?,?,?,?,?,?,?)""",
+                (load.load_id, load.run_id, load.skill_id, load.content_sha256,
+                 load.resource_kind, load.reference_path, load.source_call_id,
+                 _dump_datetime(load.loaded_at)),
+            )
+
+    async def list_run_skill_loads(self, run_id: str) -> tuple[SkillLoad, ...]:
+        return await self._read(self._list_run_skill_loads_sync, run_id)
+
+    def _list_run_skill_loads_sync(self, run_id: str) -> tuple[SkillLoad, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT * FROM run_skill_loads WHERE run_id=?
+                ORDER BY loaded_at, load_id""", (run_id,)
+            ).fetchall()
+        return tuple(_skill_load_from_row(row) for row in rows)
+
     async def _read(self, function, *args):
         async with self._async_lock:
             return await asyncio.to_thread(self._locked_call, function, *args)
@@ -2027,6 +2602,71 @@ def _load_datetime(value: str) -> datetime:
 
 def _load_optional_datetime(value: str | None) -> datetime | None:
     return None if value is None else _load_datetime(value)
+
+
+def _skill_import_values(record: SkillImport) -> tuple[Any, ...]:
+    return (
+        record.import_id, record.archive_sha256, record.state,
+        _dump_optional_json(record.preview), _dump_json(record.warning_codes),
+        record.error_code, _dump_datetime(record.created_at),
+        _dump_datetime(record.expires_at), _dump_optional_datetime(record.confirmed_at),
+        record.skill_id,
+    )
+
+
+def _skill_import_from_row(row: sqlite3.Row) -> SkillImport:
+    return SkillImport(
+        import_id=row["import_id"], archive_sha256=row["archive_sha256"],
+        state=row["state"],
+        preview=json.loads(row["preview_json"]) if row["preview_json"] else None,
+        warning_codes=tuple(json.loads(row["warning_codes_json"])),
+        error_code=row["error_code"], created_at=_load_datetime(row["created_at"]),
+        expires_at=_load_datetime(row["expires_at"]),
+        confirmed_at=_load_optional_datetime(row["confirmed_at"]), skill_id=row["skill_id"],
+    )
+
+
+def _skill_package_values(record: SkillPackage) -> tuple[Any, ...]:
+    return (
+        record.skill_id, record.content_sha256, record.archive_sha256,
+        record.display_name, record.description, record.version,
+        _dump_json(record.manifest), _dump_json(record.metadata_warning_codes),
+        _dump_json(record.files), record.revision, _dump_datetime(record.installed_at),
+        _dump_optional_datetime(record.retired_at),
+    )
+
+
+def _skill_package_from_row(row: sqlite3.Row) -> SkillPackage:
+    return SkillPackage(
+        skill_id=row["skill_id"], content_sha256=row["content_sha256"],
+        archive_sha256=row["archive_sha256"], display_name=row["display_name"],
+        description=row["description"], version=row["version"],
+        manifest=json.loads(row["manifest_json"]),
+        metadata_warning_codes=tuple(json.loads(row["metadata_warning_codes_json"])),
+        files=tuple(json.loads(row["files_json"])), revision=int(row["revision"]),
+        installed_at=_load_datetime(row["installed_at"]),
+        retired_at=_load_optional_datetime(row["retired_at"]),
+    )
+
+
+def _skill_snapshot_from_row(row: sqlite3.Row) -> SkillSnapshot:
+    return SkillSnapshot(
+        skill_id=row["skill_id"], content_sha256=row["content_sha256"],
+        display_name=row["display_name"], version=row["version"],
+        description=row["description"], scope_kind=row["scope_kind"],
+        workspace_root=row["workspace_root"],
+        selected_by_user=bool(row["selected_by_user"]),
+        catalog_position=int(row["catalog_position"]),
+    )
+
+
+def _skill_load_from_row(row: sqlite3.Row) -> SkillLoad:
+    return SkillLoad(
+        load_id=row["load_id"], run_id=row["run_id"], skill_id=row["skill_id"],
+        content_sha256=row["content_sha256"], resource_kind=row["resource_kind"],
+        reference_path=row["reference_path"], source_call_id=row["source_call_id"],
+        loaded_at=_load_datetime(row["loaded_at"]),
+    )
 
 
 def _session_values(record: SessionRecord) -> tuple[Any, ...]:

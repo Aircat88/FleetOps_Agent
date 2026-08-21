@@ -29,6 +29,7 @@ class MessageFrame(_Frame):
     session_id: str = Field(min_length=1, max_length=256)
     text: str = Field(min_length=1, max_length=64_000)
     revision: int = Field(ge=1)
+    selected_skill_ids: tuple[str, ...] = ()
 
 
 class StopFrame(_Frame):

@@ -1,6 +1,6 @@
 import { deriveTitle } from "@/lib/format";
 import type { ChatSummary, SidebarSortMode } from "@/lib/types";
-import { normalizeWorkspacePath, projectNameFromPath, sameWorkspacePath } from "@/lib/workspace";
+import { normalizeWorkspacePath, projectNameFromPath } from "@/lib/workspace";
 
 export const COLLAPSED_CHATS_VISIBLE_COUNT = 8;
 
@@ -242,7 +242,7 @@ function groupSessionsByProject(
     }
     const scope = session.workspaceScope;
     const path = scope?.project_path || "";
-    if (!path || sameWorkspacePath(path, options.defaultWorkspacePath)) {
+    if (!path) {
       conversations.push(session);
       continue;
     }
