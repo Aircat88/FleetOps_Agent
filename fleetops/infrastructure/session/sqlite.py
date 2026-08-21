@@ -60,7 +60,7 @@ from fleetops.application.services.skill_service import (
 from fleetops.tools.core.types import ToolReceipt
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -106,6 +106,7 @@ class SQLiteSessionStore:
                 self._migration_6,
                 self._migration_7,
                 self._migration_8,
+                self._migration_9,
             )
             for next_version in range(version + 1, SCHEMA_VERSION + 1):
                 migrations[next_version - 1](connection)
@@ -538,6 +539,20 @@ class SQLiteSessionStore:
         )
 
     @staticmethod
+    def _migration_9(connection: sqlite3.Connection) -> None:
+        connection.executescript(
+            """
+            CREATE TABLE session_continuations (
+                new_session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                source_session_id TEXT NOT NULL REFERENCES sessions(session_id),
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_session_continuations_source
+                ON session_continuations(source_session_id, created_at, new_session_id);
+            """
+        )
+
+    @staticmethod
     def _validate_v5_for_migration(connection: sqlite3.Connection) -> None:
         duplicate = connection.execute(
             """SELECT session_id, source_call_id, COUNT(*) AS count
@@ -606,6 +621,69 @@ class SQLiteSessionStore:
                 "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 _session_values(record),
             )
+
+    async def create_continued_session(
+        self,
+        record: SessionRecord,
+        *,
+        source_session_id: str,
+        messages: tuple[MessageRecord, ...],
+    ) -> None:
+        await self._write(
+            self._create_continued_session_sync,
+            record,
+            source_session_id,
+            messages,
+        )
+
+    def _create_continued_session_sync(
+        self,
+        record: SessionRecord,
+        source_session_id: str,
+        messages: tuple[MessageRecord, ...],
+    ) -> None:
+        if any(
+            message.session_id != record.session_id
+            or message.run_id is not None
+            or message.role not in {MessageRole.USER, MessageRole.ASSISTANT}
+            or message.kind is not MessageKind.TEXT
+            for message in messages
+        ):
+            raise ValueError("continued Session messages must be public text history")
+        if tuple(message.sequence for message in messages) != tuple(
+            range(1, len(messages) + 1)
+        ):
+            raise ValueError("continued Session message sequences must be contiguous")
+        with self._transaction() as connection:
+            source = connection.execute(
+                "SELECT actor_id, status FROM sessions WHERE session_id=?",
+                (source_session_id,),
+            ).fetchone()
+            if (
+                source is None
+                or source["actor_id"] != record.actor_id
+                or source["status"] == SessionStatus.CLOSED.value
+            ):
+                raise ValueError("source Session is unavailable")
+            connection.execute(
+                "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                _session_values(record),
+            )
+            connection.execute(
+                """INSERT INTO session_continuations(
+                new_session_id, source_session_id, created_at
+                ) VALUES (?,?,?)""",
+                (
+                    record.session_id,
+                    source_session_id,
+                    _dump_datetime(record.created_at),
+                ),
+            )
+            for message in messages:
+                connection.execute(
+                    "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    _message_values(message),
+                )
 
     async def get_session(self, session_id: str) -> SessionRecord | None:
         return await self._read(self._get_session_sync, session_id)

@@ -6,6 +6,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import {
   confirmSkillImport,
   cancelSkillImport,
+  ApiError,
   fetchSkillDetail,
   fetchSkills,
   previewSkillImport,
@@ -26,7 +27,12 @@ export function SkillsCatalogSettings({ skills, token, workspaceRoot }: { skills
   const [preview, setPreview] = useState<{
     import_id: string;
     expires_at: string;
-    preview: SkillSummary & { files: Array<{ path: string; bytes: number; sha256: string }> };
+    preview: SkillSummary & {
+      files: Array<{ path: string; bytes: number; sha256: string }>;
+      archive_skill_root: string;
+      ignored_archive_entries: number;
+      unsupported_fields: string[];
+    };
     warning_codes: string[];
   } | null>(null);
   const previewRef = useRef<typeof preview>(null);
@@ -50,14 +56,22 @@ export function SkillsCatalogSettings({ skills, token, workspaceRoot }: { skills
     if (!file) return;
     setBusy(true); setError(null);
     try { setPreview(await previewSkillImport(token, file)); }
-    catch { setError("无法安全预检该 ZIP Skill 包。请确认它是有效的本地 ZIP 文件。"); }
+    catch (reason) {
+      setError(reason instanceof ApiError
+        ? `${reason.code ? `[${reason.code}] ` : ""}${reason.message}`
+        : "无法安全预检该 ZIP Skill 包。请确认它是有效的本地 ZIP 文件。");
+    }
     finally { setBusy(false); }
   };
   const confirm = async () => {
     if (!preview) return;
     setBusy(true); setError(null);
     try { await confirmSkillImport(token, preview.import_id); setPreview(null); await reload(); }
-    catch { setError("安装未完成。预览可能已过期，请重新选择 ZIP 文件。"); }
+    catch (reason) {
+      setError(reason instanceof ApiError
+        ? `${reason.code ? `[${reason.code}] ` : ""}${reason.message}`
+        : "安装未完成。预览可能已过期，请重新选择 ZIP 文件。");
+    }
     finally { setBusy(false); }
   };
   const dismissPreview = () => {
@@ -72,7 +86,7 @@ export function SkillsCatalogSettings({ skills, token, workspaceRoot }: { skills
       <div className="mt-3 shrink-0 sm:ml-4 sm:mt-0"><input ref={inputRef} className="hidden" type="file" accept=".zip,application/zip" onChange={chooseFile} /><Button type="button" disabled={busy} onClick={() => inputRef.current?.click()}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}导入 ZIP</Button></div>
     </section>
     {error ? <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
-    {preview ? <section className="rounded-[18px] border border-primary/35 bg-primary/5 p-4"><div className="flex items-start gap-3"><FileArchive className="mt-0.5 h-5 w-5 shrink-0 text-primary" /><div className="min-w-0 flex-1"><h3 className="truncate font-semibold">安装预览：{preview.preview.display_name}</h3><p className="mt-1 text-sm text-muted-foreground">{preview.preview.description}</p><p className="mt-2 text-xs text-muted-foreground">版本：{preview.preview.version ?? "未声明版本"} · 文件：{preview.preview.files.length} · 内容哈希：{preview.preview.content_sha256.slice(0, 12)}</p>{preview.warning_codes.length ? <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">警告：{preview.warning_codes.join("、")}</p> : null}</div></div><div className="mt-4 flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={confirm}>确认安装</Button><Button type="button" variant="ghost" disabled={busy} onClick={dismissPreview}>取消</Button></div></section> : null}
+    {preview ? <section className="rounded-[18px] border border-primary/35 bg-primary/5 p-4"><div className="flex items-start gap-3"><FileArchive className="mt-0.5 h-5 w-5 shrink-0 text-primary" /><div className="min-w-0 flex-1"><h3 className="truncate font-semibold">安装预览：{preview.preview.display_name}</h3><p className="mt-1 text-sm text-muted-foreground">{preview.preview.description}</p><p className="mt-2 text-xs text-muted-foreground">版本：{preview.preview.version ?? "未声明版本"} · 文件：{preview.preview.files.length} · Skill 根：{preview.preview.archive_skill_root} · 内容哈希：{preview.preview.content_sha256.slice(0, 12)}</p>{preview.preview.ignored_archive_entries > 0 ? <p className="mt-2 text-xs text-muted-foreground">已忽略 Skill 根外 {preview.preview.ignored_archive_entries} 个仓库文件。</p> : null}{preview.preview.unsupported_fields.length ? <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">FleetOps 不启用这些外部字段：{preview.preview.unsupported_fields.join("、")}</p> : null}{preview.warning_codes.length ? <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">警告：{preview.warning_codes.join("、")}</p> : null}</div></div><div className="mt-4 flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={confirm}>确认安装</Button><Button type="button" variant="ghost" disabled={busy} onClick={dismissPreview}>取消</Button></div></section> : null}
     <section><div className="mb-2 flex items-center justify-between"><h2 className="text-[14px] font-semibold">已安装 Skill</h2><span className="text-xs text-muted-foreground">{catalog.length} 个</span></div>{catalog.length ? <div className="grid gap-2 md:grid-cols-2">{catalog.map((skill) => <SkillRow key={skill.skill_id} skill={skill} onOpen={setSelected} />)}</div> : <p className="rounded-[18px] border border-dashed border-border/60 px-4 py-10 text-center text-sm text-muted-foreground">尚未导入任何 Skill。</p>}</section>
     <SkillSheet token={token} workspaceRoot={workspaceRoot} skill={selected} open={selected !== null} onOpenChange={(open) => !open && setSelected(null)} onChanged={reload} />
   </div>;

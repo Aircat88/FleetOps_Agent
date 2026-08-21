@@ -94,6 +94,64 @@ async def test_skill_import_rejects_zip_slip_before_staging(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_skill_import_discovers_nested_root_and_ignores_repository_files(tmp_path: Path) -> None:
+    store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
+    await store.initialize()
+    service = SkillService(store, root=tmp_path / "skills")
+    await service.initialize()
+    staged = await service.begin_import()
+
+    result = await service.preflight_import(
+        import_id=staged.import_id,
+        archive=_archive({
+            "repo-main/README.md": "repository readme",
+            "repo-main/LICENSE": "Apache-2.0",
+            "repo-main/.github/SKILL.md": "# ignored hidden metadata",
+            "repo-main/skills/deploy/SKILL.md": (
+                "\ufeff---\nname: deploy\ndescription: Deploy safely\n"
+                "allowed-tools: Bash(git:*) Read\nmetadata:\n  version: '2.0'\n---\n"
+                "# Deploy\nInstructions\n"
+            ),
+            "repo-main/skills/deploy/references/large.txt": "x" * (1024 * 1024),
+        }),
+        filename="repo-main.zip",
+        content_type="application/x-zip-compressed",
+    )
+
+    preview = result["preview"]
+    assert preview["archive_skill_root"] == "repo-main/skills/deploy"
+    assert preview["ignored_archive_entries"] == 3
+    assert preview["display_name"] == "deploy"
+    assert preview["version"] == "2.0"
+    assert preview["unsupported_fields"] == ["allowed-tools"]
+    assert {item["path"] for item in preview["files"]} == {
+        "SKILL.md", "references/large.txt"
+    }
+
+
+@pytest.mark.asyncio
+async def test_skill_import_rejects_multiple_top_level_skill_roots_as_ambiguous(tmp_path: Path) -> None:
+    store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
+    await store.initialize()
+    service = SkillService(store, root=tmp_path / "skills")
+    await service.initialize()
+    staged = await service.begin_import()
+
+    with pytest.raises(SkillServiceError) as caught:
+        await service.preflight_import(
+            import_id=staged.import_id,
+            archive=_archive({
+                "repo/skills/one/SKILL.md": "# One\n",
+                "repo/skills/two/SKILL.md": "# Two\n",
+            }),
+            filename="skills.zip",
+            content_type="application/octet-stream",
+        )
+
+    assert caught.value.code == "skill_root_ambiguous"
+
+
+@pytest.mark.asyncio
 async def test_run_snapshot_is_frozen_and_read_skill_checks_content_integrity(tmp_path: Path) -> None:
     store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
     await store.initialize()

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
+  History,
   MonitorCog,
   X,
 } from "lucide-react";
@@ -252,6 +253,7 @@ function FleetOpsThread({
   const selectedModel = modelProfiles.find((item) => item.profile_id === selectedModelId)
     ?? fleet.bootstrap?.current_model
     ?? null;
+  const historyOnly = fleet.activeSession?.status === "expired";
   const composer = (
     <div className="mx-auto w-full max-w-[49.5rem]">
       {fleet.error ? (
@@ -260,11 +262,25 @@ function FleetOpsThread({
           onDismiss={fleet.clearError}
         />
       ) : null}
+      {historyOnly && fleet.activeSession ? (
+        <div className="mb-3 flex flex-col gap-3 rounded-[18px] border border-amber-500/30 bg-amber-500/8 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 gap-2.5">
+            <History className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+            <div>
+              <p className="text-sm font-medium">历史会话 · 只读</p>
+              <p className="mt-0.5 text-xs leading-5 text-muted-foreground">原消息永久保留；旧授权、审批和运行状态不会恢复。</p>
+            </div>
+          </div>
+          <Button type="button" className="shrink-0 rounded-full" onClick={() => { void fleet.continueFromHistory(fleet.activeSession!.session_id); }}>
+            基于历史继续
+          </Button>
+        </div>
+      ) : null}
       <ThreadComposer
         variant={fleet.messages.length ? "thread" : "hero"}
         onSend={(content, _images, options) => { fleet.submit(content, options?.selectedSkillIds); }}
         onStop={fleet.cancel}
-        disabled={!connected || Boolean(fleet.interaction) || fleet.creatingSession}
+        disabled={!connected || historyOnly || Boolean(fleet.interaction) || fleet.creatingSession}
         isStreaming={fleet.running}
         modelLabel={selectedModel?.label ?? fleet.activeSession?.model_id ?? null}
         modelProvider={selectedModel?.provider_id ?? null}
@@ -279,7 +295,7 @@ function FleetOpsThread({
         }))}
         selectedModelId={selectedModelId}
         onModelSelect={(modelId) => { fleet.selectModel(modelId); }}
-        modelSelectionDisabled={fleet.running || Boolean(fleet.interaction)}
+        modelSelectionDisabled={historyOnly || fleet.running || Boolean(fleet.interaction)}
         allowRemoteProviderLogo={false}
         slashCommands={slashCommands}
         skills={skills}
@@ -287,7 +303,7 @@ function FleetOpsThread({
         workspaceScope={workspaceScope}
         workspaceDefaultScope={defaultWorkspaceScope(fleet.workspaces)}
         workspaceControls={workspaceControls}
-        workspaceScopeDisabled={!fleet.capabilities.workspace}
+        workspaceScopeDisabled={historyOnly || !fleet.capabilities.workspace}
         treatDefaultWorkspaceAsProject
         onWorkspaceScopeChange={(scope) => {
           if (!fleet.activeSession) {
@@ -387,6 +403,7 @@ function toChatSummary(session: FleetOpsSession): ChatSummary {
     updatedAt: session.updated_at,
     title: session.title || undefined,
     preview: session.preview ?? "",
+    status: session.status,
     workspaceScope: toWorkspaceScope(session),
   };
 }

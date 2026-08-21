@@ -47,6 +47,14 @@ export class FleetOpsApi {
     return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/info`);
   }
 
+  async continueSession(sessionId: string): Promise<FleetOpsSession> {
+    const value = await this.get<{ session: FleetOpsSession }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/continue`,
+      { method: "POST" },
+    );
+    return value.session;
+  }
+
   runSkills(runId: string): Promise<RunSkillsSnapshot> {
     return this.get(`/api/runs/${encodeURIComponent(runId)}/skills`);
   }
@@ -68,8 +76,8 @@ export class FleetOpsApi {
     return `${protocol}//${window.location.host}${bootstrap.ws_path}?token=${encodeURIComponent(bootstrap.token)}`;
   }
 
-  private async get<T>(path: string): Promise<T> {
-    return readJson<T>(await this.request(path));
+  private async get<T>(path: string, init?: RequestInit): Promise<T> {
+    return readJson<T>(await this.request(path, init));
   }
 
   private request(path: string, init: RequestInit = {}): Promise<Response> {

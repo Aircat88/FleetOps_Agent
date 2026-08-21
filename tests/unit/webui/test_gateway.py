@@ -4,6 +4,7 @@ import json
 import asyncio
 import time
 from io import BytesIO
+import sqlite3
 import zipfile
 from datetime import datetime, timedelta, timezone
 
@@ -686,3 +687,54 @@ def test_skill_routes_use_preview_confirm_and_enablement_facts(tmp_path) -> None
         catalog = client.get("/api/skills", headers={"Authorization": headers["Authorization"]}).json()["skills"]
         assert catalog[0]["source_type"] == "local_zip_unverified"
         assert catalog[0]["effective_enabled"] is True
+
+
+def test_expired_session_remains_in_sidebar_and_can_continue_safely(tmp_path) -> None:
+    hub = SessionEventHub()
+    settings = _settings(tmp_path)
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=settings, product_event_sink=hub
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        with client.websocket_connect(
+            f"{bootstrap['ws_path']}?token={bootstrap['token']}"
+        ) as socket:
+            socket.send_json({"type": "new_chat"})
+            source = socket.receive_json()["session"]
+
+        with sqlite3.connect(settings.session_db_path) as connection:
+            connection.execute(
+                """UPDATE sessions SET status='expired', revision=revision+1
+                WHERE session_id=?""",
+                (source["session_id"],),
+            )
+
+        listed = client.get("/api/sessions", headers=headers).json()["sessions"]
+        expired = next(item for item in listed if item["session_id"] == source["session_id"])
+        assert expired["status"] == "expired"
+        thread = client.get(
+            f"/api/sessions/{source['session_id']}/webui-thread", headers=headers
+        )
+        assert thread.status_code == 200
+        assert thread.json()["session"]["status"] == "expired"
+
+        continued = client.post(
+            f"/api/sessions/{source['session_id']}/continue", headers=headers
+        )
+        assert continued.status_code == 201
+        replacement = continued.json()["session"]
+        assert replacement["session_id"] != source["session_id"]
+        assert replacement["status"] == "open"
+        assert replacement["mode"] == "approval_required"
+        assert replacement["machine_scope"] == []
+        with sqlite3.connect(settings.session_db_path) as connection:
+            relation = connection.execute(
+                """SELECT source_session_id FROM session_continuations
+                WHERE new_session_id=?""",
+                (replacement["session_id"],),
+            ).fetchone()
+        assert relation == (source["session_id"],)

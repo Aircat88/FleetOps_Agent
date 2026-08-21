@@ -12,7 +12,7 @@ from fleetops.agents.fleetops.session_schemas import SessionErrorCode, SessionSe
 from fleetops.agents.fleetops.session_store import SessionStatus
 from fleetops.application.services.skill_service import SkillServiceError
 from fleetops.webui.auth import bearer_token, is_local_origin
-from fleetops.webui.projections import session_display_payload, thread_payload
+from fleetops.webui.projections import session_display_payload, session_payload, thread_payload
 
 
 WEBUI_CAPABILITIES = {
@@ -97,11 +97,11 @@ async def sessions(request: Request) -> JSONResponse:
     values = await gateway.application.sessions.list_sessions(actor_id=gateway.actor_id)
     results = []
     for item in values:
-        if item.status in {SessionStatus.CLOSED, SessionStatus.EXPIRED}:
+        if item.status is SessionStatus.CLOSED:
             continue
         try:
             results.append(
-                await gateway.application.sessions.resume_session(
+                await gateway.application.sessions.read_session_history(
                     session_id=item.session_id,
                     actor_id=gateway.actor_id,
                 )
@@ -132,7 +132,7 @@ async def thread(request: Request) -> JSONResponse:
             422,
         )
     try:
-        result = await gateway.application.sessions.resume_session(
+        result = await gateway.application.sessions.read_session_history(
             session_id=request.path_params["session_id"], actor_id=gateway.actor_id
         )
     except SessionServiceError as exc:
@@ -159,6 +159,20 @@ async def close_session(request: Request) -> JSONResponse:
     except (TypeError, ValueError):
         return _json({"error": {"code": "invalid_request", "message": "Invalid request"}}, 422)
     return _json({"closed": True})
+
+
+async def continue_session(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    try:
+        metadata = await gateway.application.sessions.continue_from_history(
+            source_session_id=request.path_params["session_id"],
+            actor_id=gateway.actor_id,
+        )
+    except SessionServiceError as exc:
+        return _service_error(exc)
+    return _json({"session": session_payload(metadata)}, 201)
 
 
 async def workspaces(request: Request) -> JSONResponse:
@@ -259,7 +273,7 @@ async def artifact_content(request: Request) -> Response:
     if metadata is None:
         return _json({"error": {"code": "artifact_not_found", "message": "Artifact not found"}}, 404)
     try:
-        await gateway.application.sessions.get_session(
+        await gateway.application.sessions.read_session_history(
             session_id=metadata.session_id, actor_id=gateway.actor_id
         )
     except SessionServiceError as exc:
@@ -429,7 +443,7 @@ async def run_skills(request: Request) -> JSONResponse:
     if run is None:
         return _json({"error": {"code": "run_not_found", "message": "Run was not found"}}, 404)
     try:
-        await gateway.application.sessions.get_session(
+        await gateway.application.sessions.read_session_history(
             session_id=run.session_id, actor_id=gateway.actor_id
         )
     except SessionServiceError:

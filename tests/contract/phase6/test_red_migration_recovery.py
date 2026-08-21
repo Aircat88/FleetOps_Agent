@@ -42,7 +42,7 @@ async def test_v5_to_v6_dry_run_cuts_over_to_active_and_legacy_tables(tmp_path: 
         )
         grants = dict(connection.execute("SELECT grant_id, status FROM reusable_grants"))
 
-    assert SCHEMA_VERSION == version == 8
+    assert SCHEMA_VERSION == version == 9
     assert {
         "prepared_actions",
         "governance_decisions",
@@ -70,9 +70,9 @@ async def test_v6_empty_initialize_and_repeat_initialize_are_idempotent(tmp_path
         versions = connection.execute(
             "SELECT version, COUNT(*) FROM schema_meta GROUP BY version ORDER BY version"
         ).fetchall()
-    assert SCHEMA_VERSION == 8
+    assert SCHEMA_VERSION == 9
     assert versions == [
-        (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1)
+        (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1)
     ]
 
 

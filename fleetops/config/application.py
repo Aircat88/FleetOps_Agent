@@ -79,12 +79,11 @@ class SkillSettings(BaseSettings):
         extra="ignore",
     )
 
-    max_archive_bytes: int = Field(default=32 * 1024 * 1024, gt=0)
-    max_file_count: int = Field(default=512, gt=0)
-    max_file_bytes: int = Field(default=4 * 1024 * 1024, gt=0)
-    max_total_bytes: int = Field(default=32 * 1024 * 1024, gt=0)
-    max_compression_ratio: int = Field(default=100, gt=0)
-    max_skill_markdown_bytes: int = Field(default=256 * 1024, gt=0)
+    max_archive_bytes: int = Field(default=128 * 1024 * 1024, gt=0)
+    max_file_count: int = Field(default=10_000, gt=0)
+    max_file_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
+    max_total_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
+    max_skill_markdown_bytes: int = Field(default=1024 * 1024, gt=0)
     staging_ttl_seconds: int = Field(default=1_800, gt=0)
 
     def limits(self) -> SkillLimits:

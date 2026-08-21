@@ -7,6 +7,7 @@ const actions = {
   newChat: vi.fn(), attach: vi.fn(), submit: vi.fn(), cancel: vi.fn(),
   reply: vi.fn(), setScope: vi.fn(), loadOlder: vi.fn(), closeSession: vi.fn(), clearError: vi.fn(),
   selectModel: vi.fn(), setDraftScope: vi.fn(), loadSessionInfo: vi.fn(),
+  loadRunSkills: vi.fn(), continueFromHistory: vi.fn(),
 };
 
 const activeSession = {
@@ -81,6 +82,7 @@ import FleetOpsApp from "@/FleetOpsApp";
 
 describe("FleetOps application surface", () => {
   beforeEach(() => {
+    Object.assign(activeSession, { status: "open" });
     Object.values(actions).forEach((action) => action.mockClear());
     window.history.replaceState(null, "", "/#/chat/session-one");
   });
@@ -135,5 +137,15 @@ describe("FleetOps application surface", () => {
     expect(screen.getByRole("heading", { name: "Skills", level: 1 })).toBeInTheDocument();
     expect(screen.getByText("本地 Skill 目录")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "导入 ZIP" })).toBeInTheDocument();
+  });
+
+  it("shows expired history read-only and continues into a safe new Session", () => {
+    Object.assign(activeSession, { status: "expired" });
+    render(<FleetOpsApp />);
+
+    expect(screen.getByText("历史会话 · 只读")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /message/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "基于历史继续" }));
+    expect(actions.continueFromHistory).toHaveBeenCalledWith("session-one");
   });
 });

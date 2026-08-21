@@ -371,3 +371,84 @@ Phase 8.1 完成必须同时满足：
 - 外部 Skill 永远不获得 Tool、执行、权限、审批或 Policy 的旁路能力；
 - nanobot 的 Skills UI 与渐进披露经验被直接复用，FleetOps 专属治理边界由后端事实实现；
 - 全量单元、契约、真实 Gateway、浏览器、Electron、包发布和同步检查通过。
+
+## 11. 2026-08-22 现场反馈修订计划：永久历史与宽容 ZIP 导入
+
+本节来自真实 WebUI 使用反馈，作为 Phase 8.1 的增量实施约束。若与前文的“过期 Session 不可见”或“ZIP 仅允许直接根/单包装目录”冲突，以本节为准；Skill 的不可信数据、权限隔离、Run snapshot、内容完整性和审计边界保持不变。
+
+### 11.1 修改一：历史会话永久保留、只读查看与安全续聊
+
+#### 11.1.1 参考实现结论
+
+- 参考 `D:\CodexWorkSpace\nanobot-main\nanobot\webui\session_list_index.py`：持久历史是权威事实，侧栏索引只是可重建投影；历史列表按可见消息活动时间稳定排序，不因进程重启丢失。
+- 参考 `D:\CodexWorkSpace\nanobot-main\nanobot\session\manager.py::fork_session_before_user_index` 与 `nanobot\webui\forking.py`：从历史继续时创建新的会话事实，复制允许进入模型的公开历史，清除易变运行状态，不复活旧会话的权限或执行状态。
+- FleetOps 继续使用现有 `sessions.sqlite3` 作为权威存储，不增加第二套会话数据库或仅供 UI 使用的不可恢复历史文件。
+
+#### 11.1.2 后端修改
+
+1. 系统空闲过期只把 Session 转为 `expired`，不删除 Session、Message、Run、ToolCall、Interaction、Artifact 或 Skill snapshot/load 事实。
+2. `GET /api/sessions` 返回 `open`、`running` 与 `expired` 会话；仅显式由用户关闭/删除的 `closed` 会话保持隐藏。
+3. 增加只读历史读取路径：actor 校验保持不变，但允许读取 `expired` Session 的 thread、Run 和 Artifact 元数据；所有写操作、Tool 调用、交互回复、范围修改和旧 Run 恢复仍拒绝 `expired` Session。
+4. 增加 `POST /api/sessions/{session_id}/continue`：
+   - 仅当前 actor 可调用；
+   - 创建新的 `open` Session，使用当前 Agent/Workflow/Prompt/Tool/Policy 版本；
+   - 默认沿用来源会话的 workspace 作为用户可见上下文起点，但恢复为 `approval_required`，机器范围为空，scope/config revision 从 1 开始；
+   - 仅复制可公开的 user/assistant 文本语义历史，不复制 ToolCall、ToolResult、Interaction、Authorization、ReusableGrant、PreparedAction、审批状态、Run snapshot 或运行中状态；
+   - 新旧会话关系写入新增的 `session_continuations` 审计事实，复制消息在 protocol 中记录来源 Message ID；
+   - 创建与历史复制在同一 SQLite 事务中完成，失败不留下半创建 Session。
+5. SQLite schema 递增并增加 `session_continuations(new_session_id, source_session_id, created_at)`；历史事实没有自动物理清理任务。
+
+#### 11.1.3 WebUI 修改
+
+1. 侧栏加载并展示 `expired` Session，保留标题、预览、工作区和更新时间，明确标记为“历史/只读”。
+2. 点击过期会话时通过 REST 读取持久 thread，不发起可执行 WebSocket attach；输入框、审批和范围修改保持禁用。
+3. 历史会话页面提供唯一主操作“基于历史继续”：成功后切换到新 Session，并通过正常 WebSocket attach 恢复实时能力。
+4. 新 Session 在侧栏作为独立会话展示；原历史记录保持不变，便于追溯。
+
+#### 11.1.4 验收
+
+- 进程重启、端口重启和超过空闲 TTL 后，历史会话仍出现在侧栏并可完整只读回放。
+- 过期会话不能提交消息、调用 Tool、回复旧审批或沿用旧 grant。
+- 一键续聊会生成新 Session ID；模型可见公开对话语义，但数据库中不存在从来源会话复制的授权、ToolCall、Interaction 或 Skill Run snapshot。
+- 新会话发生失败时来源历史不变；新会话创建事务失败时无孤立复制消息。
+
+### 11.2 修改二：参考 cc-switch 的宽容 Skill ZIP 导入
+
+#### 11.2.1 参考实现结论
+
+- 参考 `D:\CodexWorkSpace\cc-switch-main\src-tauri\src\services\skill.rs::install_from_zip`、`extract_local_zip_in`、`scan_skills_in_dir`：先按总预算安全解压，再递归扫描 `SKILL.md` 作为 Skill 根锚点；允许 ZIP 包含仓库包装目录、README、文档和其他非 Skill 顶层内容。
+- 复用其“以真实读取字节累计总解压预算”“临时目录作用域结束自动清理”“找到 Skill 根后不继续把其子目录误判为第二个 Skill”“BOM 与 metadata 解析失败宽容回退”的思路。
+- 不复用 cc-switch 的多应用分发、远程仓库、在线市场、同名覆盖、脚本执行或符号链接物化能力。
+
+#### 11.2.2 ZIP 识别与解压修改
+
+1. 继续要求本地文件名以 `.zip` 结尾并验证 ZIP 魔数；Content-Type 宽容接受 `application/zip`、`application/x-zip-compressed` 和浏览器常见的 `application/octet-stream`。
+2. 所有中央目录条目仍先执行路径穿越、绝对路径、盘符、Windows 设备名、NUL、规范化重复路径、加密条目和非普通文件检查；不得使用 `extractall()`。
+3. 不再要求 ZIP 顶层“只能有一个目录”：完成安全校验后递归查找大小写敏感的 `SKILL.md`，跳过隐藏目录和缓存目录；解析优先级为：
+   - ZIP 根目录的 `SKILL.md`；
+   - 唯一的非隐藏嵌套 `SKILL.md`；
+   - 多个候选时不静默猜测，返回 `skill_root_ambiguous`，后续可扩展候选选择 UI。
+4. 选定 Skill 根后只把该目录子树规范化为安装包根；根外 README、仓库配置、示例和其他文件只参与 ZIP 安全预算，不写入最终 package，也不进入 Context。
+5. 保留 ZIP Slip、加密、重复目标、外部链接和内容哈希 fail-closed；`scripts/`、`assets/`、`references/` 可以保存，但不自动执行或授权。
+
+#### 11.2.3 宽容限额与 metadata 修改
+
+1. 默认导入预算调整为贴近 cc-switch 的实际生态包：ZIP 请求 128 MiB、10,000 个条目、单文件 512 MiB、总解压 512 MiB、`SKILL.md` 1 MiB；取消容易误伤图片/文本包的静态压缩比拒绝，改由实际流式读取总字节预算防压缩炸弹。
+2. 所有限额仍由 `FLEETOPS_SKILLS_*` 集中配置，不提供浏览器端绕过入口；超限错误消息明确指出是请求、条目、单文件、总解压还是 `SKILL.md` 上限。
+3. `SKILL.md` 解析接受 UTF-8 BOM、纯 Markdown、常见 YAML frontmatter；`name`/`description` 缬失时继续安全回退，避免只因生态差异拒绝整个 Skill。
+4. 支持展示 `license`、`compatibility`、`metadata.author`、`metadata.version` 与 `allowed-tools`；`metadata.version` 可作为顶层 `version` 缺失时的展示回退。
+5. `allowed-tools`、scripts 和其他生态字段均标记为“FleetOps 未启用”，绝不修改静态 Tool allowlist、Policy、审批或 Session Scope。
+
+#### 11.2.4 WebUI 与错误可解释性修改
+
+1. API 错误保留稳定 `error.code` 与安全 message；WebUI 不再把所有失败折叠成“ZIP 无效”。
+2. 导入失败提示区分根目录未找到、多个 Skill 根、具体预算超限、路径不安全、加密/链接不支持和 metadata 警告，并给出可执行的重新打包建议。
+3. 预览增加被选中的 ZIP 内相对 Skill 根、忽略的根外条目数量、兼容字段与未启用字段提示；不得显示 staging 或 App Data Root 绝对路径。
+
+#### 11.2.5 验收
+
+- 可导入直接根、单包装目录、GitHub 仓库包装目录、带顶层 README/许可证文件和多层 `skills/<name>/SKILL.md` 的单 Skill ZIP。
+- 用户现场出现的 `skill_root_invalid` 包可在不降低路径安全的前提下预览；原 `zip_limit_exceeded` 包在新的 128 MiB/512 MiB/10,000 条默认预算内可导入。
+- 多个 Skill 根返回明确的 `skill_root_ambiguous`，不静默安装错误目录。
+- Zip Slip、重复规范化路径、加密条目、外部链接、实际解压超过总预算和安装后内容篡改仍被拒绝。
+- WebUI 展示后端真实错误码；导入、确认、取消、过期、重复确认和异常中断不留下 staging 或不一致数据库事实。

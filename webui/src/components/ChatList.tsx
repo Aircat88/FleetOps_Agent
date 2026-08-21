@@ -280,6 +280,9 @@ export const ChatList = memo(function ChatList({
                                 <span className="min-w-0 flex-1 truncate font-medium leading-5">
                                   {title}
                                 </span>
+                                {s.status === "expired" ? (
+                                  <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">历史</span>
+                                ) : null}
                                 {timestamp ? (
                                   <span className="shrink-0 text-[11.5px] font-medium text-muted-foreground/58">
                                     {timestamp}
@@ -287,8 +290,11 @@ export const ChatList = memo(function ChatList({
                                 ) : null}
                               </span>
                             ) : (
-                              <span className="block w-full truncate font-medium leading-5">
-                                {title}
+                              <span className="flex w-full min-w-0 items-center gap-1.5 font-medium leading-5">
+                                <span className="min-w-0 flex-1 truncate">{title}</span>
+                                {s.status === "expired" ? (
+                                  <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">历史</span>
+                                ) : null}
                               </span>
                             )}
                             {showPreview ? (

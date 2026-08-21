@@ -55,9 +55,11 @@ const API_SERVICE_VALUES_HEADER = "X-Nanobot-API-Service-Values";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
     this.name = "ApiError";
   }
 }
@@ -82,6 +84,14 @@ async function request<T>(
   );
   if (!res.ok) {
     const text = typeof res.text === "function" ? (await res.text()).trim() : "";
+    try {
+      const payload = JSON.parse(text) as { error?: { code?: string; message?: string } };
+      if (payload.error?.message) {
+        throw new ApiError(res.status, payload.error.message, payload.error.code);
+      }
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+    }
     throw new ApiError(res.status, text || `HTTP ${res.status}`);
   }
   const contentType = res.headers?.get?.("content-type") ?? "";
@@ -309,7 +319,12 @@ export async function previewSkillImport(token: string, file: File, base: string
   return request<{
     import_id: string;
     expires_at: string;
-    preview: SkillSummary & { files: Array<{ path: string; bytes: number; sha256: string }> };
+    preview: SkillSummary & {
+      files: Array<{ path: string; bytes: number; sha256: string }>;
+      archive_skill_root: string;
+      ignored_archive_entries: number;
+      unsupported_fields: string[];
+    };
     warning_codes: string[];
   }>(
     `${base}/api/skills/imports`,

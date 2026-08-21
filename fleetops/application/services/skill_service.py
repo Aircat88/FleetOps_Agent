@@ -31,6 +31,20 @@ _WINDOWS_RESERVED = {
     "con", "prn", "aux", "nul", *{f"com{index}" for index in range(1, 10)},
     *{f"lpt{index}" for index in range(1, 10)},
 }
+_IGNORED_SKILL_SCAN_DIRS = {
+    "__MACOSX",
+    "__pycache__",
+    "node_modules",
+    ".git",
+    ".github",
+    ".idea",
+    ".vscode",
+}
+_ACCEPTED_ZIP_CONTENT_TYPES = {
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/octet-stream",
+}
 
 
 class SkillServiceError(ValueError):
@@ -44,12 +58,11 @@ class SkillServiceError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class SkillLimits:
-    max_archive_bytes: int = 32 * 1024 * 1024
-    max_file_count: int = 512
-    max_file_bytes: int = 4 * 1024 * 1024
-    max_total_bytes: int = 32 * 1024 * 1024
-    max_compression_ratio: int = 100
-    max_skill_markdown_bytes: int = 256 * 1024
+    max_archive_bytes: int = 128 * 1024 * 1024
+    max_file_count: int = 10_000
+    max_file_bytes: int = 512 * 1024 * 1024
+    max_total_bytes: int = 512 * 1024 * 1024
+    max_skill_markdown_bytes: int = 1024 * 1024
     staging_ttl_seconds: int = 1_800
 
 
@@ -241,15 +254,24 @@ class SkillService:
     def _preflight_sync(
         self, archive: bytes, filename: str, content_type: str | None, import_id: str
     ) -> dict[str, Any]:
-        if content_type != "application/zip" or not filename.lower().endswith(".zip"):
-            raise SkillServiceError("invalid_content_type", "Only .zip application/zip uploads are accepted")
+        safe_name = Path(filename).name
+        if (
+            content_type not in _ACCEPTED_ZIP_CONTENT_TYPES
+            or not filename.lower().endswith(".zip")
+            or filename != safe_name
+            or len(filename) > 255
+        ):
+            raise SkillServiceError("invalid_content_type", "Only local .zip uploads are accepted")
         if len(archive) > self._limits.max_archive_bytes:
-            raise SkillServiceError("archive_too_large", "Archive exceeds the configured size limit")
-        if not archive.startswith(b"PK\x03\x04") and not archive.startswith(b"PK\x05\x06"):
+            raise SkillServiceError(
+                "archive_too_large",
+                f"ZIP request exceeds {self._limits.max_archive_bytes // 1024 // 1024} MiB",
+            )
+        if not zipfile.is_zipfile(io.BytesIO(archive)):
             raise SkillServiceError("invalid_content_type", "Archive is not a valid ZIP file")
         with zipfile.ZipFile(io.BytesIO(archive)) as source:
             members = self._validate_members(source.infolist())
-            normalized = self._normalize_package_shape(members)
+            normalized, skill_root, ignored_count = self._normalize_package_shape(members)
             stage = self._staging_root / import_id
             self._remove_staging(import_id)
             package_root = stage / "package"
@@ -265,11 +287,20 @@ class SkillService:
             source_text = markdown.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise SkillServiceError("skill_markdown_invalid_encoding", "SKILL.md must be UTF-8") from exc
-        manifest, body, warnings = _parse_manifest(source_text, self._display_root_name(filename))
+        fallback_name = (
+            PurePosixPath(skill_root).name
+            if skill_root else self._display_root_name(filename)
+        )
+        manifest, body, warnings = _parse_manifest(source_text, fallback_name)
         if not body.strip():
             raise SkillServiceError("skill_markdown_missing", "SKILL.md must contain non-empty Markdown")
         content_sha256 = _package_digest(files)
         skill_id = f"sk_{content_sha256}"
+        package_warnings = list(warnings)
+        if skill_root:
+            package_warnings.append("skill_archive_nested_root")
+        if ignored_count:
+            package_warnings.append("skill_archive_ignored_entries")
         package = {
             "skill_id": skill_id,
             "content_sha256": content_sha256,
@@ -277,16 +308,22 @@ class SkillService:
             "description": manifest["description"],
             "version": manifest["version"],
             "manifest": manifest["raw_metadata"],
-            "metadata_warning_codes": warnings,
+            "metadata_warning_codes": package_warnings,
             "files": files,
             "requirements": _requirements(manifest["raw_metadata"]),
             "source_type": SOURCE_TYPE,
             "publisher_status": "本地导入，未验证发布者",
+            "archive_skill_root": skill_root or ".",
+            "ignored_archive_entries": ignored_count,
+            "unsupported_fields": sorted(
+                key for key in manifest["raw_metadata"]
+                if key in {"allowed-tools", "always", "install", "slash"}
+            ),
         }
         return {
             "archive_sha256": hashlib.sha256(archive).hexdigest(),
             "preview": package,
-            "warning_codes": warnings,
+            "warning_codes": package_warnings,
         }
 
     def _validate_members(self, infos: list[zipfile.ZipInfo]) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
@@ -311,33 +348,74 @@ class SkillService:
             if not is_directory:
                 file_count += 1
                 total += info.file_size
-                if (
-                    file_count > self._limits.max_file_count
-                    or info.file_size > self._limits.max_file_bytes
-                    or total > self._limits.max_total_bytes
-                    or info.file_size / max(info.compress_size, 1) > self._limits.max_compression_ratio
-                ):
-                    raise SkillServiceError("zip_limit_exceeded", "Archive exceeds configured extraction limits")
+                if file_count > self._limits.max_file_count:
+                    raise SkillServiceError(
+                        "zip_limit_exceeded",
+                        f"ZIP contains more than {self._limits.max_file_count} files",
+                    )
+                if info.file_size > self._limits.max_file_bytes:
+                    raise SkillServiceError(
+                        "zip_limit_exceeded",
+                        f"A ZIP entry exceeds {self._limits.max_file_bytes // 1024 // 1024} MiB",
+                    )
+                if total > self._limits.max_total_bytes:
+                    raise SkillServiceError(
+                        "zip_limit_exceeded",
+                        f"Extracted ZIP content exceeds {self._limits.max_total_bytes // 1024 // 1024} MiB",
+                    )
             result.append((info, path))
         return result
 
     @staticmethod
     def _normalize_package_shape(
         members: list[tuple[zipfile.ZipInfo, PurePosixPath]]
-    ) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
+    ) -> tuple[list[tuple[zipfile.ZipInfo, PurePosixPath]], str, int]:
         files = [path for info, path in members if not (info.is_dir() or info.filename.endswith("/"))]
-        skill_paths = [path for path in files if path.name == "SKILL.md"]
+        skill_paths = [
+            path for path in files
+            if path.name == "SKILL.md"
+            and not any(
+                part.startswith(".") or part in _IGNORED_SKILL_SCAN_DIRS
+                for part in path.parts[:-1]
+            )
+        ]
         if not skill_paths:
             raise SkillServiceError("skill_markdown_missing", "Package must include SKILL.md")
-        if len(skill_paths) != 1:
-            raise SkillServiceError("skill_root_invalid", "Package may contain only one SKILL.md")
-        direct = skill_paths[0]
-        if len(direct.parts) == 1:
-            return members
-        wrapper = direct.parts[0]
-        if len(direct.parts) != 2 or any(path.parts[0] != wrapper for _, path in members):
-            raise SkillServiceError("skill_root_invalid", "Package must have a direct root or one wrapper directory")
-        return [(info, PurePosixPath(*path.parts[1:])) for info, path in members if len(path.parts) > 1]
+        direct = next((path for path in skill_paths if len(path.parts) == 1), None)
+        if direct is not None:
+            return members, "", 0
+        roots = sorted(
+            (PurePosixPath(*path.parts[:-1]) for path in skill_paths),
+            key=lambda path: (len(path.parts), path.as_posix().casefold()),
+        )
+        topmost: list[PurePosixPath] = []
+        for candidate in roots:
+            if any(
+                candidate.parts[:len(parent.parts)] == parent.parts
+                for parent in topmost
+            ):
+                continue
+            topmost.append(candidate)
+        if len(topmost) != 1:
+            raise SkillServiceError(
+                "skill_root_ambiguous",
+                "ZIP contains multiple Skill roots; import one Skill per ZIP",
+            )
+        root = topmost[0]
+        selected: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
+        selected_file_count = 0
+        for info, path in members:
+            if path.parts[:len(root.parts)] != root.parts:
+                continue
+            remainder = path.parts[len(root.parts):]
+            if not remainder:
+                continue
+            relative = PurePosixPath(*remainder)
+            selected.append((info, relative))
+            if not (info.is_dir() or info.filename.endswith("/")):
+                selected_file_count += 1
+        ignored_count = max(0, len(files) - selected_file_count)
+        return selected, root.as_posix(), ignored_count
 
     def _extract_members(
         self,
@@ -721,6 +799,7 @@ def _normalize_zip_path(value: str) -> PurePosixPath:
 
 
 def _parse_manifest(source: str, fallback_name: str, *, permit_empty: bool = False) -> tuple[dict[str, Any], str, tuple[str, ...]]:
+    source = source.removeprefix("\ufeff")
     metadata: dict[str, Any] = {}
     body = source
     warnings: tuple[str, ...] = ()
@@ -745,6 +824,8 @@ def _parse_manifest(source: str, fallback_name: str, *, permit_empty: bool = Fal
     description = _optional_text(metadata.get("description")) or _first_heading(body) or "No description declared."
     description = _bounded_display(description, 1024)
     version = _optional_text(metadata.get("version"))
+    if version is None and isinstance(metadata.get("metadata"), dict):
+        version = _optional_text(metadata["metadata"].get("version"))
     if version is not None:
         version = _bounded_display(version, 64)
     if not permit_empty and not source.strip():

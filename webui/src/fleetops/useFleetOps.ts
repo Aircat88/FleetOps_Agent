@@ -306,7 +306,6 @@ export function useFleetOps() {
       socket.onopen = () => {
         retryRef.current = 0;
         setConnection("connected");
-        if (activeIdRef.current) socket.send(JSON.stringify({ type: "attach", session_id: activeIdRef.current }));
       };
       socket.onmessage = (event) => {
         try {
@@ -322,7 +321,7 @@ export function useFleetOps() {
         reconnectRef.current = window.setTimeout(() => void connect(), retryDelay(retryRef.current));
       };
       socket.onerror = () => socket.close();
-      await Promise.all([
+      const [listedSessions] = await Promise.all([
         refreshSessions(),
         api.workspaces().then(setWorkspaces),
         api.settings().then(setSettings),
@@ -330,6 +329,13 @@ export function useFleetOps() {
           ? api.commands().then(setCommands)
           : Promise.resolve(setCommands([])),
       ]);
+      const activeId = activeIdRef.current;
+      const active = listedSessions.find((item) => item.session_id === activeId);
+      if (activeId && active?.status === "expired") {
+        replaceThread(await api.thread(activeId));
+      } else if (activeId && active && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "attach", session_id: activeId }));
+      }
       setError(null);
     } catch (reason) {
       const failedSocket = socketRef.current;
@@ -340,7 +346,7 @@ export function useFleetOps() {
       retryRef.current += 1;
       reconnectRef.current = window.setTimeout(() => void connect(), retryDelay(retryRef.current));
     }
-  }, [api, handleFrame, refreshSessions]);
+  }, [api, handleFrame, refreshSessions, replaceThread]);
 
   useEffect(() => {
     void connect();
@@ -375,8 +381,15 @@ export function useFleetOps() {
     setActiveId(sessionId);
     setDraftWorkspaceScope(null);
     setError(null);
+    const session = sessions.find((item) => item.session_id === sessionId);
+    if (session?.status === "expired") {
+      void api.thread(sessionId)
+        .then(replaceThread)
+        .catch((reason) => setError(errorMessage(reason, "无法读取历史 Session")));
+      return;
+    }
     send({ type: "attach", session_id: sessionId });
-  }, [creatingSession, send, setActiveId]);
+  }, [api, creatingSession, replaceThread, send, sessions, setActiveId]);
 
   const cancel = useCallback(() => {
     if (activeIdRef.current) send({ type: "stop", session_id: activeIdRef.current });
@@ -409,6 +422,10 @@ export function useFleetOps() {
       }
       return sent;
     }
+    if (session.status === "expired") {
+      setError("该 Session 已过期，只能查看历史；请点击“基于历史继续”创建新的安全 Session。");
+      return false;
+    }
     const sent = send({
       type: "message", session_id: session.session_id, text: trimmed, revision: session.revision,
       ...(selectedSkillIds.length ? { selected_skill_ids: selectedSkillIds } : {}),
@@ -426,6 +443,21 @@ export function useFleetOps() {
     }
     return sent;
   }, [cancel, creatingSession, draftWorkspaceScope, newChat, preferredModelId, send, sessions]);
+
+  const continueFromHistory = useCallback(async (sessionId: string) => {
+    try {
+      const session = await api.continueSession(sessionId);
+      setSessions((current) => upsertSession(current, session));
+      setActiveId(session.session_id);
+      setDraftWorkspaceScope(null);
+      setError(null);
+      send({ type: "attach", session_id: session.session_id });
+      return session.session_id;
+    } catch (reason) {
+      setError(errorMessage(reason, "无法基于历史创建新的 Session"));
+      return null;
+    }
+  }, [api, send, setActiveId]);
 
   const setDraftScope = useCallback((scope: WorkspaceScopePayload) => {
     setDraftWorkspaceScope(scope);
@@ -520,9 +552,13 @@ export function useFleetOps() {
     });
     if (activeIdRef.current === session.session_id) {
       setActiveId(next?.session_id ?? null);
-      if (next) send({ type: "attach", session_id: next.session_id });
+      if (next?.status === "expired") {
+        void api.thread(next.session_id).then(replaceThread);
+      } else if (next) {
+        send({ type: "attach", session_id: next.session_id });
+      }
     }
-  }, [api, refreshSessions, send, setActiveId]);
+  }, [api, refreshSessions, replaceThread, send, setActiveId]);
 
   const loadSessionInfo = useCallback((sessionId: string) => api.sessionInfo(sessionId), [api]);
   const loadRunSkills = useCallback((runId: string) => api.runSkills(runId), [api]);
@@ -534,7 +570,7 @@ export function useFleetOps() {
     commands, sessions, activeSession, ...activeView, error, workspaces, settings,
     draftWorkspaceScope, creatingSession,
     preferredModelId, selectModel,
-    newChat, attach, submit, cancel, reply, setScope, setDraftScope, loadOlder, closeSession, loadSessionInfo, loadRunSkills,
+    newChat, attach, submit, continueFromHistory, cancel, reply, setScope, setDraftScope, loadOlder, closeSession, loadSessionInfo, loadRunSkills,
     clearError: () => setError(null),
   };
 }

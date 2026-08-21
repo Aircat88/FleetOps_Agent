@@ -276,6 +276,7 @@ export interface ChatSummary {
   updatedAt: string | null;
   title?: string;
   preview: string;
+  status?: "open" | "running" | "closed" | "expired" | "failed" | string;
   /** Unix epoch seconds when this session currently has a turn in flight. */
   runStartedAt?: number | null;
   workspaceScope?: WorkspaceScopePayload | null;
