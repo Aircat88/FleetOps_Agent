@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FleetOpsSession } from "@/fleetops/types";
@@ -7,7 +7,7 @@ const actions = {
   newChat: vi.fn(), attach: vi.fn(), submit: vi.fn(), cancel: vi.fn(),
   reply: vi.fn(), setScope: vi.fn(), loadOlder: vi.fn(), closeSession: vi.fn(), clearError: vi.fn(),
   selectModel: vi.fn(), setDraftScope: vi.fn(), loadSessionInfo: vi.fn(),
-  loadRunSkills: vi.fn(), continueFromHistory: vi.fn(),
+  loadRunSkills: vi.fn(),
 };
 
 const activeSession = {
@@ -120,6 +120,22 @@ describe("FleetOps application surface", () => {
     });
   });
 
+  it("folds and reopens a workspace's conversations from its project name", () => {
+    render(<FleetOpsApp />);
+
+    const project = screen.getByRole("region", { name: "workspace" });
+    const toggle = within(project).getByRole("button", { name: "workspace" });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(project).getByTestId("project-group-content"))
+      .toHaveAttribute("aria-hidden", "true");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
   it.each(["Apps", "Automations"])("keeps %s visible and read-only", (label) => {
     render(<FleetOpsApp />);
     fireEvent.click(screen.getByRole("button", { name: label }));
@@ -139,13 +155,15 @@ describe("FleetOps application surface", () => {
     expect(screen.getByRole("button", { name: "导入 ZIP" })).toBeInTheDocument();
   });
 
-  it("shows expired history read-only and continues into a safe new Session", () => {
+  it("continues an expired history in the same Session", () => {
     Object.assign(activeSession, { status: "expired" });
     render(<FleetOpsApp />);
 
-    expect(screen.getByText("历史会话 · 只读")).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: /message/i })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "基于历史继续" }));
-    expect(actions.continueFromHistory).toHaveBeenCalledWith("session-one");
+    expect(screen.getAllByText("历史").length).toBeGreaterThan(0);
+    const input = screen.getByRole("textbox", { name: /message/i });
+    expect(input).not.toBeDisabled();
+    fireEvent.change(input, { target: { value: "continue from history" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(actions.submit).toHaveBeenCalledWith("continue from history", undefined);
   });
 });

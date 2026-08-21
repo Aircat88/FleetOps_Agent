@@ -7,6 +7,7 @@ import {
 import {
   Archive,
   ArchiveRestore,
+  ChevronRight,
   Folder,
   MoreHorizontal,
   Pencil,
@@ -196,6 +197,7 @@ export const ChatList = memo(function ChatList({
             activeKey,
             collapsedGroups,
           );
+          const projectCollapsed = group.kind === "project" && Boolean(collapsedGroups[group.id]);
           const hiddenInGroup = Math.max(0, group.sessions.length - visibleSessions.length);
           const canToggleFold = group.sessions.length > COLLAPSED_CHATS_VISIBLE_COUNT;
 
@@ -228,8 +230,16 @@ export const ChatList = memo(function ChatList({
               ) : (
                 <ChatsGroupHeader label={group.label} />
               )}
-              {group.kind === "project" && collapsedGroups[group.id] ? null : (
-                <ul className="space-y-0.5">
+              <div
+                data-testid={group.kind === "project" ? "project-group-content" : undefined}
+                aria-hidden={projectCollapsed || undefined}
+                className={cn(
+                  "grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none",
+                  projectCollapsed ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
+                )}
+              >
+                <div className="min-h-0 overflow-hidden">
+                  <ul className="space-y-0.5">
                   {visibleSessions.map((s) => {
                     const active = s.key === activeKey;
                     const fallbackTitle = t("chat.fallbackTitle", {
@@ -377,8 +387,9 @@ export const ChatList = memo(function ChatList({
                       </li>
                     );
                   })}
-                </ul>
-              )}
+                  </ul>
+                </div>
+              </div>
               {foldableChatsGroup && canToggleFold ? (
                 <ChatsFoldFooter
                   folded={foldedChatsGroup}
@@ -441,6 +452,13 @@ function ProjectGroupHeader({
         onClick={onToggle}
         className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-accent/45 hover:text-sidebar-foreground"
       >
+        <ChevronRight
+          className={cn(
+            "h-3.5 w-3.5 shrink-0 transition-transform duration-300 ease-out motion-reduce:transition-none",
+            collapsed ? "rotate-0" : "rotate-90",
+          )}
+          aria-hidden
+        />
         <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
         <span className="min-w-0 flex-1 truncate">{label}</span>
       </button>

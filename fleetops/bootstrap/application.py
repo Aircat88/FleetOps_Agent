@@ -82,7 +82,7 @@ class FleetOpsApplication:
     async def start(self) -> None:
         await self.session_store.initialize()
         await self.skills.initialize()
-        await self.session_store.recover_incomplete_tool_calls()
+        await self.session_store.recover_orphaned_runs()
         await self.session_expiry.start()
 
     async def close(self) -> None:

@@ -71,6 +71,12 @@ class PersistentRunCoordinator:
             started_at=now, completed_at=None,
         )
         existing = await self._store.list_messages(session.session_id)
+        # Construct the context before claiming persistent state. Runtime/spec
+        # incompatibilities are deterministic and must not leave a running Run.
+        context = self._context_factory(
+            actor_id, spec, session.session_id, session.revision + 1, run_id
+        )
+        context.workspace_root = session.workspace_root
         trigger = (
             MessageRecord(
                 message_id=f"m-{uuid4().hex}", session_id=session.session_id,
@@ -91,16 +97,13 @@ class PersistentRunCoordinator:
         ):
             raise RuntimeError("Session already has an active Run or its revision is stale")
         claimed = await self._store.get_session(session.session_id)
-        assert claimed is not None
-        context = self._context_factory(
-            actor_id, spec, session.session_id, claimed.revision, run_id
-        )
-        context.workspace_root = session.workspace_root
-        self._active_runs.register(
-            session.session_id, run_id, actor_id, context.cancellation
-        )
-        history = _llm_messages(existing)
         try:
+            if claimed is None:
+                raise RuntimeError("Claimed Session could not be reloaded")
+            self._active_runs.register(
+                session.session_id, run_id, actor_id, context.cancellation
+            )
+            history = _llm_messages(existing)
             if interaction is not None:
                 state = FleetOpsAgentState(
                     query=query, environment_id=session.environment_id,
@@ -140,31 +143,34 @@ class PersistentRunCoordinator:
             )
             if not await self._store.finish_run(finished):
                 raise RuntimeError("Run terminal state could not be committed")
-            self._active_runs.unregister(session.session_id, run_id)
         except BaseException:
             cancelled = context.cancellation.is_cancelled
-            await self._finalize_run_tool_calls(
-                session.session_id, run_id, preserve_interaction=False
-            )
-            await self._store.finish_run(
-                replace(
-                    run,
-                    status=(
-                        RunStatus.CANCELLED
-                        if cancelled
-                        else RunStatus.INTERRUPTED
-                    ),
-                    completed_at=datetime.now(timezone.utc),
-                    cancel_reason="user_requested" if cancelled else None,
+            try:
+                await self._finalize_run_tool_calls(
+                    session.session_id, run_id, preserve_interaction=False
                 )
-            )
-            if cancelled:
-                await self._append_cancelled_assistant_message(
-                    session.session_id, run_id
+                await self._store.finish_run(
+                    replace(
+                        run,
+                        status=(
+                            RunStatus.CANCELLED
+                            if cancelled
+                            else RunStatus.INTERRUPTED
+                        ),
+                        completed_at=datetime.now(timezone.utc),
+                        cancel_reason="user_requested" if cancelled else None,
+                    )
                 )
-            self._active_runs.unregister(session.session_id, run_id)
-            await self._restore_open_session(session.session_id)
+                if cancelled:
+                    await self._append_cancelled_assistant_message(
+                        session.session_id, run_id
+                    )
+            finally:
+                self._active_runs.unregister(session.session_id, run_id)
+                await self._restore_open_session(session.session_id)
             raise
+
+        self._active_runs.unregister(session.session_id, run_id)
 
         current = await self._store.get_session(session.session_id)
         assert current is not None
@@ -184,6 +190,116 @@ class PersistentRunCoordinator:
         if persisted is None:
             raise RuntimeError("Committed Run could not be reloaded")
         return outcome, updated, _run_presentation(persisted, outcome)
+
+    async def compact(
+        self,
+        session: SessionRecord,
+        *,
+        actor_id: str,
+        spec: RunSpec,
+    ) -> tuple[bool, SessionRecord, RunPresentation]:
+        """Run the existing structured compactor as an explicit Session action."""
+
+        now = datetime.now(timezone.utc)
+        run_id = f"r-{uuid4().hex}"
+        run = RunRecord(
+            run_id=run_id,
+            session_id=session.session_id,
+            trigger="manual_compaction",
+            status=RunStatus.RUNNING,
+            model_id=spec.model_id,
+            agent_snapshot={"id": spec.agent_id, "version": spec.agent_version},
+            workflow_snapshot={"id": spec.workflow_id, "version": spec.workflow_version},
+            prompt_snapshot={"version": spec.prompt_version},
+            toolset_snapshot={"names": spec.tool_names},
+            policy_snapshot={"version": spec.policy_version},
+            started_at=now,
+            completed_at=None,
+        )
+        existing = await self._store.list_messages(session.session_id)
+        context = self._context_factory(
+            actor_id, spec, session.session_id, session.revision + 1, run_id
+        )
+        context.workspace_root = session.workspace_root
+        if not await self._store.claim_run_with_skill_snapshot(
+            run,
+            expected_session_revision=session.revision,
+            user_message=None,
+            workspace_root=session.workspace_root,
+        ):
+            raise RuntimeError("Session already has an active Run or its revision is stale")
+
+        try:
+            self._active_runs.register(
+                session.session_id, run_id, actor_id, context.cancellation
+            )
+            compacted = await self._agent.compact_history(
+                FleetOpsAgentState(
+                    query="",
+                    environment_id=session.environment_id,
+                    messages=_llm_messages(existing),
+                    workspace_root=session.workspace_root,
+                ),
+                context,
+            )
+            budget = context.budget.snapshot()
+            finished = replace(
+                run,
+                status=RunStatus.COMPLETED,
+                completed_at=datetime.now(timezone.utc),
+                llm_calls=budget.llm_calls,
+                tool_calls=budget.tool_calls,
+                input_tokens=context.usage.input_tokens,
+                output_tokens=context.usage.output_tokens,
+                cached_tokens=context.usage.cached_tokens,
+                usage_reported=context.usage.usage_reported,
+                llm_latency_ms=context.usage.llm_latency_ms,
+                tool_latency_ms=context.usage.tool_latency_ms,
+            )
+            if not await self._store.finish_run(finished):
+                raise RuntimeError("Run terminal state could not be committed")
+        except BaseException:
+            try:
+                await self._store.finish_run(
+                    replace(
+                        run,
+                        status=(
+                            RunStatus.CANCELLED
+                            if context.cancellation.is_cancelled
+                            else RunStatus.INTERRUPTED
+                        ),
+                        completed_at=datetime.now(timezone.utc),
+                        cancel_reason=(
+                            "user_requested"
+                            if context.cancellation.is_cancelled
+                            else None
+                        ),
+                    )
+                )
+            finally:
+                self._active_runs.unregister(session.session_id, run_id)
+                await self._restore_open_session(session.session_id)
+            raise
+
+        self._active_runs.unregister(session.session_id, run_id)
+        current = await self._store.get_session(session.session_id)
+        if current is None:
+            raise RuntimeError("Compacted Session could not be reloaded")
+        updated = replace(
+            current,
+            status=SessionStatus.OPEN,
+            phase=SessionPhase.DISCUSSION,
+            revision=current.revision + 1,
+            updated_at=datetime.now(timezone.utc),
+        )
+        if not await self._store.compare_and_set_session(
+            updated, expected_revision=current.revision
+        ):
+            raise RuntimeError("Session completion CAS failed")
+        persisted = await self._store.get_run(run_id)
+        if persisted is None:
+            raise RuntimeError("Committed Run could not be reloaded")
+        return compacted, updated, _completed_run_presentation(persisted)
 
     async def _finalize_run_tool_calls(
         self, session_id: str, run_id: str, *, preserve_interaction: bool
@@ -338,5 +454,28 @@ def _run_presentation(
         input_tokens=run.input_tokens, output_tokens=run.output_tokens,
         cached_tokens=run.cached_tokens, llm_latency_ms=run.llm_latency_ms,
         tool_latency_ms=run.tool_latency_ms, estimated_cost=run.estimated_cost,
+        usage_reported=run.usage_reported,
+    )
+
+
+def _completed_run_presentation(run: RunRecord) -> RunPresentation:
+    duration_ms = (
+        max(0, round((run.completed_at - run.started_at).total_seconds() * 1000))
+        if run.completed_at is not None else None
+    )
+    return RunPresentation(
+        run_id=run.run_id,
+        status="completed",
+        started_at=run.started_at,
+        completed_at=run.completed_at,
+        duration_ms=duration_ms,
+        llm_calls=run.llm_calls,
+        tool_calls=run.tool_calls,
+        input_tokens=run.input_tokens,
+        output_tokens=run.output_tokens,
+        cached_tokens=run.cached_tokens,
+        llm_latency_ms=run.llm_latency_ms,
+        tool_latency_ms=run.tool_latency_ms,
+        estimated_cost=run.estimated_cost,
         usage_reported=run.usage_reported,
     )

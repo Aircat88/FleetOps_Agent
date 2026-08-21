@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { SkillsCatalogSettings } from "@/components/settings/SkillsCatalogSettings";
 import type { FleetOpsCapabilities, FleetOpsSession, SettingsSnapshot } from "@/fleetops/types";
 import { useSkills } from "@/hooks/useSkills";
+import { normalizeWorkspacePath, projectNameFromPath } from "@/lib/workspace";
 
 export function FleetOpsSettingsView({
   initialSection = "overview",
@@ -19,6 +20,7 @@ export function FleetOpsSettingsView({
   settings,
   token,
   session,
+  sessions,
   capabilities,
   theme,
   onToggleTheme,
@@ -30,6 +32,7 @@ export function FleetOpsSettingsView({
   settings: SettingsSnapshot | null;
   token: string;
   session: FleetOpsSession | null;
+  sessions: FleetOpsSession[];
   capabilities: FleetOpsCapabilities;
   theme: "light" | "dark";
   onToggleTheme: () => void;
@@ -37,7 +40,8 @@ export function FleetOpsSettingsView({
   onSectionChange?: (section: SettingsSectionKey) => void;
 }) {
   const [section, setSection] = useState<SettingsSectionKey>(initialSection);
-  const skills = useSkills(token, session?.workspace_root);
+  const skills = useSkills(token);
+  const projectRoots = knownProjectRoots(sessions);
   useEffect(() => setSection(initialSection), [initialSection]);
   const select = (next: SettingsSectionKey) => {
     setSection(next);
@@ -65,6 +69,7 @@ export function FleetOpsSettingsView({
             session={session}
             capabilities={capabilities}
             skills={skills}
+            projectRoots={projectRoots}
             token={token}
             theme={theme}
             onToggleTheme={onToggleTheme}
@@ -75,12 +80,13 @@ export function FleetOpsSettingsView({
   );
 }
 
-function SettingsBody({ section, settings, session, capabilities, skills, token, theme, onToggleTheme }: {
+function SettingsBody({ section, settings, session, capabilities, skills, projectRoots, token, theme, onToggleTheme }: {
   section: SettingsSectionKey;
   settings: SettingsSnapshot | null;
   session: FleetOpsSession | null;
   capabilities: FleetOpsCapabilities;
   skills: import("@/lib/types").SkillSummary[];
+  projectRoots: string[];
   token: string;
   theme: "light" | "dark";
   onToggleTheme: () => void;
@@ -140,7 +146,7 @@ function SettingsBody({ section, settings, session, capabilities, skills, token,
     </SettingsGroup>;
   }
   if (section === "skills") {
-    return <SkillsCatalogSettings skills={skills} token={token} workspaceRoot={session?.workspace_root} />;
+    return <SkillsCatalogSettings skills={skills} token={token} projectRoots={projectRoots} />;
   }
   const supported = section === "browser" ? false
     : section === "voice" ? capabilities.voice_transcription
@@ -164,6 +170,19 @@ function SettingsBody({ section, settings, session, capabilities, skills, token,
     </SettingsGroup>
     <p className="text-xs text-muted-foreground">所有占位控件均为只读，不会发送 nanobot Provider、Channel 或配置请求。</p>
   </div>;
+}
+
+function knownProjectRoots(sessions: FleetOpsSession[]): string[] {
+  const roots = new Map<string, string>();
+  for (const session of sessions) {
+    const root = session.workspace_root?.trim();
+    if (!root) continue;
+    roots.set(normalizeWorkspacePath(root), root);
+  }
+  return Array.from(roots.values()).sort((left, right) => {
+    const byName = projectNameFromPath(left).localeCompare(projectNameFromPath(right), "zh-CN", { numeric: true });
+    return byName || left.localeCompare(right, "zh-CN");
+  });
 }
 
 function ReadOnly({ title, value }: { title: string; value: unknown }) {

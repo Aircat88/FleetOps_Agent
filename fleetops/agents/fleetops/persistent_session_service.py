@@ -16,6 +16,7 @@ from fleetops.agents.fleetops.active_runs import ActiveRunRegistry
 from fleetops.agents.fleetops.run_service import PersistentRunCoordinator
 from fleetops.agents.fleetops.session_schemas import (
     SessionCancelResult,
+    SessionCompactionResult,
     SessionErrorCode,
     SessionMetadata,
     SessionReplayEntry,
@@ -119,10 +120,13 @@ class PersistentFleetOpsSessionService:
             machine_scope=machine_scope,
             model_id=model_id,
         )
-        spec = self._spec(record)
-        outcome, updated, run = await self._runs.execute(
-            record, actor_id=actor_id, spec=spec, query=query
-        )
+        spec = self._resolve_execution_spec(record)
+        try:
+            outcome, updated, run = await self._runs.execute(
+                record, actor_id=actor_id, spec=spec, query=query
+            )
+        except Exception as exc:
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
         return SessionTurnResult(
@@ -149,88 +153,6 @@ class PersistentFleetOpsSessionService:
             mode=mode,
             machine_scope=machine_scope,
             model_id=model_id,
-        )
-        return self._metadata(record)
-
-    async def continue_from_history(
-        self,
-        *,
-        source_session_id: str,
-        actor_id: str,
-    ) -> SessionMetadata:
-        """Create a fresh governed Session from public semantic history only."""
-
-        self._require_accepting()
-        source = await self._require_history(source_session_id, actor_id)
-        spec = self._run_spec_factory(source.environment_id)
-        selected_model = (
-            source.model_id
-            if not self._model_ids or source.model_id in self._model_ids
-            else spec.model_id
-        )
-        workspace = Path(source.workspace_root).resolve()
-        if not workspace.is_dir():
-            workspace = self._workspace
-        now = datetime.now(timezone.utc)
-        record = SessionRecord(
-            session_id=f"s-{token_urlsafe(24)}",
-            actor_id=actor_id,
-            environment_id=source.environment_id,
-            agent_id=spec.agent_id,
-            agent_version=spec.agent_version,
-            workflow_id=spec.workflow_id,
-            workflow_version=spec.workflow_version,
-            prompt_version=spec.prompt_version,
-            model_id=selected_model,
-            tool_names=spec.tool_names,
-            policy_version=spec.policy_version,
-            status=SessionStatus.OPEN,
-            phase=SessionPhase.DISCUSSION,
-            mode=SessionMode.APPROVAL_REQUIRED,
-            workspace_root=str(workspace),
-            machine_scope=(),
-            scope_revision=1,
-            config_revision=1,
-            revision=1,
-            created_at=now,
-            updated_at=now,
-            expires_at=now + self._idle_ttl,
-            usage=SessionUsage(),
-        )
-        source_messages = await self._store.list_messages(source_session_id)
-        copied: list[MessageRecord] = []
-        for source_message in source_messages:
-            if (
-                source_message.role not in {MessageRole.USER, MessageRole.ASSISTANT}
-                or source_message.kind is not MessageKind.TEXT
-                or not source_message.content
-                or (
-                    isinstance(source_message.protocol.get("error"), Mapping)
-                    and source_message.protocol["error"].get("code") == "run_cancelled"
-                )
-            ):
-                continue
-            copied.append(MessageRecord(
-                message_id=f"m-{token_urlsafe(18)}",
-                session_id=record.session_id,
-                run_id=None,
-                sequence=len(copied) + 1,
-                role=source_message.role,
-                kind=MessageKind.TEXT,
-                content=source_message.content,
-                protocol={
-                    "continued_from_session_id": source_session_id,
-                    "continued_from_message_id": source_message.message_id,
-                },
-                coverage_start_message_id=None,
-                coverage_end_message_id=None,
-                tail_start_message_id=None,
-                created_at=now,
-            ))
-        await self._store.create_continued_session(
-            record,
-            source_session_id=source_session_id,
-            messages=tuple(copied),
         )
         return self._metadata(record)
 
@@ -274,10 +196,13 @@ class PersistentFleetOpsSessionService:
         selected_skill_ids: tuple[str, ...] = (),
     ) -> SessionTurnResult:
         self._require_accepting()
-        record = await self._require(session_id, actor_id, expected_revision)
+        record, spec = await self._execution_record(
+            session_id=session_id,
+            actor_id=actor_id,
+            expected_revision=expected_revision,
+        )
         if record.phase is SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.APPROVAL_REQUIRED)
-        spec = self._spec(record)
         try:
             outcome, updated, run = await self._runs.execute(
                 record, actor_id=actor_id, spec=spec, query=user_input,
@@ -289,11 +214,35 @@ class PersistentFleetOpsSessionService:
             if str(exc) == "selected_skill_invalid":
                 raise SessionServiceError(SessionErrorCode.SELECTED_SKILL_INVALID) from exc
             raise
+        except Exception as exc:
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
         return SessionTurnResult(
             session_id=session_id, revision=updated.revision, run_id=run.run_id,
             session_status=SessionStatus.OPEN, response=outcome.state.response, run=run,
+        )
+
+    async def compact_session(
+        self, *, session_id: str, actor_id: str, expected_revision: int
+    ) -> SessionCompactionResult:
+        self._require_accepting()
+        record, spec = await self._execution_record(
+            session_id=session_id,
+            actor_id=actor_id,
+            expected_revision=expected_revision,
+        )
+        if record.phase is SessionPhase.AWAITING_INTERACTION:
+            raise SessionServiceError(SessionErrorCode.APPROVAL_REQUIRED)
+        compacted, updated, run = await self._runs.compact(
+            record, actor_id=actor_id, spec=spec
+        )
+        return SessionCompactionResult(
+            session_id=session_id,
+            revision=updated.revision,
+            run_id=run.run_id,
+            compacted=compacted,
+            run=run,
         )
 
     async def set_mode(
@@ -307,9 +256,6 @@ class PersistentFleetOpsSessionService:
         )
         if not await self._store.compare_and_set_session(updated, expected_revision=record.revision):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        await self._store.revoke_reusable_grants(
-            session_id, revoked_at=updated.updated_at
-        )
         return self._metadata(updated)
 
     async def set_model(
@@ -335,9 +281,6 @@ class PersistentFleetOpsSessionService:
             updated, expected_revision=record.revision
         ):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        await self._store.revoke_reusable_grants(
-            session_id, revoked_at=updated.updated_at
-        )
         return self._metadata(updated)
 
     async def reply_interaction(
@@ -346,7 +289,11 @@ class PersistentFleetOpsSessionService:
         prepared_action_hash: str | None, actor_id: str,
         expected_revision: int,
     ) -> SessionTurnResult:
-        record = await self._require(session_id, actor_id, expected_revision)
+        record, spec = await self._execution_record(
+            session_id=session_id,
+            actor_id=actor_id,
+            expected_revision=expected_revision,
+        )
         if record.phase is not SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.APPROVAL_REQUIRED)
         try:
@@ -390,10 +337,19 @@ class PersistentFleetOpsSessionService:
                 for call in calls
             ):
                 raise SessionServiceError(SessionErrorCode.APPROVAL_MISMATCH) from exc
-        outcome, updated, run = await self._runs.execute(
-            record, actor_id=actor_id, spec=self._spec(record),
-            query=str(response), interaction=decided,
-        )
+        try:
+            outcome, updated, run = await self._runs.execute(
+                record, actor_id=actor_id, spec=spec,
+                query=str(response), interaction=decided,
+            )
+        except ValueError as exc:
+            if "PreparedAction" in str(exc):
+                raise SessionServiceError(
+                    SessionErrorCode.APPROVAL_ACTION_INVALIDATED
+                ) from exc
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
+        except Exception as exc:
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
         return SessionTurnResult(
@@ -415,9 +371,6 @@ class PersistentFleetOpsSessionService:
         )
         if not await self._store.compare_and_set_session(updated, expected_revision=record.revision):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        await self._store.revoke_reusable_grants(
-            session_id, revoked_at=updated.updated_at
-        )
         return self._metadata(updated)
 
     def list_machines(self) -> tuple[dict[str, object], ...]:
@@ -450,9 +403,6 @@ class PersistentFleetOpsSessionService:
             updated, expected_revision=record.revision
         ):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        await self._store.revoke_reusable_grants(
-            session_id, revoked_at=updated.updated_at
-        )
         return self._metadata(updated)
 
     async def get_session(self, *, session_id: str, actor_id: str) -> SessionMetadata:
@@ -493,26 +443,11 @@ class PersistentFleetOpsSessionService:
         artifacts = await self._store.list_artifacts(session_id)
         interaction = (
             await self._store.get_pending_interaction(session_id)
-            if (
-                record.status is not SessionStatus.EXPIRED
-                and record.phase is SessionPhase.AWAITING_INTERACTION
-            ) else None
+            if record.phase is SessionPhase.AWAITING_INTERACTION else None
         )
         replay = await self._session_replay(
             messages, tool_calls, interactions, verification_facts, artifacts, runs
         )
-        if record.status is SessionStatus.EXPIRED:
-            replay = tuple(
-                item.model_copy(update={
-                    "interaction": {
-                        **item.interaction,
-                        "status": "expired",
-                    }
-                })
-                if item.kind == "interaction" and item.interaction is not None
-                else item
-                for item in replay
-            )
         return SessionResumeResult(
             metadata=self._metadata(
                 record, run_ids=tuple(item.run_id for item in runs)
@@ -789,15 +724,49 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.ACTOR_MISMATCH)
         return record
 
-    @staticmethod
-    def _spec(record: SessionRecord) -> RunSpec:
-        return RunSpec(
-            agent_id=record.agent_id, agent_version=record.agent_version,
-            workflow_id=record.workflow_id, workflow_version=record.workflow_version,
-            environment_id=record.environment_id, model_id=record.model_id,
-            tool_names=record.tool_names, prompt_version=record.prompt_version,
-            policy_version=record.policy_version,
-        )
+    def _resolve_execution_spec(self, record: SessionRecord) -> RunSpec:
+        """Resolve current runtime facts; Session snapshots remain audit metadata."""
+
+        spec = self._run_spec_factory(record.environment_id)
+        if self._model_ids and record.model_id not in self._model_ids:
+            raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
+        return replace(spec, model_id=record.model_id)
+
+    async def _execution_record(
+        self,
+        *,
+        session_id: str,
+        actor_id: str,
+        expected_revision: int,
+    ) -> tuple[SessionRecord, RunSpec]:
+        record = await self._store.get_session(session_id)
+        if record is None:
+            raise SessionServiceError(SessionErrorCode.NOT_FOUND)
+        if record.actor_id != actor_id:
+            raise SessionServiceError(SessionErrorCode.ACTOR_MISMATCH)
+        if record.revision != expected_revision:
+            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        if record.status is SessionStatus.CLOSED:
+            raise SessionServiceError(SessionErrorCode.CLOSED)
+
+        # This is deliberately before the reopen CAS: a removed model must not
+        # claim a Run or append a user message merely by opening history.
+        spec = self._resolve_execution_spec(record)
+        if record.status is SessionStatus.EXPIRED:
+            now = datetime.now(timezone.utc)
+            reopened = await self._store.reopen_expired_session(
+                session_id,
+                actor_id=actor_id,
+                expected_revision=expected_revision,
+                now=now,
+                expires_at=now + self._idle_ttl,
+            )
+            if reopened is None:
+                raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+            record = reopened
+        if record.status is not SessionStatus.OPEN:
+            raise SessionServiceError(SessionErrorCode.BUSY)
+        return record, spec
 
     @staticmethod
     def _metadata(

@@ -32,6 +32,12 @@ class MessageFrame(_Frame):
     selected_skill_ids: tuple[str, ...] = ()
 
 
+class CompactFrame(_Frame):
+    type: Literal["compact"]
+    session_id: str = Field(min_length=1, max_length=256)
+    revision: int = Field(ge=1)
+
+
 class StopFrame(_Frame):
     type: Literal["stop"]
     session_id: str = Field(min_length=1, max_length=256)
@@ -68,6 +74,7 @@ InboundFrame = Annotated[
         NewChatFrame,
         AttachFrame,
         MessageFrame,
+        CompactFrame,
         StopFrame,
         InteractionResponseFrame,
         WorkspaceScopeFrame,

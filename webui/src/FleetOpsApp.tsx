@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
-  History,
   MonitorCog,
   X,
 } from "lucide-react";
@@ -30,10 +29,10 @@ import { useFleetOps, type ConnectionState } from "@/fleetops/useFleetOps";
 import { useSkills } from "@/hooks/useSkills";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
 import { deriveTitle } from "@/lib/format";
+import { projectNameFromPath } from "@/lib/workspace";
 import type {
   ChatSummary,
   ConnectionStatus,
-  SlashCommand,
   WorkspaceScopePayload,
   WorkspacesPayload,
 } from "@/lib/types";
@@ -45,6 +44,7 @@ export default function FleetOpsApp() {
   const [view, setView] = useState<View>("chat");
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionKey>("overview");
   const [deleteTarget, setDeleteTarget] = useState<FleetOpsSession | null>(null);
@@ -99,11 +99,16 @@ export default function FleetOpsApp() {
       onTogglePin={() => {}}
       onRequestRename={() => {}}
       onToggleArchive={() => {}}
-      onToggleGroup={() => {}}
+      onToggleGroup={(groupId) => {
+        setCollapsedGroups((current) => ({
+          ...current,
+          [groupId]: !current[groupId],
+        }));
+      }}
       onRequestRenameProject={() => {}}
-      onNewChatInProject={(projectPath, projectName) => {
+      onNewChatInProject={(projectPath) => {
         openView("chat");
-        fleet.newChat(workspaceScopeForProject(projectPath, projectName));
+        fleet.newChat(workspaceScopeForProject(projectPath));
       }}
       onOpenSettings={() => { setSettingsSection("overview"); openView("settings"); }}
       onOpenApps={() => openView("apps")}
@@ -115,6 +120,7 @@ export default function FleetOpsApp() {
       onCollapse={() => setSidebarCollapsed(true)}
       onExpand={() => setSidebarCollapsed(false)}
       collapsed={sidebarCollapsed}
+      collapsedGroups={collapsedGroups}
       runningChatIds={runningIds}
       defaultWorkspacePath={fleet.workspaces?.default_workspace_root}
       connectionStatus={connectionStatus(fleet.connection)}
@@ -182,6 +188,7 @@ export default function FleetOpsApp() {
             initialSection={view === "settings" ? settingsSection : view}
             showSidebar={view === "settings"}
             session={fleet.activeSession}
+            sessions={fleet.sessions}
             settings={fleet.settings}
             token={fleet.bootstrap?.token ?? ""}
             capabilities={fleet.capabilities}
@@ -240,7 +247,7 @@ function FleetOpsThread({
   const workspaceScope = toWorkspaceScope(fleet.activeSession) ?? fleet.draftWorkspaceScope;
   const workspaceControls = toWorkspaceControls(fleet.workspaces, fleet.capabilities.workspace);
   const connected = fleet.connection === "connected";
-  const slashCommands = fleet.commands as SlashCommand[];
+  const slashCommands = fleet.commands;
   const modelProfiles = fleet.bootstrap?.model_profiles ?? [];
   const selectedModelId = fleet.activeSession?.model_id
     ?? fleet.preferredModelId
@@ -253,7 +260,7 @@ function FleetOpsThread({
   const selectedModel = modelProfiles.find((item) => item.profile_id === selectedModelId)
     ?? fleet.bootstrap?.current_model
     ?? null;
-  const historyOnly = fleet.activeSession?.status === "expired";
+  const expiredSession = fleet.activeSession?.status === "expired";
   const composer = (
     <div className="mx-auto w-full max-w-[49.5rem]">
       {fleet.error ? (
@@ -262,17 +269,21 @@ function FleetOpsThread({
           onDismiss={fleet.clearError}
         />
       ) : null}
-      {historyOnly && fleet.activeSession ? (
-        <div className="mb-3 flex flex-col gap-3 rounded-[18px] border border-amber-500/30 bg-amber-500/8 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 gap-2.5">
-            <History className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
-            <div>
-              <p className="text-sm font-medium">历史会话 · 只读</p>
-              <p className="mt-0.5 text-xs leading-5 text-muted-foreground">原消息永久保留；旧授权、审批和运行状态不会恢复。</p>
-            </div>
-          </div>
-          <Button type="button" className="shrink-0 rounded-full" onClick={() => { void fleet.continueFromHistory(fleet.activeSession!.session_id); }}>
-            基于历史继续
+      {fleet.notice ? (
+        <div
+          role="status"
+          className="mb-3 flex items-center justify-between gap-3 rounded-[18px] border border-emerald-500/25 bg-emerald-500/8 px-4 py-2.5 text-sm text-emerald-950 dark:text-emerald-100"
+        >
+          <span>{fleet.notice}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            aria-label="关闭提示"
+            onClick={fleet.clearNotice}
+          >
+            <X className="h-3.5 w-3.5" />
           </Button>
         </div>
       ) : null}
@@ -280,7 +291,8 @@ function FleetOpsThread({
         variant={fleet.messages.length ? "thread" : "hero"}
         onSend={(content, _images, options) => { fleet.submit(content, options?.selectedSkillIds); }}
         onStop={fleet.cancel}
-        disabled={!connected || historyOnly || Boolean(fleet.interaction) || fleet.creatingSession}
+        onCompact={fleet.compact}
+        disabled={!connected || Boolean(fleet.interaction) || fleet.creatingSession}
         isStreaming={fleet.running}
         modelLabel={selectedModel?.label ?? fleet.activeSession?.model_id ?? null}
         modelProvider={selectedModel?.provider_id ?? null}
@@ -295,7 +307,7 @@ function FleetOpsThread({
         }))}
         selectedModelId={selectedModelId}
         onModelSelect={(modelId) => { fleet.selectModel(modelId); }}
-        modelSelectionDisabled={historyOnly || fleet.running || Boolean(fleet.interaction)}
+        modelSelectionDisabled={expiredSession || fleet.running || Boolean(fleet.interaction)}
         allowRemoteProviderLogo={false}
         slashCommands={slashCommands}
         skills={skills}
@@ -303,7 +315,7 @@ function FleetOpsThread({
         workspaceScope={workspaceScope}
         workspaceDefaultScope={defaultWorkspaceScope(fleet.workspaces)}
         workspaceControls={workspaceControls}
-        workspaceScopeDisabled={historyOnly || !fleet.capabilities.workspace}
+        workspaceScopeDisabled={expiredSession || !fleet.capabilities.workspace}
         treatDefaultWorkspaceAsProject
         onWorkspaceScopeChange={(scope) => {
           if (!fleet.activeSession) {
@@ -412,7 +424,7 @@ function toWorkspaceScope(session: FleetOpsSession | null): WorkspaceScopePayloa
   if (!session?.workspace_root) return null;
   return {
     project_path: session.workspace_root,
-    project_name: session.workspace_root.split(/[\\/]/).filter(Boolean).at(-1) ?? session.workspace_root,
+    project_name: projectNameFromPath(session.workspace_root),
     access_mode: session.mode === "full_auto" ? "full" : "restricted",
     restrict_to_workspace: session.mode !== "full_auto",
   };
@@ -422,16 +434,16 @@ function defaultWorkspaceScope(workspaces: WorkspaceSnapshot | null): WorkspaceS
   if (!workspaces?.default_workspace_root) return null;
   return {
     project_path: workspaces.default_workspace_root,
-    project_name: workspaces.default_workspace_root.split(/[\\/]/).filter(Boolean).at(-1),
+    project_name: projectNameFromPath(workspaces.default_workspace_root),
     access_mode: "restricted",
     restrict_to_workspace: true,
   };
 }
 
-function workspaceScopeForProject(projectPath: string, projectName: string): WorkspaceScopePayload {
+function workspaceScopeForProject(projectPath: string): WorkspaceScopePayload {
   return {
     project_path: projectPath,
-    project_name: projectName,
+    project_name: projectNameFromPath(projectPath),
     access_mode: "restricted",
     restrict_to_workspace: true,
   };

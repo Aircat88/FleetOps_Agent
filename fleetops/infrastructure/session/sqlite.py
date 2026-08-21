@@ -43,7 +43,7 @@ from fleetops.agents.fleetops.tool_calls import (
     ToolCallStatus,
     require_tool_call_transition,
 )
-from fleetops.application.services.interaction_service import InteractionRequest
+from fleetops.application.services.interaction_service import InteractionRequest, InteractionStatus
 from fleetops.application.services.prepared_action_service import (
     GovernanceDecision,
     PreparedAction,
@@ -622,69 +622,6 @@ class SQLiteSessionStore:
                 _session_values(record),
             )
 
-    async def create_continued_session(
-        self,
-        record: SessionRecord,
-        *,
-        source_session_id: str,
-        messages: tuple[MessageRecord, ...],
-    ) -> None:
-        await self._write(
-            self._create_continued_session_sync,
-            record,
-            source_session_id,
-            messages,
-        )
-
-    def _create_continued_session_sync(
-        self,
-        record: SessionRecord,
-        source_session_id: str,
-        messages: tuple[MessageRecord, ...],
-    ) -> None:
-        if any(
-            message.session_id != record.session_id
-            or message.run_id is not None
-            or message.role not in {MessageRole.USER, MessageRole.ASSISTANT}
-            or message.kind is not MessageKind.TEXT
-            for message in messages
-        ):
-            raise ValueError("continued Session messages must be public text history")
-        if tuple(message.sequence for message in messages) != tuple(
-            range(1, len(messages) + 1)
-        ):
-            raise ValueError("continued Session message sequences must be contiguous")
-        with self._transaction() as connection:
-            source = connection.execute(
-                "SELECT actor_id, status FROM sessions WHERE session_id=?",
-                (source_session_id,),
-            ).fetchone()
-            if (
-                source is None
-                or source["actor_id"] != record.actor_id
-                or source["status"] == SessionStatus.CLOSED.value
-            ):
-                raise ValueError("source Session is unavailable")
-            connection.execute(
-                "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                _session_values(record),
-            )
-            connection.execute(
-                """INSERT INTO session_continuations(
-                new_session_id, source_session_id, created_at
-                ) VALUES (?,?,?)""",
-                (
-                    record.session_id,
-                    source_session_id,
-                    _dump_datetime(record.created_at),
-                ),
-            )
-            for message in messages:
-                connection.execute(
-                    "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    _message_values(message),
-                )
-
     async def get_session(self, session_id: str) -> SessionRecord | None:
         return await self._read(self._get_session_sync, session_id)
 
@@ -726,6 +663,58 @@ class SQLiteSessionStore:
                 (*_session_values(record)[1:], record.session_id, expected_revision),
             )
             return result.rowcount == 1
+
+    async def reopen_expired_session(
+        self,
+        session_id: str,
+        *,
+        actor_id: str,
+        expected_revision: int,
+        now: datetime,
+        expires_at: datetime,
+    ) -> SessionRecord | None:
+        return await self._write(
+            self._reopen_expired_session_sync,
+            session_id,
+            actor_id,
+            expected_revision,
+            now,
+            expires_at,
+        )
+
+    def _reopen_expired_session_sync(
+        self,
+        session_id: str,
+        actor_id: str,
+        expected_revision: int,
+        now: datetime,
+        expires_at: datetime,
+    ) -> SessionRecord | None:
+        """Reopen an expired conversation without changing its authority facts."""
+
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM sessions WHERE session_id=?", (session_id,)
+            ).fetchone()
+            if (
+                row is None
+                or row["actor_id"] != actor_id
+                or row["status"] != SessionStatus.EXPIRED.value
+                or int(row["revision"]) != expected_revision
+            ):
+                return None
+            result = connection.execute(
+                """UPDATE sessions SET status='open', revision=revision+1,
+                updated_at=?, expires_at=?
+                WHERE session_id=? AND status='expired' AND revision=?""",
+                (_dump_datetime(now), _dump_datetime(expires_at), session_id, expected_revision),
+            )
+            if result.rowcount != 1:
+                raise sqlite3.IntegrityError("expired Session reopen CAS failed")
+            updated = connection.execute(
+                "SELECT * FROM sessions WHERE session_id=?", (session_id,)
+            ).fetchone()
+        return _session_from_row(updated) if updated is not None else None
 
     async def claim_run(self, record: RunRecord, *, expected_session_revision: int) -> bool:
         return await self._write(self._claim_run_sync, record, expected_session_revision)
@@ -2011,30 +2000,32 @@ class SQLiteSessionStore:
                 )
             return updated.rowcount == 1
 
-    async def recover_incomplete_tool_calls(self) -> tuple[ToolCallRecord, ...]:
-        return await self._write(self._recover_incomplete_sync)
+    async def recover_orphaned_runs(self) -> tuple[ToolCallRecord, ...]:
+        """Close work left by a previous process without replaying effects."""
 
-    def _recover_incomplete_sync(self) -> tuple[ToolCallRecord, ...]:
+        return await self._write(self._recover_orphaned_runs_sync)
+
+    async def recover_incomplete_tool_calls(self) -> tuple[ToolCallRecord, ...]:
+        """Compatibility alias for the pre-Phase 8.1.1 store contract."""
+
+        return await self.recover_orphaned_runs()
+
+    def _recover_orphaned_runs_sync(self) -> tuple[ToolCallRecord, ...]:
         recovered: list[ToolCallRecord] = []
         now = datetime.now(timezone.utc)
         with self._transaction() as connection:
             connection.execute(
                 """UPDATE runs SET status='interrupted',completed_at=?,
-                cancel_reason='startup_recovery'
+                cancel_reason='startup_orphan_recovery'
                 WHERE status IN ('pending','running')""",
                 (_dump_datetime(now),),
             )
             rows = connection.execute(
                 """SELECT tc.* FROM tool_calls AS tc
-                JOIN sessions AS s ON s.session_id=tc.session_id
                 LEFT JOIN interactions AS i ON i.interaction_id=tc.interaction_id
                 WHERE tc.status IN ('proposed','preparing','awaiting_interaction','running')
                 AND NOT (
-                    tc.status='awaiting_interaction' AND i.status IN ('pending','approved')
-                )
-                AND NOT (
-                    tc.status='running' AND tc.dispatch_phase='claimed'
-                    AND i.status='approved'
+                    tc.status='awaiting_interaction' AND i.status='pending'
                 )"""
             ).fetchall()
             for row in rows:
@@ -2046,11 +2037,30 @@ class SQLiteSessionStore:
                     and current.effect_kind not in {"none", "read"}
                     else ToolCallStatus.INTERRUPTED
                 )
-                replacement = current.transition(target, now=now)
+                error = {
+                    "code": (
+                        "run_recovered_unknown_effect"
+                        if target is ToolCallStatus.UNKNOWN
+                        else "run_recovered_interrupted"
+                    ),
+                    "category": "internal",
+                    "safe_message": (
+                        "The adapter may have started before the previous process stopped; "
+                        "the action was not replayed."
+                        if target is ToolCallStatus.UNKNOWN
+                        else "The previous process stopped before this Tool call completed; "
+                        "the action was not replayed."
+                    ),
+                    "repair_owner": "runtime",
+                    "retry_policy": "never" if target is ToolCallStatus.UNKNOWN else "after_fact_change",
+                }
+                replacement = current.transition(target, now=now, error=error)
                 connection.execute(
-                    "UPDATE tool_calls SET status=?, completed_at=?, record_revision=? WHERE part_id=?",
+                    """UPDATE tool_calls SET status=?, error_json=?, completed_at=?,
+                    record_revision=? WHERE part_id=?""",
                     (
                         target.value,
+                        _dump_json(error),
                         _dump_datetime(now),
                         replacement.record_revision,
                         current.part_id,
@@ -2063,13 +2073,16 @@ class SQLiteSessionStore:
                     SELECT 1 FROM tool_calls tc
                     JOIN interactions i ON i.interaction_id=tc.interaction_id
                     WHERE tc.session_id=sessions.session_id
-                    AND i.status IN ('pending','approved')
-                    AND (
-                        tc.status='awaiting_interaction'
-                        OR (tc.status='running' AND tc.dispatch_phase='claimed')
-                    )
+                    AND i.status='pending' AND tc.status='awaiting_interaction'
                 ) THEN 'awaiting_interaction' ELSE 'discussion' END,
-                revision=revision+1,updated_at=? WHERE status='running'""",
+                revision=revision+1,updated_at=?
+                WHERE status='running'
+                   OR (status='open' AND phase='awaiting_interaction' AND NOT EXISTS (
+                    SELECT 1 FROM tool_calls tc
+                    JOIN interactions i ON i.interaction_id=tc.interaction_id
+                    WHERE tc.session_id=sessions.session_id
+                    AND i.status='pending' AND tc.status='awaiting_interaction'
+                ))""",
                 (_dump_datetime(now),),
             )
         return tuple(recovered)
@@ -2461,6 +2474,79 @@ class SQLiteSessionStore:
             self._set_skill_enablement_sync, skill_id, scope_kind, scope_key,
             workspace_root, enabled, expected_revision, reason, now,
         )
+
+    async def replace_skill_project_enablements(
+        self, skill_id: str, *, workspace_roots: tuple[str, ...],
+        expected_enablements: tuple[tuple[str, str | None, int], ...],
+        reason: str | None, now: datetime,
+    ) -> tuple[dict[str, Any], ...]:
+        return await self._write(
+            self._replace_skill_project_enablements_sync,
+            skill_id, workspace_roots, expected_enablements, reason, now,
+        )
+
+    def _replace_skill_project_enablements_sync(
+        self, skill_id: str, workspace_roots: tuple[str, ...],
+        expected_enablements: tuple[tuple[str, str | None, int], ...],
+        reason: str | None, now: datetime,
+    ) -> tuple[dict[str, Any], ...]:
+        with self._transaction() as connection:
+            package = connection.execute(
+                "SELECT retired_at FROM skill_packages WHERE skill_id=?", (skill_id,)
+            ).fetchone()
+            if package is None:
+                raise ValueError("skill_missing")
+            if package["retired_at"] is not None and workspace_roots:
+                raise ValueError("skill_retired")
+            rows = connection.execute(
+                """SELECT scope_kind, scope_key, workspace_root, enabled, revision
+                FROM skill_enablements WHERE skill_id=? ORDER BY scope_kind, scope_key""",
+                (skill_id,),
+            ).fetchall()
+            current = tuple(
+                (row["scope_kind"], row["workspace_root"], int(row["revision"]))
+                for row in rows
+            )
+            if current != expected_enablements:
+                raise ValueError("stale_revision")
+            by_key = {(row["scope_kind"], row["scope_key"]): row for row in rows}
+
+            def write(scope_kind: str, scope_key: str, workspace_root: str | None, enabled: bool) -> None:
+                existing = by_key.get((scope_kind, scope_key))
+                if existing is None:
+                    connection.execute(
+                        """INSERT INTO skill_enablements(
+                        skill_id, scope_kind, scope_key, workspace_root, enabled,
+                        revision, updated_at, reason) VALUES (?,?,?,?,?,?,?,?)""",
+                        (skill_id, scope_kind, scope_key, workspace_root, int(enabled),
+                         1, _dump_datetime(now), reason),
+                    )
+                    return
+                if bool(existing["enabled"]) == enabled:
+                    return
+                connection.execute(
+                    """UPDATE skill_enablements SET enabled=?, revision=?, updated_at=?, reason=?
+                    WHERE skill_id=? AND scope_kind=? AND scope_key=? AND revision=?""",
+                    (int(enabled), int(existing["revision"]) + 1, _dump_datetime(now), reason,
+                     skill_id, scope_kind, scope_key, int(existing["revision"])),
+                )
+
+            write("global", "__global__", None, False)
+            selected = {
+                root.casefold() if __import__("os").name == "nt" else root
+                for root in workspace_roots
+            }
+            existing_workspace_keys = {
+                row["scope_key"] for row in rows if row["scope_kind"] == "workspace"
+            }
+            for scope_key in existing_workspace_keys | selected:
+                existing = by_key.get(("workspace", scope_key))
+                root = existing["workspace_root"] if existing is not None else next(
+                    root for root in workspace_roots
+                    if (root.casefold() if __import__("os").name == "nt" else root) == scope_key
+                )
+                write("workspace", scope_key, root, scope_key in selected)
+        return self._skill_enablements_sync(skill_id)
 
     def _set_skill_enablement_sync(
         self, skill_id: str, scope_kind: str, scope_key: str,

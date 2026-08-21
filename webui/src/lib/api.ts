@@ -23,6 +23,7 @@ import type {
   SettingsUpdate,
   SidebarStatePayload,
   SkillDetail,
+  SkillEnablementRevision,
   SkillsPayload,
   SkillSummary,
   SlashCommand,
@@ -368,6 +369,26 @@ export async function updateSkillEnablement(
 ) {
   return request<{ skill_id: string; revision: number }>(
     `${base}/api/skills/${encodeURIComponent(skillId)}/${enabled ? "enable" : "disable"}`,
+    token,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    API_READ_TIMEOUT_MS,
+  );
+}
+
+export async function replaceSkillProjectEnablements(
+  token: string,
+  skillId: string,
+  body: {
+    workspace_roots: string[];
+    expected_enablements: SkillEnablementRevision[];
+  },
+  base: string = "",
+) {
+  return request<{
+    skill_id: string;
+    enablements: Array<SkillEnablementRevision & { enabled: boolean }>;
+  }>(
+    `${base}/api/skills/${encodeURIComponent(skillId)}/project-enablement`,
     token,
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
     API_READ_TIMEOUT_MS,

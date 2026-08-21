@@ -152,7 +152,6 @@ def _edit_definition() -> ToolDefinition:
         {"workspace_root": "D:\\other-workspace"},
         {"effect_class": "read"},
         {"policy_version": "other-policy"},
-        {"config_revision": 2},
         {"session_scope_revision": 2},
         {
             "created_at": datetime(1999, 1, 1, tzinfo=timezone.utc),
@@ -227,7 +226,7 @@ async def test_reusable_grant_requires_an_exact_active_scope(tmp_path, mutation)
 
 
 @pytest.mark.asyncio
-async def test_session_mode_change_revokes_active_reusable_grants(tmp_path):
+async def test_session_mode_change_keeps_active_reusable_grants_for_runtime_revalidation(tmp_path):
     workspace = (tmp_path / "workspace").resolve()
     settings = FleetOpsSettings(
         workspace_root=workspace,
@@ -285,8 +284,8 @@ async def test_session_mode_change_revokes_active_reusable_grants(tmp_path):
         await application.close()
 
     assert snapshot is not None
-    assert snapshot["reusable_grants"][0]["status"] == "revoked"
-    assert snapshot["reusable_grants"][0]["revoked_at"] is not None
+    assert snapshot["reusable_grants"][0]["status"] == "active"
+    assert snapshot["reusable_grants"][0]["revoked_at"] is None
 
 
 @pytest.mark.asyncio
@@ -621,7 +620,7 @@ async def test_approval_audit_failure_never_starts_adapter(
 
 
 @pytest.mark.asyncio
-async def test_startup_preserves_approved_unconsumed_interaction_for_same_call(tmp_path):
+async def test_startup_does_not_replay_an_approved_unconsumed_interaction(tmp_path):
     workspace = (tmp_path / "workspace").resolve()
     workspace.mkdir(parents=True)
     payload = b"release\n"
@@ -682,14 +681,14 @@ async def test_startup_preserves_approved_unconsumed_interaction_for_same_call(t
     finally:
         await application.close()
 
-    assert resumed.interaction_request is not None
-    assert resumed.interaction_request.status.value == "approved"
-    assert calls[0].status is ToolCallStatus.AWAITING_INTERACTION
+    assert resumed.interaction_request is None
+    assert resumed.metadata.phase == "discussion"
+    assert calls[0].status is ToolCallStatus.INTERRUPTED
     assert calls[0].dispatch_phase.value == "not_claimed"
 
 
 @pytest.mark.asyncio
-async def test_restart_reuses_consumed_claim_without_second_authorization(tmp_path):
+async def test_restart_does_not_replay_a_claimed_authorization(tmp_path):
     class CancelOnStartedAudit:
         async def append(self, record):
             event = record.event.value if hasattr(record.event, "value") else record.event
@@ -757,44 +756,19 @@ async def test_restart_reuses_consumed_claim_without_second_authorization(tmp_pa
         resumed = await application.sessions.resume_session(
             session_id=proposed.session_id, actor_id="fleetops-console"
         )
-        assert resumed.interaction_request is not None
-        assert resumed.interaction_request.status.value == "approved"
         recovered = (await application.session_store.list_tool_calls(proposed.session_id))[0]
-        assert recovered.status is ToolCallStatus.RUNNING
+        assert recovered.status is ToolCallStatus.INTERRUPTED
         assert recovered.dispatch_token == original_dispatch_token
-        application.runtime.tools._audit = ToolAudit(
-            MemoryAuditPort(fail_on_event="started")
-        )
-        metadata = await application.sessions.get_session(
-            session_id=proposed.session_id, actor_id="fleetops-console"
-        )
-        completed = await application.sessions.reply_interaction(
-            session_id=proposed.session_id,
-            interaction_id=request.interaction_id,
-            interaction_revision=request.record_revision,
-            response={"decision": "approve_once"},
-            prepared_action_hash=request.prepared_action_hash,
-            actor_id="fleetops-console",
-            expected_revision=metadata.revision,
-        )
-        final_call = (await application.session_store.list_tool_calls(proposed.session_id))[0]
-        snapshot = await application.session_store.export_session_snapshot(
-            proposed.session_id
-        )
     finally:
         await application.close()
 
-    assert completed.response.status is FleetOpsResponseStatus.UNABLE_TO_COMPLETE
-    assert final_call.status is ToolCallStatus.FAILED
-    assert final_call.dispatch_phase.value == "claimed"
-    assert final_call.dispatch_token == original_dispatch_token
-    assert final_call.error["code"] == "execution_started_audit_failed"
-    assert snapshot is not None
-    assert snapshot["authorizations"][0]["status"] == "consumed"
+    assert resumed.interaction_request is None
+    assert resumed.metadata.phase == "discussion"
+    assert recovered.error["code"] == "run_recovered_interrupted"
 
 
 @pytest.mark.asyncio
-async def test_session_approval_recovers_after_grant_persistence_before_dispatch(tmp_path):
+async def test_restart_keeps_grant_but_does_not_replay_approved_action(tmp_path):
     class CancelOnGrantStore:
         def __init__(self, store):
             self._store = store
@@ -857,30 +831,18 @@ async def test_session_approval_recovers_after_grant_persistence_before_dispatch
 
         application = build_fleetops_application(llm, application_settings=settings)
         await application.start()
-        metadata = await application.sessions.get_session(
-            session_id=proposed.session_id, actor_id="fleetops-console"
-        )
-        completed = await application.sessions.reply_interaction(
-            session_id=proposed.session_id,
-            interaction_id=request.interaction_id,
-            interaction_revision=request.record_revision,
-            response={"decision": "approve_for_session"},
-            prepared_action_hash=request.prepared_action_hash,
-            actor_id="fleetops-console",
-            expected_revision=metadata.revision,
-        )
         snapshot = await application.session_store.export_session_snapshot(
             proposed.session_id
         )
+        calls = await application.session_store.list_tool_calls(proposed.session_id)
     finally:
         await application.close()
 
-    assert completed.response.status is FleetOpsResponseStatus.ANSWERED
-    assert (workspace / "test01.md").read_bytes() == b"after\n"
+    assert calls[0].status is ToolCallStatus.INTERRUPTED
+    assert (workspace / "test01.md").read_bytes() == b"before\n"
     assert snapshot is not None
     assert len(snapshot["reusable_grants"]) == 1
-    assert len(snapshot["authorizations"]) == 1
-    assert snapshot["authorizations"][0]["status"] == "consumed"
+    assert snapshot["reusable_grants"][0]["status"] == "active"
 
 
 @pytest.mark.asyncio

@@ -30,5 +30,4 @@ class SessionRecoveryService:
 
     async def recover(self) -> tuple[ToolCallRecord, ...]:
         await self._store.initialize()
-        recover = getattr(self._store, "recover_incomplete_tool_calls")
-        return await recover()
+        return await self._store.recover_orphaned_runs()

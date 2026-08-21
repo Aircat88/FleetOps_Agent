@@ -371,9 +371,8 @@ class ToolRuntime:
         session = await self._persistence.get_session(request.session_id)
         if session is None or (
             session.scope_revision != action.session_scope_revision
-            or session.config_revision != action.config_revision
             or session.workspace_root != action.workspace_root
-            or session.policy_version != action.policy_snapshot.policy_version
+            or run.spec.policy_version != action.policy_snapshot.policy_version
         ):
             raise ValueError("PreparedAction Session snapshot changed")
         registration = self._registry.resolve(action.tool_name)

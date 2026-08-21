@@ -91,8 +91,10 @@ class FleetOpsSessionToolAuthorizer:
                 and grant.machine_scope == tuple(sorted(target_ids))
                 and grant.identity_refs == tuple(sorted(identity_refs))
                 and grant.effect_class == (effect_class or definition.effect_kind.value)
-                and grant.policy_version == policy_version == session.policy_version
-                and grant.config_revision == session.config_revision
+                # Session policy/config snapshots are historical metadata.
+                # A reusable grant is checked against the policy passed by the
+                # currently running runtime and its true scope binding only.
+                and grant.policy_version == policy_version
                 and grant.session_scope_revision == session.scope_revision
             ):
                 return grant.grant_id

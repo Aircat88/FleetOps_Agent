@@ -20,12 +20,13 @@ class SessionErrorCode(StrEnum):
     CLOSED = "session_closed"
     EXPIRED = "session_expired"
     STATE_MISSING = "session_state_missing"
-    RUN_FAILED = "session_run_failed"
+    RUN_FAILED = "run_failed"
     APPROVAL_REQUIRED = "session_approval_required"
     APPROVAL_MISMATCH = "session_approval_mismatch"
     UNAVAILABLE = "application_shutting_down"
     NO_ACTIVE_RUN = "no_active_run"
     MODEL_UNAVAILABLE = "session_model_unavailable"
+    APPROVAL_ACTION_INVALIDATED = "approval_action_invalidated"
     SELECTED_SKILL_INVALID = "selected_skill_invalid"
     SELECTED_SKILL_LIMIT_EXCEEDED = "selected_skill_limit_exceeded"
 
@@ -39,12 +40,13 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.CLOSED: "Session is closed",
     SessionErrorCode.EXPIRED: "Session has expired",
     SessionErrorCode.STATE_MISSING: "Session state is unavailable",
-    SessionErrorCode.RUN_FAILED: "Session run failed",
+    SessionErrorCode.RUN_FAILED: "This run did not complete; the Session is ready to continue",
     SessionErrorCode.APPROVAL_REQUIRED: "Session is waiting for typed approval",
     SessionErrorCode.APPROVAL_MISMATCH: "Approval does not match the pending action plan",
     SessionErrorCode.UNAVAILABLE: "Application is shutting down",
     SessionErrorCode.NO_ACTIVE_RUN: "Session has no active run",
     SessionErrorCode.MODEL_UNAVAILABLE: "Requested model is unavailable",
+    SessionErrorCode.APPROVAL_ACTION_INVALIDATED: "The action, target, Tool, or policy changed; prepare and approve it again",
     SessionErrorCode.SELECTED_SKILL_INVALID: "Selected Skill is not available in this workspace",
     SessionErrorCode.SELECTED_SKILL_LIMIT_EXCEEDED: "At most five Skills can be selected per message",
 }
@@ -85,6 +87,18 @@ class SessionTurnResult(BaseModel):
     run_id: str = Field(min_length=1)
     session_status: SessionStatus
     response: FleetOpsResponse
+    run: RunPresentation
+
+
+class SessionCompactionResult(BaseModel):
+    """Result of an explicit context-compaction Run."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    session_id: str = Field(min_length=1)
+    revision: int = Field(ge=1)
+    run_id: str = Field(min_length=1)
+    compacted: bool
     run: RunPresentation
 
 

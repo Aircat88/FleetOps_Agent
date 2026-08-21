@@ -189,6 +189,7 @@ interface ThreadComposerProps {
   mcpPresets?: McpPresetInfo[];
   skills?: SkillSummary[];
   onStop?: () => void;
+  onCompact?: () => void;
   onTranscribeAudio?: (dataUrl: string, options?: { durationMs?: number }) => Promise<string>;
   /** Unix seconds from server; turn elapsed timer above input while set. */
   runStartedAt?: number | null;
@@ -827,6 +828,7 @@ export function ThreadComposer({
   mcpPresets = [],
   skills = [],
   onStop,
+  onCompact,
   onTranscribeAudio,
   runStartedAt = null,
   goalState,
@@ -1005,13 +1007,25 @@ export function ThreadComposer({
     if (disabled || slashMenuDismissed) return null;
     const caret = Math.min(Math.max(cursorPosition, 0), value.length);
     const beforeCaret = value.slice(0, caret);
-    const match = /\$([A-Za-z0-9_-]*)$/i.exec(beforeCaret);
+    const dollarMatch = /\$([A-Za-z0-9_-]*)$/i.exec(beforeCaret);
+    if (dollarMatch) {
+      return {
+        end: caret,
+        start: dollarMatch.index,
+        text: dollarMatch[1].toLowerCase(),
+      };
+    }
+    const slashMatch = /^\/skills?\s+([A-Za-z0-9_-]*)$/i.exec(beforeCaret);
+    if (!slashMatch) return null;
+    return { end: caret, start: 0, text: slashMatch[1].toLowerCase() };
+  }, [cursorPosition, disabled, slashMenuDismissed, value]);
+
+  const modelQuery = useMemo(() => {
+    if (disabled || slashMenuDismissed) return null;
+    const caret = Math.min(Math.max(cursorPosition, 0), value.length);
+    const match = /^\/model\s+([^\s]*)$/i.exec(value.slice(0, caret));
     if (!match) return null;
-    return {
-      end: caret,
-      start: match.index,
-      text: match[1].toLowerCase(),
-    };
+    return { text: match[1].toLowerCase() };
   }, [cursorPosition, disabled, slashMenuDismissed, value]);
 
   const visibleSlashCommands = useMemo(() => {
@@ -1048,6 +1062,24 @@ export function ThreadComposer({
             recent: recentSlashCommands.includes(command),
           };
         })
+        .slice(0, 8);
+    }
+    if (modelQuery !== null) {
+      return modelOptions
+        .filter((model) => [
+          model.id,
+          model.label,
+          model.provider,
+          model.providerLabel,
+        ].join(" ").toLowerCase().includes(modelQuery.text))
+        .map((model) => ({
+          command: `/model ${model.id}`,
+          title: model.label,
+          description: model.providerLabel || model.provider,
+          detail: model.providerLabel || model.provider,
+          icon: "brain",
+          recent: recentSlashCommands.includes(`/model ${model.id}`),
+        }))
         .slice(0, 8);
     }
     if (slashQuery === null) return [];
@@ -1123,9 +1155,9 @@ export function ThreadComposer({
 
     return withDetails
       .slice(0, 8);
-  }, [goalState?.active, isStreaming, modelLabel, recentSlashCommands, skills, skillQuery, slashQuery, t, visibleSlashCommands]);
+  }, [goalState?.active, isStreaming, modelLabel, modelOptions, modelQuery, recentSlashCommands, skills, skillQuery, slashQuery, t, visibleSlashCommands]);
 
-  const showSlashMenu = filteredSlashCommands.length > 0;
+  const showSlashMenu = filteredSlashCommands.length > 0 || skillQuery !== null;
   const cliAppMention = useMemo<CliAppMentionQuery | null>(() => {
     if (disabled || cliAppMenuDismissed) return null;
     const caret = Math.min(Math.max(cursorPosition, 0), value.length);
@@ -1387,6 +1419,31 @@ export function ThreadComposer({
       setRecentSlashCommands(nextRecents);
       storeSlashRecents(nextRecents);
 
+      if (command.command === "/compact" && onCompact) {
+        onCompact();
+        setValue("");
+        setSlashMenuDismissed(true);
+        setCliAppMenuDismissed(false);
+        setInlineError(null);
+        resizeTextarea();
+        return;
+      }
+
+      if (modelQuery !== null) {
+        const chosenModel = modelOptions.find(
+          (model) => command.command === `/model ${model.id}`,
+        );
+        if (chosenModel) {
+          onModelSelect?.(chosenModel.id);
+          setValue("");
+          setSlashMenuDismissed(true);
+          setCliAppMenuDismissed(false);
+          setInlineError(null);
+          resizeTextarea();
+          return;
+        }
+      }
+
       if (skillQuery !== null) {
         const chosenSkill = skills.find((skill) => `$${skill.display_name}` === command.command);
         if (chosenSkill) {
@@ -1402,7 +1459,7 @@ export function ThreadComposer({
         }
         const prefix = value.slice(0, skillQuery.start);
         const suffix = value.slice(skillQuery.end);
-        const inserted = suffix.startsWith(" ") || /\s$/.test(prefix) ? "" : " ";
+        const inserted = !prefix || suffix.startsWith(" ") || /\s$/.test(prefix) ? "" : " ";
         const next = `${prefix}${inserted}${suffix}`;
         const nextCursor = skillQuery.start + inserted.length;
         setValue(next);
@@ -1413,15 +1470,31 @@ export function ThreadComposer({
           el.focus();
           el.setSelectionRange(nextCursor, nextCursor);
         });
+      } else if (command.command === "/skill" || command.command === "/skills") {
+        const next = "/skill ";
+        setValue(next);
+        setCursorPosition(next.length);
+        requestAnimationFrame(() => {
+          textareaRef.current?.setSelectionRange(next.length, next.length);
+        });
       } else {
-        setValue(command.argHint ? `${command.command} ` : command.command);
+        const next = command.argHint ? `${command.command} ` : command.command;
+        setValue(next);
+        setCursorPosition(next.length);
+        requestAnimationFrame(() => {
+          textareaRef.current?.setSelectionRange(next.length, next.length);
+        });
       }
-      setSlashMenuDismissed(true);
+      setSlashMenuDismissed(
+        command.command !== "/skill"
+        && command.command !== "/skills"
+        && command.command !== "/model",
+      );
       setCliAppMenuDismissed(false);
       setInlineError(null);
       resizeTextarea();
     },
-    [isStreaming, onStop, recentSlashCommands, resizeTextarea, selectedSkills, skillQuery, skills, value],
+    [isStreaming, modelOptions, modelQuery, onCompact, onModelSelect, onStop, recentSlashCommands, resizeTextarea, selectedSkills, skillQuery, skills, value],
   );
 
   const chooseMentionCandidate = useCallback(
@@ -1579,6 +1652,39 @@ export function ThreadComposer({
     if (!canSend) return;
     const trimmed = value.trim();
     const content = trimmed;
+    if (trimmed === "/compact" && onCompact) {
+      onCompact();
+      setQueuedPrompts([]);
+      clear();
+      clearComposerText();
+      return;
+    }
+    if (trimmed === "/skill" || trimmed === "/skills") {
+      const next = "/skill ";
+      setValue(next);
+      setCursorPosition(next.length);
+      setSlashMenuDismissed(false);
+      setCliAppMenuDismissed(false);
+      requestAnimationFrame(() => {
+        textareaRef.current?.setSelectionRange(next.length, next.length);
+      });
+      resizeTextarea();
+      return;
+    }
+    const modelArgument = /^\/model\s+(.+)$/i.exec(trimmed)?.[1].trim().toLowerCase();
+    if (modelArgument) {
+      const selectedModel = modelOptions.find((model) => [model.id, model.label]
+        .some((value) => value.toLowerCase() === modelArgument));
+      if (!selectedModel) {
+        setInlineError("未找到该模型，请从候选列表中选择。");
+        return;
+      }
+      onModelSelect?.(selectedModel.id);
+      setQueuedPrompts([]);
+      clear();
+      clearComposerText();
+      return;
+    }
     if (utf8Bytes(content) > maxTextBytes) {
       setInlineError(textTooLargeMessage());
       return;
@@ -1656,8 +1762,11 @@ export function ThreadComposer({
     maxTextBytes,
     modelNeedsSetup,
     onModelBadgeClick,
+    onCompact,
+    onModelSelect,
     onSend,
     onStop,
+    modelOptions,
     readyImages,
     selectedSkills,
     slashCommands,
@@ -1690,7 +1799,7 @@ export function ThreadComposer({
         return;
       }
     }
-    if (showSlashMenu) {
+    if (showSlashMenu && filteredSlashCommands.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setSelectedCommandIndex((idx) => (idx + 1) % filteredSlashCommands.length);
@@ -2698,7 +2807,13 @@ function SlashCommandPalette({
       )}
     >
       <div ref={listRef} className="overflow-y-auto pr-0.5" style={{ maxHeight: listMaxHeight }}>
-        {commands.map((command, index) => {
+        {commands.length === 0 ? (
+          <p className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">
+            {t("thread.composer.slash.noMatchingSkills", {
+              defaultValue: "No enabled Skills match this input.",
+            })}
+          </p>
+        ) : commands.map((command, index) => {
           const Icon = COMMAND_ICONS[command.icon] ?? CircleHelp;
           const selected = index === selectedIndex;
           const commandKey = slashCommandI18nKey(command.command);

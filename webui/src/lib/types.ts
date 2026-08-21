@@ -192,6 +192,7 @@ export interface SkillSummary {
   effective_enabled: boolean;
   enablement_revision: number;
   effective_scope_kind?: "global" | "workspace" | null;
+  enabled_project_count?: number;
   requirements: SkillRequirements;
 }
 
@@ -215,6 +216,12 @@ export interface SkillDetail extends SkillSummary {
 }
 
 export interface SkillsPayload { skills: SkillSummary[]; }
+
+export interface SkillEnablementRevision {
+  scope_kind: "global" | "workspace";
+  workspace_root: string | null;
+  revision: number;
+}
 
 /** Structured UI blob on ``progress`` WS frames; channels may add more ``kind`` values later. */
 export interface AgentUIBlob {

@@ -199,7 +199,9 @@ describe("ChatList", () => {
     fireEvent.click(within(projectSection).getByRole("button", { name: "Photos" }));
 
     expect(onToggleGroup).toHaveBeenCalledWith("project:/Users/me/nanobot");
-    expect(within(projectSection).queryByText("Alpha task")).not.toBeInTheDocument();
+    expect(within(projectSection).getByTestId("project-group-content"))
+      .toHaveAttribute("aria-hidden", "true");
+    expect(within(projectSection).getByText("Alpha task")).toBeInTheDocument();
 
     fireEvent.click(
       within(projectSection).getByRole("button", { name: "Start a new chat in Photos" }),

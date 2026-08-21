@@ -136,6 +136,22 @@ class FleetOpsAgent:
         })
         return await self._run_state(resumed, context)
 
+    async def compact_history(
+        self, state: FleetOpsAgentState, context: RunContext
+    ) -> bool:
+        """Persist a structured summary without creating a conversational turn."""
+
+        self._validate_admission(state.environment_id, context)
+        context_window = self.runtime.llm_for(
+            context.spec.model_id
+        ).capabilities.context_window_tokens
+        compacted, _ = await self.loop._compact(state, context, context_window)
+        if compacted is None:
+            return False
+        if compacted.created:
+            await self.loop._persist_compaction(compacted, context)
+        return compacted.created
+
     async def _run_state(
         self, state: FleetOpsAgentState, context: RunContext
     ) -> RunOutcome[FleetOpsAgentState]:

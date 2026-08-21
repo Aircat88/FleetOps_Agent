@@ -622,6 +622,39 @@ def test_websocket_user_input_resumes_and_workspace_scope_updates(tmp_path) -> N
         assert input_history["interaction"]["response"] == {"answer": "staging"}
 
 
+def test_websocket_manual_compaction_reports_when_history_is_too_short(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(
+            (), capabilities=ModelCapabilities(True, False, True, None)
+        ),
+        application_settings=_settings(tmp_path),
+        product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        with client.websocket_connect(
+            f"{bootstrap['ws_path']}?token={bootstrap['token']}"
+        ) as socket:
+            socket.send_json({"type": "new_chat"})
+            attached = socket.receive_json()
+            session = attached["session"]
+            socket.send_json({
+                "type": "compact",
+                "session_id": session["session_id"],
+                "revision": session["revision"],
+            })
+            frames = _collect_frames(
+                socket, lambda frame: frame["type"] == "turn_end"
+            )
+
+    compact_result = next(frame for frame in frames if frame["type"] == "command_result")
+    assert compact_result["command"] == "/compact"
+    assert compact_result["compacted"] is False
+
+
 def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:
     hub = SessionEventHub()
     application = build_fleetops_application(
@@ -639,10 +672,15 @@ def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:
         assert settings["local_only"] is True
         assert settings["persistence"] == "sqlite"
         commands = client.get("/api/commands", headers=headers).json()["commands"]
-        assert [item["command"] for item in commands] == ["/new", "/stop"]
+        assert [item["command"] for item in commands] == [
+            "/new", "/stop", "/compact", "/model", "/skill",
+        ]
         assert [item["lifecycle"] for item in commands] == [
             "finalize_active_turn",
             "stop_active_turn",
+            "side_channel",
+            "side_channel",
+            "side_channel",
         ]
         assert client.get("/api/usage", headers=headers).json()["supported"] is False
         assert client.get("/api/settings/skills", headers=headers).json()["supported"] is False
@@ -688,12 +726,38 @@ def test_skill_routes_use_preview_confirm_and_enablement_facts(tmp_path) -> None
         assert catalog[0]["source_type"] == "local_zip_unverified"
         assert catalog[0]["effective_enabled"] is True
 
+        detail = client.get(
+            f"/api/skills/{skill['skill_id']}", headers={"Authorization": headers["Authorization"]}
+        ).json()
+        project_enabled = client.post(
+            f"/api/skills/{skill['skill_id']}/project-enablement",
+            headers={"Authorization": headers["Authorization"]},
+            json={
+                "workspace_roots": [str(tmp_path)],
+                "expected_enablements": [
+                    {key: item[key] for key in ("scope_kind", "workspace_root", "revision")}
+                    for item in detail["enablements"]
+                ],
+            },
+        )
+        assert project_enabled.status_code == 200
+        project_catalog = client.get(
+            f"/api/skills?workspace_root={tmp_path}", headers={"Authorization": headers["Authorization"]}
+        ).json()["skills"]
+        assert project_catalog[0]["effective_enabled"] is True
+        assert project_catalog[0]["enabled_project_count"] == 1
 
-def test_expired_session_remains_in_sidebar_and_can_continue_safely(tmp_path) -> None:
+
+def test_expired_session_remains_in_sidebar_and_reopens_safely_on_next_message(tmp_path) -> None:
     hub = SessionEventHub()
     settings = _settings(tmp_path)
     application = build_fleetops_application(
-        FakeLLM(()), application_settings=settings, product_event_sink=hub
+        FakeLLM(
+            (_completion("continued safely"),),
+            capabilities=ModelCapabilities(True, False, True, None),
+        ),
+        application_settings=settings,
+        product_event_sink=hub,
     )
     app = create_webui_app(application, event_hub=hub)
 
@@ -722,19 +786,32 @@ def test_expired_session_remains_in_sidebar_and_can_continue_safely(tmp_path) ->
         assert thread.status_code == 200
         assert thread.json()["session"]["status"] == "expired"
 
-        continued = client.post(
-            f"/api/sessions/{source['session_id']}/continue", headers=headers
+        with client.websocket_connect(
+            f"{bootstrap['ws_path']}?token={bootstrap['token']}"
+        ) as socket:
+            socket.send_json({"type": "attach", "session_id": source["session_id"]})
+            attached = socket.receive_json()
+            assert attached["session"]["status"] == "expired"
+            socket.send_json({
+                "type": "message",
+                "session_id": source["session_id"],
+                "text": "continue this history",
+                "revision": thread.json()["session"]["revision"],
+            })
+            frames = _collect_frames(socket, lambda frame: frame["type"] == "turn_end")
+        assert any(
+            frame["type"] == "session_updated"
+            and frame["session"]["status"] == "open"
+            and frame["session"]["session_id"] == source["session_id"]
+            for frame in frames
         )
-        assert continued.status_code == 201
-        replacement = continued.json()["session"]
-        assert replacement["session_id"] != source["session_id"]
-        assert replacement["status"] == "open"
-        assert replacement["mode"] == "approval_required"
-        assert replacement["machine_scope"] == []
         with sqlite3.connect(settings.session_db_path) as connection:
-            relation = connection.execute(
-                """SELECT source_session_id FROM session_continuations
-                WHERE new_session_id=?""",
-                (replacement["session_id"],),
+            current = connection.execute(
+                "SELECT status, mode, scope_revision, config_revision FROM sessions WHERE session_id=?",
+                (source["session_id"],),
             ).fetchone()
-        assert relation == (source["session_id"],)
+        assert current is not None
+        assert current[0] == "open"
+        assert current[1] == "approval_required"
+        assert current[2] == 1
+        assert current[3] == 1

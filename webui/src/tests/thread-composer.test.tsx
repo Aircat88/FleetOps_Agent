@@ -1148,7 +1148,7 @@ describe("ThreadComposer", () => {
     });
   });
 
-  it("opens skills only from a $ reference anywhere", () => {
+  it("opens skills from a $ reference anywhere", () => {
     const onSend = vi.fn();
     render(
         <ThreadComposer
@@ -1190,6 +1190,90 @@ describe("ThreadComposer", () => {
     expect(onSend).toHaveBeenCalledWith("please use", undefined, {
       selectedSkillIds: [`sk_${"a".repeat(64)}`],
     });
+  });
+
+  it("lists and filters skills from the /skill command", () => {
+    render(
+      <ThreadComposer
+        onSend={vi.fn()}
+        placeholder="Type your message..."
+        slashCommands={[{
+          command: "/skill",
+          title: "Choose Skill",
+          description: "List available Skills.",
+          icon: "brain",
+          argHint: "<name>",
+          lifecycle: "side_channel",
+          acceptsArgs: true,
+        }]}
+        skills={[
+          {
+            skill_id: `sk_${"a".repeat(64)}`,
+            display_name: "github",
+            description: "Work with pull requests and issues",
+            version: null,
+            content_sha256: "a".repeat(64),
+            revision: 1,
+            source_type: "local_zip_unverified",
+            publisher_status: "本地导入，未验证发布者",
+            retired: false,
+            effective_enabled: true,
+            enablement_revision: 1,
+            requirements: { bins: [], env: [], missing_bins: [], missing_env: [] },
+          },
+        ]}
+      />,
+    );
+
+    const input = screen.getByLabelText("Message input");
+    fireEvent.change(input, { target: { value: "/skill", selectionStart: 6 } });
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(input).toHaveValue("/skill ");
+    expect(screen.getByRole("option", { name: /github/i })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "/skill git", selectionStart: 10 } });
+
+    const palette = screen.getByRole("listbox", { name: "Slash commands" });
+    expect(within(palette).getByRole("option", { name: /github/i })).toHaveTextContent("$github");
+
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(input).toHaveValue("");
+    expect(screen.getByLabelText("移除 Skill github")).toBeInTheDocument();
+  });
+
+  it("chooses a model directly from the /model command", () => {
+    const onModelSelect = vi.fn();
+    render(
+      <ThreadComposer
+        onSend={vi.fn()}
+        placeholder="Type your message..."
+        onModelSelect={onModelSelect}
+        slashCommands={[{
+          command: "/model",
+          title: "Switch model",
+          description: "Choose a model.",
+          icon: "brain",
+          argHint: "<model>",
+          lifecycle: "side_channel",
+          acceptsArgs: true,
+        }]}
+        modelOptions={[
+          { id: "gpt-5", label: "GPT-5", provider: "openai", providerLabel: "OpenAI" },
+        ]}
+      />,
+    );
+
+    const input = screen.getByLabelText("Message input");
+    fireEvent.change(input, { target: { value: "/model", selectionStart: 6 } });
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(input).toHaveValue("/model ");
+    expect(screen.getByRole("option", { name: /GPT-5/i })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "/model gpt", selectionStart: 10 } });
+    fireEvent.keyDown(input, { key: "Tab" });
+
+    expect(onModelSelect).toHaveBeenCalledWith("gpt-5");
+    expect(input).toHaveValue("");
   });
 
   it("shows right-side source badges so users can distinguish CLI apps from MCP servers", () => {

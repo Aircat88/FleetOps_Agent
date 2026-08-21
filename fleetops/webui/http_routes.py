@@ -12,7 +12,7 @@ from fleetops.agents.fleetops.session_schemas import SessionErrorCode, SessionSe
 from fleetops.agents.fleetops.session_store import SessionStatus
 from fleetops.application.services.skill_service import SkillServiceError
 from fleetops.webui.auth import bearer_token, is_local_origin
-from fleetops.webui.projections import session_display_payload, session_payload, thread_payload
+from fleetops.webui.projections import session_display_payload, thread_payload
 
 
 WEBUI_CAPABILITIES = {
@@ -161,20 +161,6 @@ async def close_session(request: Request) -> JSONResponse:
     return _json({"closed": True})
 
 
-async def continue_session(request: Request) -> JSONResponse:
-    if not _authorized(request):
-        return _reject_auth()
-    gateway = request.app.state.gateway
-    try:
-        metadata = await gateway.application.sessions.continue_from_history(
-            source_session_id=request.path_params["session_id"],
-            actor_id=gateway.actor_id,
-        )
-    except SessionServiceError as exc:
-        return _service_error(exc)
-    return _json({"session": session_payload(metadata)}, 201)
-
-
 async def workspaces(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _reject_auth()
@@ -318,6 +304,32 @@ async def commands(request: Request) -> JSONResponse:
                     "lifecycle": "stop_active_turn",
                     "acceptsArgs": False,
                 },
+                {
+                    "command": "/compact",
+                    "title": "压缩上下文",
+                    "description": "将较早的会话内容写入结构化摘要，释放上下文空间",
+                    "icon": "history",
+                    "lifecycle": "side_channel",
+                    "acceptsArgs": False,
+                },
+                {
+                    "command": "/model",
+                    "title": "切换模型",
+                    "description": "搜索并切换当前会话的模型配置",
+                    "icon": "brain",
+                    "argHint": "<模型>",
+                    "lifecycle": "side_channel",
+                    "acceptsArgs": True,
+                },
+                {
+                    "command": "/skill",
+                    "title": "选择 Skill",
+                    "description": "列出可用 Skill；输入名称继续筛选",
+                    "icon": "brain",
+                    "argHint": "<名称>",
+                    "lifecycle": "side_channel",
+                    "acceptsArgs": True,
+                },
             ]
         }
     )
@@ -416,6 +428,24 @@ async def update_skill_enablement(request: Request) -> JSONResponse:
     except (TypeError, ValueError):
         return _json({"error": {"code": "scope_invalid", "message": "Invalid Skill scope request"}}, 422)
     return _json({"skill_id": request.path_params["skill_id"], "revision": revision})
+
+
+async def replace_skill_project_enablements(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    try:
+        body = await request.json()
+        enablements = await request.app.state.gateway.application.skills.replace_project_enablements(
+            request.path_params["skill_id"],
+            workspace_roots=body.get("workspace_roots"),
+            expected_enablements=body.get("expected_enablements"),
+            reason=body.get("reason"),
+        )
+    except SkillServiceError as exc:
+        return _skill_error(exc)
+    except (AttributeError, TypeError, ValueError):
+        return _json({"error": {"code": "scope_invalid", "message": "Invalid Skill project request"}}, 422)
+    return _json({"skill_id": request.path_params["skill_id"], "enablements": list(enablements)})
 
 
 async def retire_skill(request: Request) -> JSONResponse:

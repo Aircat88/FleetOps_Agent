@@ -18,6 +18,7 @@ import {
   fetchSidebarState,
   fetchSkillDetail,
   fetchSkills,
+  replaceSkillProjectEnablements,
   fetchWebuiThread,
   fetchWorkspaces,
   importMcpConfig,
@@ -277,6 +278,25 @@ describe("webui API helpers", () => {
       "/api/skills/current%20web",
       expect.objectContaining({
         headers: { Authorization: "Bearer tok" },
+      }),
+    );
+  });
+
+  it("saves a Skill project whitelist in one request", async () => {
+    await replaceSkillProjectEnablements("tok", "skill id", {
+      workspace_roots: ["D:/projects/alpha"],
+      expected_enablements: [{ scope_kind: "global", workspace_root: null, revision: 2 }],
+    });
+
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/skills/skill%20id/project-enablement",
+      expect.objectContaining({
+        method: "POST",
+        headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace_roots: ["D:/projects/alpha"],
+          expected_enablements: [{ scope_kind: "global", workspace_root: null, revision: 2 }],
+        }),
       }),
     );
   });

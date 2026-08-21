@@ -452,3 +452,9 @@ Phase 8.1 完成必须同时满足：
 - 多个 Skill 根返回明确的 `skill_root_ambiguous`，不静默安装错误目录。
 - Zip Slip、重复规范化路径、加密条目、外部链接、实际解压超过总预算和安装后内容篡改仍被拒绝。
 - WebUI 展示后端真实错误码；导入、确认、取消、过期、重复确认和异常中断不留下 staging 或不一致数据库事实。
+
+### 11.3 已由 Phase 8.1.1 取代：同一历史会话连续对话
+
+本节原先的“恢复即撤销授权、重置模式与 Scope revision”方案已废止。完整产品与技术决定见 `PHASE8_1_1_SESSION_CONTINUITY_AND_SKILL_RUNTIME_COMPATIBILITY_DEVELOPMENT_GUIDE.md`。
+
+当前行为是：历史 Session 使用同一 ID 续聊；每个新 Run 从当前运行时重新解析 Agent、Prompt、静态 Tool、Policy 和 Skill catalog，并保存自己的不可变 snapshot。重新打开 Session 只恢复活动状态与 TTL，不批量撤销 grant、authorization、Interaction 或 `full_auto`；授权事实只在实际消费时按当前 Policy、Tool schema、Scope、目标和期限复核。中断或未知副作用的旧 Run 绝不自动重放。

@@ -47,14 +47,6 @@ export class FleetOpsApi {
     return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/info`);
   }
 
-  async continueSession(sessionId: string): Promise<FleetOpsSession> {
-    const value = await this.get<{ session: FleetOpsSession }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/continue`,
-      { method: "POST" },
-    );
-    return value.session;
-  }
-
   runSkills(runId: string): Promise<RunSkillsSnapshot> {
     return this.get(`/api/runs/${encodeURIComponent(runId)}/skills`);
   }

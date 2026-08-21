@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import suppress
+from uuid import uuid4
 
 from pydantic import ValidationError
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -16,6 +17,7 @@ from fleetops.webui.event_hub import EventSubscription, SessionEventHub
 from fleetops.webui.projections import event_payload, session_payload, thread_payload
 from fleetops.webui.ws_protocol import (
     AttachFrame,
+    CompactFrame,
     INBOUND_FRAME_ADAPTER,
     InteractionResponseFrame,
     MessageFrame,
@@ -62,7 +64,7 @@ class WebUIGateway:
                 outbound.put_nowait(payload)
 
         async def attach(session_id: str) -> None:
-            result = await self.application.sessions.resume_session(
+            result = await self.application.sessions.read_session_history(
                 session_id=session_id, actor_id=self.actor_id
             )
             if session_id not in subscriptions:
@@ -113,6 +115,10 @@ class WebUIGateway:
                         if frame.session_id not in subscriptions:
                             raise PermissionError("Session must be attached before sending a message")
                         self._spawn(self._submit(frame, send))
+                    elif isinstance(frame, CompactFrame):
+                        if frame.session_id not in subscriptions:
+                            raise PermissionError("Session must be attached before compacting")
+                        self._spawn(self._compact(frame, send))
                     elif isinstance(frame, StopFrame):
                         if frame.session_id not in subscriptions:
                             raise PermissionError("Session must be attached before cancelling")
@@ -213,7 +219,53 @@ class WebUIGateway:
             await send(self._error(exc.code.value, str(exc), session_id=frame.session_id))
             return exc
         except Exception:
-            await send(self._error("run_failed", "FleetOps run failed", session_id=frame.session_id))
+            correlation_id = uuid4().hex
+            await send(self._error(
+                "run_failed",
+                f"FleetOps run failed (reference: {correlation_id})",
+                session_id=frame.session_id,
+            ))
+            return None
+
+    async def _compact(self, frame: CompactFrame, send) -> object:
+        try:
+            result = await self.application.sessions.compact_session(
+                session_id=frame.session_id,
+                actor_id=self.actor_id,
+                expected_revision=frame.revision,
+            )
+            metadata = await self.application.sessions.get_session(
+                session_id=frame.session_id, actor_id=self.actor_id
+            )
+            await send({"type": "session_updated", "session": session_payload(metadata)})
+            await send({
+                "type": "command_result",
+                "command": "/compact",
+                "session_id": frame.session_id,
+                "compacted": result.compacted,
+                "message": (
+                    "会话上下文已压缩。"
+                    if result.compacted
+                    else "当前会话还不需要压缩。"
+                ),
+            })
+            await send({
+                "type": "turn_end",
+                "session_id": frame.session_id,
+                "run_id": result.run_id,
+                "status": result.run.status,
+            })
+            return result
+        except SessionServiceError as exc:
+            await send(self._error(exc.code.value, str(exc), session_id=frame.session_id))
+            return exc
+        except Exception:
+            correlation_id = uuid4().hex
+            await send(self._error(
+                "compaction_failed",
+                f"Context compaction failed (reference: {correlation_id})",
+                session_id=frame.session_id,
+            ))
             return None
 
     async def _reply(self, frame: InteractionResponseFrame, send) -> object:

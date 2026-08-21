@@ -68,6 +68,7 @@ export function useFleetOps() {
   const [activeId, setActiveIdState] = useState<string | null>(activeIdRef.current);
   const [views, setViews] = useState<Record<string, SessionView>>({});
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSnapshot | null>(null);
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [preferredModelId, setPreferredModelId] = useState<string | null>(null);
@@ -200,6 +201,12 @@ export function useFleetOps() {
       }
       return;
     }
+    if (frame.type === "command_result") {
+      if (!sessionId || sessionId === activeIdRef.current) {
+        setNotice(typeof frame.message === "string" ? frame.message : "命令已完成。");
+      }
+      return;
+    }
     if (frame.type === "error") {
       const detail = frame.error as { code?: string; message?: string } | undefined;
       if (creatingSession && !sessionId) {
@@ -218,13 +225,13 @@ export function useFleetOps() {
           void retryScopeAfterStaleRevision(pendingSessionId, pending);
         } else {
           delete pendingScopeRef.current[pendingSessionId];
-          setError(detail.message || "Session revision is stale");
+          setError(fleetOpsErrorMessage(detail?.code, detail?.message));
           void reconcileThread(pendingSessionId);
         }
         return;
       }
       if (!sessionId || sessionId === activeIdRef.current) {
-        setError(detail?.message || "FleetOps 请求失败");
+        setError(fleetOpsErrorMessage(detail?.code, detail?.message));
       }
       if (!sessionId || sessionId !== activeIdRef.current) return;
       delete pendingScopeRef.current[sessionId];
@@ -331,9 +338,7 @@ export function useFleetOps() {
       ]);
       const activeId = activeIdRef.current;
       const active = listedSessions.find((item) => item.session_id === activeId);
-      if (activeId && active?.status === "expired") {
-        replaceThread(await api.thread(activeId));
-      } else if (activeId && active && socket.readyState === WebSocket.OPEN) {
+      if (activeId && active && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: "attach", session_id: activeId }));
       }
       setError(null);
@@ -381,19 +386,36 @@ export function useFleetOps() {
     setActiveId(sessionId);
     setDraftWorkspaceScope(null);
     setError(null);
-    const session = sessions.find((item) => item.session_id === sessionId);
-    if (session?.status === "expired") {
-      void api.thread(sessionId)
-        .then(replaceThread)
-        .catch((reason) => setError(errorMessage(reason, "无法读取历史 Session")));
-      return;
-    }
     send({ type: "attach", session_id: sessionId });
-  }, [api, creatingSession, replaceThread, send, sessions, setActiveId]);
+  }, [creatingSession, send, setActiveId]);
 
   const cancel = useCallback(() => {
     if (activeIdRef.current) send({ type: "stop", session_id: activeIdRef.current });
   }, [send]);
+
+  const compact = useCallback(() => {
+    const session = sessions.find((item) => item.session_id === activeIdRef.current);
+    if (!session || session.status === "running" || views[session.session_id]?.interaction) {
+      setError("当前会话无法压缩，请等待运行或交互完成。");
+      return false;
+    }
+    const sent = send({
+      type: "compact",
+      session_id: session.session_id,
+      revision: session.revision,
+    });
+    if (sent) {
+      setNotice(null);
+      setError(null);
+      setViews((current) => updateView(current, session.session_id, (view) => ({
+        ...view,
+        running: true,
+        runStartedAt: Date.now() / 1000,
+        terminalStatus: null,
+      })));
+    }
+    return sent;
+  }, [send, sessions, views]);
 
   const submit = useCallback((text: string, selectedSkillIds: string[] = []) => {
     const trimmed = text.trim();
@@ -422,10 +444,6 @@ export function useFleetOps() {
       }
       return sent;
     }
-    if (session.status === "expired") {
-      setError("该 Session 已过期，只能查看历史；请点击“基于历史继续”创建新的安全 Session。");
-      return false;
-    }
     const sent = send({
       type: "message", session_id: session.session_id, text: trimmed, revision: session.revision,
       ...(selectedSkillIds.length ? { selected_skill_ids: selectedSkillIds } : {}),
@@ -443,21 +461,6 @@ export function useFleetOps() {
     }
     return sent;
   }, [cancel, creatingSession, draftWorkspaceScope, newChat, preferredModelId, send, sessions]);
-
-  const continueFromHistory = useCallback(async (sessionId: string) => {
-    try {
-      const session = await api.continueSession(sessionId);
-      setSessions((current) => upsertSession(current, session));
-      setActiveId(session.session_id);
-      setDraftWorkspaceScope(null);
-      setError(null);
-      send({ type: "attach", session_id: session.session_id });
-      return session.session_id;
-    } catch (reason) {
-      setError(errorMessage(reason, "无法基于历史创建新的 Session"));
-      return null;
-    }
-  }, [api, send, setActiveId]);
 
   const setDraftScope = useCallback((scope: WorkspaceScopePayload) => {
     setDraftWorkspaceScope(scope);
@@ -552,13 +555,11 @@ export function useFleetOps() {
     });
     if (activeIdRef.current === session.session_id) {
       setActiveId(next?.session_id ?? null);
-      if (next?.status === "expired") {
-        void api.thread(next.session_id).then(replaceThread);
-      } else if (next) {
+      if (next) {
         send({ type: "attach", session_id: next.session_id });
       }
     }
-  }, [api, refreshSessions, replaceThread, send, setActiveId]);
+  }, [api, refreshSessions, send, setActiveId]);
 
   const loadSessionInfo = useCallback((sessionId: string) => api.sessionInfo(sessionId), [api]);
   const loadRunSkills = useCallback((runId: string) => api.runSkills(runId), [api]);
@@ -567,11 +568,12 @@ export function useFleetOps() {
   const activeView = activeId ? views[activeId] ?? EMPTY_VIEW : EMPTY_VIEW;
   return {
     connection, bootstrap, capabilities: bootstrap?.capabilities ?? DEFAULT_CAPABILITIES,
-    commands, sessions, activeSession, ...activeView, error, workspaces, settings,
+    commands, sessions, activeSession, ...activeView, error, notice, workspaces, settings,
     draftWorkspaceScope, creatingSession,
     preferredModelId, selectModel,
-    newChat, attach, submit, continueFromHistory, cancel, reply, setScope, setDraftScope, loadOlder, closeSession, loadSessionInfo, loadRunSkills,
+    newChat, attach, submit, cancel, compact, reply, setScope, setDraftScope, loadOlder, closeSession, loadSessionInfo, loadRunSkills,
     clearError: () => setError(null),
+    clearNotice: () => setNotice(null),
   };
 }
 
@@ -606,6 +608,18 @@ function retryDelay(attempt: number): number {
 
 function errorMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error ? reason.message : fallback;
+}
+
+function fleetOpsErrorMessage(code?: string, message?: string): string {
+  const actionable: Record<string, string> = {
+    session_model_unavailable: "此历史会话原先使用的模型已不可用，请选择当前可用模型后重试。",
+    stale_session_revision: "会话状态已更新，请刷新后重试。",
+    session_busy: "会话正在处理上一条请求，请稍后再试。",
+    approval_action_invalidated: "动作、目标、工具或策略已变化，请重新准备并审批。",
+    run_recovered_interrupted: "上次执行未完成，系统未自动重放；现在可以继续对话。",
+    run_failed: "本轮未完成，但会话已恢复为可继续状态。",
+  };
+  return actionable[code ?? ""] || message || "FleetOps 请求失败";
 }
 
 function mergePendingScope(session: FleetOpsSession, changes: Record<string, unknown>): FleetOpsSession {

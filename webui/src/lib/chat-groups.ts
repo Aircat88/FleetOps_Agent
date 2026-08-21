@@ -139,7 +139,9 @@ export function limitGroups(
 
   for (const group of groups) {
     if (isCollapsedProject(group, collapsedGroups)) {
-      out.push({ ...group, sessions: [] });
+      // Preserve the visible rows so ChatList can collapse their container
+      // instead of abruptly unmounting it.
+      out.push({ ...group, sessions: group.sessions.slice(0, Math.max(0, limit)) });
       continue;
     }
     const visible = remaining > 0

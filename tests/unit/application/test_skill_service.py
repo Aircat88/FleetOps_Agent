@@ -152,6 +152,63 @@ async def test_skill_import_rejects_multiple_top_level_skill_roots_as_ambiguous(
 
 
 @pytest.mark.asyncio
+async def test_skill_project_enablements_replace_global_with_explicit_project_switches(tmp_path: Path) -> None:
+    store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
+    await store.initialize()
+    service = SkillService(store, root=tmp_path / "skills")
+    await service.initialize()
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    alpha.mkdir()
+    beta.mkdir()
+
+    staged = await service.begin_import()
+    await service.preflight_import(
+        import_id=staged.import_id,
+        archive=_archive({"SKILL.md": "---\nname: Project Skill\ndescription: Project scoped\n---\n# Project Skill\n"}),
+        filename="project.zip",
+        content_type="application/zip",
+    )
+    installed = await service.confirm_import(staged.import_id)
+
+    enablements = await service.replace_project_enablements(
+        installed["skill_id"],
+        workspace_roots=[str(alpha)],
+        expected_enablements=[],
+        reason=None,
+    )
+    assert {(item["scope_kind"], item["workspace_root"], item["enabled"]) for item in enablements} == {
+        ("global", None, False),
+        ("workspace", str(alpha.resolve()), True),
+    }
+    alpha_skill = (await service.list_skills(str(alpha)))[0]
+    beta_skill = (await service.list_skills(str(beta)))[0]
+    assert alpha_skill["effective_enabled"] is True
+    assert alpha_skill["enabled_project_count"] == 1
+    assert beta_skill["effective_enabled"] is False
+
+    detail = await service.skill_detail(installed["skill_id"])
+    assert detail is not None
+    await service.replace_project_enablements(
+        installed["skill_id"],
+        workspace_roots=[str(beta)],
+        expected_enablements=detail["enablements"],
+        reason=None,
+    )
+    assert (await service.list_skills(str(alpha)))[0]["effective_enabled"] is False
+    assert (await service.list_skills(str(beta)))[0]["effective_enabled"] is True
+
+    with pytest.raises(SkillServiceError) as caught:
+        await service.replace_project_enablements(
+            installed["skill_id"],
+            workspace_roots=[],
+            expected_enablements=[],
+            reason=None,
+        )
+    assert caught.value.code == "stale_revision"
+
+
+@pytest.mark.asyncio
 async def test_run_snapshot_is_frozen_and_read_skill_checks_content_integrity(tmp_path: Path) -> None:
     store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
     await store.initialize()
