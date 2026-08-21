@@ -15,14 +15,31 @@ const fleetopsAdapters = [
   "components/ChatList.tsx",
   "components/ConnectionBadge.tsx",
   "components/Sidebar.tsx",
+  "components/AttachmentTile.tsx",
+  "components/settings/SettingsView.tsx",
   "components/thread/StreamErrorNotice.tsx",
+  "components/thread/AgentActivityCluster.tsx",
   "components/thread/ThreadComposer.tsx",
+  "components/thread/ThreadMessages.tsx",
+  "components/thread/ThreadViewport.tsx",
+  "hooks/useTheme.ts",
+  "lib/types.ts",
   "tests/main-randomuuid.test.tsx",
   "tests/setup.ts",
   "tests/thread-shell.test.tsx",
+  "tests/thread-messages.test.tsx",
 ];
 const allowedDifferences = [...brandOnly, ...fleetopsAdapters];
-const fleetopsOnly = ["FleetOpsApp.tsx", "fleetops/**", "tests/fleetops-*", "vite-env.d.ts"];
+const fleetopsOnly = [
+  "FleetOpsApp.tsx",
+  "fleetops/**",
+  "components/settings/FleetOps*.tsx",
+  "components/thread/FleetOps*.tsx",
+  "components/thread/InteractionCard.tsx",
+  "components/thread/RunStatusRow.tsx",
+  "tests/fleetops-*",
+  "vite-env.d.ts",
+];
 
 if (!existsSync(upstreamSrc)) {
   throw new Error(`nanobot WebUI source not found: ${upstreamSrc}`);
@@ -98,5 +115,11 @@ function sha256(file) {
 }
 
 function isFleetOpsOnly(file) {
-  return file === "FleetOpsApp.tsx" || file === "vite-env.d.ts" || file.startsWith("fleetops/") || /^tests\/fleetops-/.test(file);
+  return file === "FleetOpsApp.tsx"
+    || file === "vite-env.d.ts"
+    || file.startsWith("fleetops/")
+    || /^components\/(settings|thread)\/FleetOps.*\.tsx$/.test(file)
+    || file === "components/thread/InteractionCard.tsx"
+    || file === "components/thread/RunStatusRow.tsx"
+    || /^tests\/fleetops-/.test(file);
 }

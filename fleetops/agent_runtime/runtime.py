@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Mapping, TypeVar
 
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.agent_runtime.workflow.definition import WorkflowDefinition
@@ -30,6 +30,14 @@ class AgentRuntime:
     min_llm_start_seconds: float = 15.0
     finalization_reserve_seconds: float = 2.0
     provider_timeout_seconds: float = 60.0
+    llm_clients: Mapping[str, LLMClient] | None = None
+
+    def llm_for(self, model_id: str) -> LLMClient:
+        clients = self.llm_clients or {self.llm.model_id: self.llm}
+        try:
+            return clients[model_id]
+        except KeyError as exc:
+            raise RuntimeConfigurationError("model snapshot is not registered") from exc
 
     def _validate_admission(
         self, definition: WorkflowDefinition[StateT], context: RunContext
@@ -40,8 +48,7 @@ class AgentRuntime:
             definition.version,
         ):
             raise RuntimeConfigurationError("workflow snapshot does not match RunSpec")
-        if spec.model_id != self.llm.model_id:
-            raise RuntimeConfigurationError("model snapshot does not match RunSpec")
+        self.llm_for(spec.model_id)
 
     async def run_workflow(
         self,
@@ -52,7 +59,7 @@ class AgentRuntime:
         self._validate_admission(definition, context)
         node_context = NodeContext(
             run=context,
-            _llm=self.llm,
+            _llm=self.llm_for(context.spec.model_id),
             _llm_retry=self.llm_retry,
             min_llm_start_seconds=self.min_llm_start_seconds,
             finalization_reserve_seconds=self.finalization_reserve_seconds,
@@ -101,7 +108,7 @@ class AgentRuntime:
 
         node_context = NodeContext(
             run=context,
-            _llm=self.llm,
+            _llm=self.llm_for(context.spec.model_id),
             _llm_retry=self.llm_retry,
             min_llm_start_seconds=self.min_llm_start_seconds,
             finalization_reserve_seconds=self.finalization_reserve_seconds,

@@ -1,11 +1,13 @@
 # Phase 7.1 WebUI 完整性纠偏与 nanobot 复用开发指南
 
-状态：待开发  
+状态：完成（2026-08-21；剩余产品打磨与争议项转入 Phase 7.2）
 文档日期：2026-08-21  
 适用基线：FleetOps `91fc4e9`；参考目录 `D:\CodexWorkSpace\nanobot-main\webui`  
 上游文档：[PHASE7_WEBUI_IMPLEMENTATION_GUIDE.md](./PHASE7_WEBUI_IMPLEMENTATION_GUIDE.md)
 
 > 本文是 Phase 7 的第二步开发动作，不是对原文中“Batch 7.1：Gateway 和 Bootstrap”的重命名。为避免混淆，本文内部使用 `7.1-A` 至 `7.1-H` 表示本轮纠偏批次。
+
+> 完成说明：本文第 2～3 节记录的是开发前基线审计，不代表完成后的现状。7.1 已完成 nanobot 主组件链恢复、统一消息投影、能力开关、真实 Gateway/Electron E2E、发行包和上游同步门禁；经产品试用确认已整体可用。审批历史、治理详情、运行终态、Session 信息、Settings 完整壳、模型事实/切换和体验细节不再回改本文，统一由 [Phase 7.2](./PHASE7_2_WEBUI_CLOSURE_AND_PRODUCT_POLISH_GUIDE.md) 收口。
 
 ## 1. 文档目的
 

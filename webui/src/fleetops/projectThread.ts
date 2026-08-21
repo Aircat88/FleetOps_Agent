@@ -1,4 +1,4 @@
-import type { ToolProgressEvent, UIMessage } from "@/lib/types";
+import type { ToolProgressEvent, UIFileEdit, UIInteraction, UIMessage } from "@/lib/types";
 
 import type { ReplayEntry, ServerFrame } from "./types";
 
@@ -56,6 +56,43 @@ export function applyLiveFrame(current: UIMessage[], frame: ServerFrame): UIMess
 
   if (frame.type !== "activity") return withBoundUser;
   const event = stringValue(frame.event, "activity");
+  if (event === "progress_updated" && stringValue(frame.stage) === "model") {
+    return withBoundUser;
+  }
+  if (
+    stringValue(frame.tool_name) === "fleetops_submit_completion"
+    || stringValue(frame.capability_name) === "fleetops_submit_completion"
+  ) {
+    return withBoundUser;
+  }
+  if (event === "reasoning_delta") {
+    const blockId = stringValue(frame.block_id, "reasoning");
+    const id = `reasoning-${runId}-${blockId}`;
+    const existing = withBoundUser.find((message) => message.id === id);
+    const chunk = stringValue(frame.text);
+    const next: UIMessage = {
+      id,
+      role: "assistant",
+      content: "",
+      reasoning: `${existing?.reasoning ?? ""}${chunk}`,
+      reasoningStreaming: true,
+      isStreaming: true,
+      createdAt: existing?.createdAt ?? createdAt,
+      turnId: runId,
+      turnPhase: "reasoning",
+      turnSeq: sequence,
+      activitySegmentId: blockId,
+    };
+    return existing
+      ? withBoundUser.map((message) => message.id === id ? next : message)
+      : [...withBoundUser, next];
+  }
+  if (event === "reasoning_end") {
+    const id = `reasoning-${runId}-${stringValue(frame.block_id, "reasoning")}`;
+    return withBoundUser.map((message) => message.id === id
+      ? { ...message, reasoningStreaming: false, isStreaming: false }
+      : message);
+  }
   if (event === "context_usage_updated" || event === "session_state_changed") return withBoundUser;
   const callId = stringValue(frame.call_id)
     || stringValue(frame.prepared_action_id)
@@ -88,14 +125,92 @@ export function finishRun(messages: UIMessage[], runId: string): UIMessage[] {
     : message);
 }
 
+export function upsertRunStatus(
+  messages: UIMessage[], runId: string, status: string, createdAt = Date.now(), durationMs?: number,
+): UIMessage[] {
+  const id = `run-status-${runId}`;
+  const next: UIMessage = {
+    id,
+    role: "system",
+    kind: "status",
+    content: durationMs === undefined ? status : `${status} · ${Math.max(1, Math.round(durationMs / 1000))}s`,
+    runStatus: status,
+    createdAt,
+    turnId: runId,
+    turnPhase: "complete",
+    turnSeq: Number.MAX_SAFE_INTEGER,
+  };
+  return messages.some((item) => item.id === id)
+    ? messages.map((item) => item.id === id ? next : item)
+    : [...messages, next];
+}
+
+export function upsertInteractionMessage(
+  messages: UIMessage[], raw: Record<string, unknown>, runId: string, sequence: number,
+): UIMessage[] {
+  const interaction = projectInteraction(raw);
+  const id = `interaction-${interaction.interactionId}`;
+  const next: UIMessage = {
+    id,
+    role: "system",
+    kind: "interaction",
+    content: interaction.prompt,
+    interaction,
+    createdAt: timestampValue(raw.created_at),
+    turnId: runId,
+    turnPhase: "interaction",
+    turnSeq: sequence,
+  };
+  return messages.some((item) => item.id === id)
+    ? messages.map((item) => item.id === id ? next : item)
+    : [...messages, next];
+}
+
+export function resolveInteractionMessage(
+  messages: UIMessage[], interactionId: string, response: Record<string, unknown>,
+): UIMessage[] {
+  return messages.map((message) => message.interaction?.interactionId === interactionId
+    ? {
+        ...message,
+        interaction: {
+          ...message.interaction,
+          status: response.decision === "reject" ? "rejected" : "answered",
+          response,
+        },
+      }
+    : message);
+}
+
 function projectReplayEntry(entry: ReplayEntry): UIMessage {
   const createdAt = Date.parse(entry.created_at);
   const turnId = entry.run_id ?? `replay-${entry.entry_id}`;
+  if (entry.kind === "interaction" && entry.interaction) {
+    const interaction = projectInteraction(entry.interaction);
+    return {
+      id: `interaction-${interaction.interactionId}`,
+      role: "system",
+      kind: "interaction",
+      content: interaction.prompt,
+      interaction,
+      createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+      turnId,
+      turnPhase: "interaction",
+      turnSeq: entry.sequence,
+    };
+  }
+  if (entry.kind === "run_status") {
+    return upsertRunStatus(
+      [], turnId, entry.run_status ?? "unknown",
+      Number.isFinite(createdAt) ? createdAt : 0,
+      entry.duration_ms ?? undefined,
+    )[0];
+  }
   if (entry.kind !== "tool") {
     return {
       id: entry.entry_id,
-      role: entry.kind,
+      role: entry.kind === "interaction" ? "system" : entry.kind,
       content: entry.content ?? "",
+      reasoning: entry.reasoning ?? undefined,
       createdAt: Number.isFinite(createdAt) ? createdAt : 0,
       turnId,
       turnPhase: entry.kind === "user" ? "user" : entry.kind === "assistant" ? "answer" : "complete",
@@ -104,6 +219,9 @@ function projectReplayEntry(entry: ReplayEntry): UIMessage {
   }
   const status = entry.tool_status ?? "unknown";
   const name = entry.tool_name ?? "tool";
+  const summary = entry.tool_summary ?? { status };
+  const artifacts = Array.isArray(summary.artifacts) ? summary.artifacts : [];
+  const changes = Array.isArray(summary.changes) ? summary.changes : [];
   return {
     id: entry.entry_id,
     role: "assistant",
@@ -114,14 +232,61 @@ function projectReplayEntry(entry: ReplayEntry): UIMessage {
       call_id: entry.entry_id,
       name,
       phase: terminalToolPhase(status),
-      result: entry.tool_summary ?? { status },
+      result: summary,
       error: isFailedStatus(status) ? { status } : undefined,
+      files: artifacts,
     }],
+    fileEdits: changes.map(toFileEdit).filter((item): item is UIFileEdit => item !== null),
     createdAt: Number.isFinite(createdAt) ? createdAt : 0,
     turnId,
     turnPhase: "activity",
     turnSeq: entry.sequence,
     activitySegmentId: entry.entry_id,
+  };
+}
+
+function projectInteraction(raw: Record<string, unknown>): UIInteraction {
+  const safe = objectValue(raw.safe_payload);
+  const preview = objectValue(safe.preview);
+  const responseSchema = objectValue(raw.response_schema);
+  const decisionSchema = objectValue(objectValue(responseSchema.properties).decision);
+  return {
+    interactionId: stringValue(raw.interaction_id, "interaction"),
+    kind: stringValue(raw.kind, "user_input"),
+    status: stringValue(raw.status, "pending"),
+    prompt: stringValue(safe.prompt)
+      || stringValue(preview.summary)
+      || stringValue(safe.question)
+      || "需要你的确认",
+    choices: Array.isArray(safe.choices) ? safe.choices : undefined,
+    allowedDecisions: Array.isArray(decisionSchema.enum)
+      ? decisionSchema.enum.map(String) : undefined,
+    response: objectValue(raw.response),
+    recordRevision: numberValue(raw.record_revision, 1),
+    preparedActionHash: stringValue(raw.prepared_action_hash) || null,
+    preparedAction: Object.keys(objectValue(raw.prepared_action)).length
+      ? objectValue(raw.prepared_action)
+      : Object.keys(objectValue(safe.prepared_action)).length
+        ? objectValue(safe.prepared_action)
+        : null,
+    expiresAt: stringValue(raw.expires_at) || null,
+  };
+}
+
+function toFileEdit(value: unknown): UIFileEdit | null {
+  const item = objectValue(value);
+  const path = stringValue(item.path);
+  if (!path) return null;
+  return {
+    call_id: stringValue(item.call_id, path),
+    tool: "fleetops_change_ledger",
+    path,
+    phase: "end",
+    status: "done",
+    operation: stringValue(item.operation, "edit"),
+    added: numberValue(item.lines_added, 0),
+    deleted: numberValue(item.lines_deleted, 0),
+    diff: stringValue(item.diff) ? { format: "unified", text: stringValue(item.diff) } : undefined,
   };
 }
 
@@ -204,4 +369,10 @@ function timestampValue(value: unknown): number {
   if (typeof value !== "string") return Date.now();
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+function objectValue(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
 }

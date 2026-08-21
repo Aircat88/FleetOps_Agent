@@ -16,6 +16,7 @@ export function AttachmentTile({ attachment, className, inline = false, variant 
   const { t } = useTranslation();
   const [failed, setFailed] = useState(false);
   const hasUrl = typeof attachment.url === "string" && attachment.url.length > 0;
+  const isArtifact = hasUrl && attachment.url!.startsWith("/api/artifacts/");
   const label = attachmentLabel(attachment, t);
 
   if (attachment.kind === "image" && hasUrl && !failed) {
@@ -88,7 +89,7 @@ export function AttachmentTile({ attachment, className, inline = false, variant 
     return (
       <a
         href={attachment.url}
-        download={attachment.name ?? label}
+        download={isArtifact ? undefined : attachment.name ?? label}
         title={attachment.name ?? undefined}
         aria-label={label}
         className={cn(

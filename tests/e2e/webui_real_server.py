@@ -11,6 +11,7 @@ import uvicorn
 
 from fleetops.bootstrap.application import build_fleetops_application
 from fleetops.config.application import FleetOpsSettings
+from fleetops.config.llm import LLMProfile
 from fleetops.llm.types import (
     FinishReason,
     LLMRequest,
@@ -54,10 +55,10 @@ class DisconnectableTestApp:
 class BrowserScenarioFakeLLM(FakeLLM):
     """Prompt-routed FakeLLM that keeps browser scenarios independent."""
 
-    def __init__(self) -> None:
+    def __init__(self, model_id: str = "fake-model") -> None:
         super().__init__(
             (),
-            model_id="fake-model",
+            model_id=model_id,
             capabilities=ModelCapabilities(True, False, True, None),
         )
 
@@ -77,19 +78,31 @@ class BrowserScenarioFakeLLM(FakeLLM):
         if "background session a" in lowered:
             await asyncio.sleep(1)
         if any(message.role is LLMRole.TOOL for message in request.messages):
-            response = _completion(_follow_up_answer(lowered), request)
+            response = _completion(_follow_up_answer(lowered), request, self.model_id)
         elif "calculator activity" in lowered:
             response = _tool_response(
-                _tool_call("calculate-browser", "calculator_calculate_expression", {"expression": "21 * 2"})
+                _tool_call(
+                    "calculate-browser",
+                    "calculator_calculate_expression",
+                    {"expression": "21 * 2"},
+                ),
+                self.model_id,
             )
         elif "approval" in lowered:
             suffix = "reject" if "reject" in lowered else "session" if "session" in lowered else "once"
+            tool_name = "apply_patch" if suffix == "session" else "create_file"
+            arguments = (
+                {"files": [{"path": "approval-session.txt", "content": "session\n"}]}
+                if suffix == "session"
+                else {"path": f"approval-{suffix}.txt", "content": f"{suffix}\n", "overwrite": True}
+            )
             response = _tool_response(
                 _tool_call(
                     f"create-{suffix}",
-                    "create_file",
-                    {"path": f"approval-{suffix}.txt", "content": f"{suffix}\n", "overwrite": True},
-                )
+                    tool_name,
+                    arguments,
+                ),
+                self.model_id,
             )
         elif "input required" in lowered:
             response = _tool_response(
@@ -97,10 +110,11 @@ class BrowserScenarioFakeLLM(FakeLLM):
                     "input-browser",
                     "fleetops_request_user_input",
                     {"question": "Which environment should FleetOps inspect?"},
-                )
+                ),
+                self.model_id,
             )
         else:
-            response = _completion(f"Real answer: {prompt}", request)
+            response = _completion(f"Real answer: {prompt}", request, self.model_id)
         for event in response_events(response):
             yield event
 
@@ -109,17 +123,17 @@ def _tool_call(call_id: str, name: str, arguments: dict[str, object]) -> LLMTool
     return LLMToolCall(id=call_id, name=name, arguments_json=json.dumps(arguments))
 
 
-def _tool_response(call: LLMToolCall) -> LLMResponse:
+def _tool_response(call: LLMToolCall, model_id: str) -> LLMResponse:
     return LLMResponse(
         tool_calls=(call,),
         usage=TokenUsage(input_tokens=4, output_tokens=2),
         finish_reason=FinishReason.TOOL_CALLS,
-        model="fake-model",
+        model=model_id,
         latency_ms=1,
     )
 
 
-def _completion(answer: str, request: LLMRequest) -> LLMResponse:
+def _completion(answer: str, request: LLMRequest, model_id: str) -> LLMResponse:
     completion: dict[str, object] = {"outcome": "success", "answer": answer}
     tool_message = next(
         (message for message in reversed(request.messages) if message.role is LLMRole.TOOL),
@@ -141,7 +155,7 @@ def _completion(answer: str, request: LLMRequest) -> LLMResponse:
         ),
         usage=TokenUsage(input_tokens=4, output_tokens=3),
         finish_reason=FinishReason.TOOL_CALLS,
-        model="fake-model",
+        model=model_id,
         latency_ms=1,
     )
 
@@ -156,7 +170,7 @@ def _follow_up_answer(prompt: str) -> str:
     return f"Real answer: {prompt}"
 
 
-async def run(state_dir: Path, static_dir: Path) -> None:
+async def run(state_dir: Path, static_dir: Path, port: int) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     hub = SessionEventHub()
     settings = FleetOpsSettings(
@@ -169,8 +183,20 @@ async def run(state_dir: Path, static_dir: Path) -> None:
         trace_enabled=False,
         _env_file=None,
     )
+    primary = BrowserScenarioFakeLLM()
+    secondary = BrowserScenarioFakeLLM("fake-model-fast")
     application = build_fleetops_application(
-        BrowserScenarioFakeLLM(),
+        primary,
+        llm_clients={primary.model_id: primary, secondary.model_id: secondary},
+        model_profiles=(
+            LLMProfile(
+                "fake-model", "fake-model", "provider-a", "Provider A", "fake-model", True
+            ),
+            LLMProfile(
+                "fake-model-fast", "fake-model-fast", "provider-b", "Provider B",
+                "fake-model-fast", False,
+            ),
+        ),
         application_settings=settings,
         product_event_sink=hub,
     )
@@ -183,7 +209,7 @@ async def run(state_dir: Path, static_dir: Path) -> None:
         uvicorn.Config(
             DisconnectableTestApp(app),
             host="127.0.0.1",
-            port=18766,
+            port=port,
             log_level="warning",
         )
     )
@@ -205,5 +231,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--static-dir", type=Path, required=True)
+    parser.add_argument("--port", type=int, default=18767)
     arguments = parser.parse_args()
-    asyncio.run(run(arguments.state_dir, arguments.static_dir))
+    asyncio.run(run(arguments.state_dir, arguments.static_dir, arguments.port))

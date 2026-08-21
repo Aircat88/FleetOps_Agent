@@ -347,7 +347,9 @@ async def test_persistent_run_records_tool_call_before_dispatch_and_settles_it(t
     assert calls[0].result is not None
     assert calls[0].result["status"] == "success"
     assert first_resume.replay == second_resume.replay
-    assert {item.kind for item in first_resume.replay} == {"user", "assistant", "tool"}
+    assert {item.kind for item in first_resume.replay} == {
+        "user", "assistant", "tool", "run_status"
+    }
     assert len(messages_after) == len(messages)
     assert len(calls_after) == len(calls)
     assert len(runs_after) == len(runs_before)

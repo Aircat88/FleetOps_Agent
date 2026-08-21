@@ -87,6 +87,7 @@ class PreparedAction(BaseModel):
     source_call_id: str = Field(min_length=1)
     requested_by: Literal["model", "user", "runtime"]
     tool_name: str = Field(min_length=1)
+    risk: str = "unknown"
     tool_version: str = Field(min_length=1)
     tool_schema_hash: str = Field(min_length=64, max_length=64)
     parser_id: str | None
@@ -136,7 +137,10 @@ class PreparedAction(BaseModel):
         return value
 
     def hash_payload(self) -> dict[str, JsonValue]:
-        return self.model_dump(mode="json", exclude={"action_hash"})
+        excluded = {"action_hash"}
+        if self.action_version == "prepared-action-v1":
+            excluded.add("risk")
+        return self.model_dump(mode="json", exclude=excluded)
 
 
 class GovernanceDecision(BaseModel):
@@ -239,7 +243,7 @@ class PreparedActionError(RuntimeError):
 
 
 class PreparedActionService:
-    version = "prepared-action-v1"
+    version = "prepared-action-v2"
 
     def __init__(
         self,

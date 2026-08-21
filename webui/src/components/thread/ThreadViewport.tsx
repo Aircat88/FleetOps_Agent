@@ -46,6 +46,7 @@ interface ThreadViewportProps {
   loadingOlder?: boolean;
   userMessageOffset?: number;
   onLoadOlder?: () => Promise<void> | void;
+  onInteractionReply?: (response: Record<string, unknown>) => void;
   onOpenFilePreview?: (path: string) => void;
   onForkFromMessage?: (beforeUserIndex: number) => void;
 }
@@ -118,6 +119,7 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
   loadingOlder = false,
   userMessageOffset = 0,
   onLoadOlder,
+  onInteractionReply,
   onOpenFilePreview,
   onForkFromMessage,
 }, ref) {
@@ -529,6 +531,7 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
                   cliApps={cliApps}
                   mcpPresets={mcpPresets}
                   slashCommands={slashCommands}
+                  onInteractionReply={onInteractionReply}
                   forkBoundaryMessageCount={visibleForkBoundaryMessageCount}
                   onOpenFilePreview={onOpenFilePreview}
                   onForkFromMessage={onForkFromMessage}

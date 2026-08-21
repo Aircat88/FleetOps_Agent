@@ -780,7 +780,9 @@ class ToolRuntime:
             root_user_message_id=context.root_user_message_id,
             source_run_id=run.run_id, source_call_id=call.intent.call_id,
             requested_by="model" if call.intent.requested_by_model else "runtime",
-            tool_name=call.intent.tool_name, tool_version="1",
+            tool_name=call.intent.tool_name,
+            risk=call.registration.definition.risk.value,
+            tool_version="1",
             tool_schema_hash=call.registration.definition.schema_hash,
             parser_id=permission.parser_id, parser_version=permission.parser_version,
             executor_version=permission.executor_version, adapter_version=None,
@@ -900,8 +902,26 @@ class ToolRuntime:
                                  ["approve_once", "approve_for_session", "reject"]
                                  if decision.grantable else ["approve_once", "reject"]
                              )}}},
-            safe_payload={"preview": action.preview.model_dump(mode="json"),
-                          "reason_code": decision.reason_code},
+            safe_payload={
+                "preview": action.preview.model_dump(mode="json"),
+                "reason_code": decision.reason_code,
+                "prepared_action": {
+                    "action_id": action.action_id,
+                    "action_hash": action.action_hash,
+                    "tool_name": action.tool_name,
+                    "risk": action.risk,
+                    "targets": list(action.resolved_targets),
+                    "workspace_root": action.workspace_root,
+                    "preview": action.preview.model_dump(mode="json"),
+                    "effect": action.effect.model_dump(mode="json"),
+                    "verification": {
+                        "required": action.verification_contract.required,
+                        "owner": action.verification_contract.owner,
+                        "method": action.verification_contract.method,
+                        "target_refs": list(action.verification_contract.target_refs),
+                    },
+                },
+            },
         )
         await self._persistence.save_interaction(request)
         await self._persistence.bind_interaction(

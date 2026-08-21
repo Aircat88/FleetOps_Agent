@@ -2024,7 +2024,7 @@ function titleForSection(section: SettingsSectionKey): string {
   return SETTINGS_NAV_ITEMS.find((item) => item.key === section)?.fallback ?? "Settings";
 }
 
-function SettingsSidebar({
+export function SettingsSidebar({
   activeSection,
   onSelectSection,
   onBackToChat,
@@ -8055,7 +8055,7 @@ function OverviewListRow({
   );
 }
 
-function SettingsSectionTitle({ children }: { children: ReactNode }) {
+export function SettingsSectionTitle({ children }: { children: ReactNode }) {
   return (
     <h2 className="mb-2 px-1 text-[13px] font-semibold tracking-[-0.01em] text-foreground/85">
       {children}
@@ -8063,7 +8063,7 @@ function SettingsSectionTitle({ children }: { children: ReactNode }) {
   );
 }
 
-function SettingsGroup({ children }: { children: ReactNode }) {
+export function SettingsGroup({ children }: { children: ReactNode }) {
   return (
     <div className="overflow-hidden rounded-[22px] border border-border/45 bg-card/86 shadow-[0_18px_65px_rgba(15,23,42,0.075)] backdrop-blur-xl dark:border-white/10 dark:shadow-[0_18px_65px_rgba(0,0,0,0.24)]">
       <div className="divide-y divide-border/45">{children}</div>
@@ -8071,7 +8071,7 @@ function SettingsGroup({ children }: { children: ReactNode }) {
   );
 }
 
-function SettingsRow({
+export function SettingsRow({
   title,
   description,
   children,

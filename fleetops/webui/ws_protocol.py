@@ -16,6 +16,7 @@ class NewChatFrame(_Frame):
     workspace_root: str | None = Field(default=None, max_length=4096)
     mode: Literal["approval_required", "full_auto"] = "approval_required"
     machine_scope: tuple[str, ...] = Field(default=(), max_length=100)
+    model_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class AttachFrame(_Frame):
@@ -54,6 +55,13 @@ class WorkspaceScopeFrame(_Frame):
     mode: Literal["approval_required", "full_auto"] | None = None
 
 
+class SetModelFrame(_Frame):
+    type: Literal["set_model"]
+    session_id: str = Field(min_length=1, max_length=256)
+    revision: int = Field(ge=1)
+    model_id: str = Field(min_length=1, max_length=256)
+
+
 InboundFrame = Annotated[
     Union[
         NewChatFrame,
@@ -62,6 +70,7 @@ InboundFrame = Annotated[
         StopFrame,
         InteractionResponseFrame,
         WorkspaceScopeFrame,
+        SetModelFrame,
     ],
     Field(discriminator="type"),
 ]

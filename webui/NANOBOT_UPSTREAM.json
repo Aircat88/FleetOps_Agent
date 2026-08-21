@@ -13,15 +13,27 @@
       "components/ChatList.tsx",
       "components/ConnectionBadge.tsx",
       "components/Sidebar.tsx",
+      "components/AttachmentTile.tsx",
+      "components/settings/SettingsView.tsx",
       "components/thread/StreamErrorNotice.tsx",
+      "components/thread/AgentActivityCluster.tsx",
       "components/thread/ThreadComposer.tsx",
+      "components/thread/ThreadMessages.tsx",
+      "components/thread/ThreadViewport.tsx",
+      "hooks/useTheme.ts",
+      "lib/types.ts",
       "tests/main-randomuuid.test.tsx",
       "tests/setup.ts",
-      "tests/thread-shell.test.tsx"
+      "tests/thread-shell.test.tsx",
+      "tests/thread-messages.test.tsx"
     ],
     "fleetops-only": [
       "FleetOpsApp.tsx",
       "fleetops/**",
+      "components/settings/FleetOps*.tsx",
+      "components/thread/FleetOps*.tsx",
+      "components/thread/InteractionCard.tsx",
+      "components/thread/RunStatusRow.tsx",
       "tests/fleetops-*",
       "vite-env.d.ts"
     ]

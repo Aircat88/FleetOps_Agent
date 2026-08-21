@@ -1,22 +1,22 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  AppWindow,
   ChevronDown,
-  CircleAlert,
   MonitorCog,
-  ShieldCheck,
-  Sparkles,
-  Wrench,
+  X,
 } from "lucide-react";
 
 import { DeleteConfirm } from "@/components/DeleteConfirm";
 import { SessionSearchDialog } from "@/components/SessionSearchDialog";
 import { Sidebar } from "@/components/Sidebar";
+import { FleetOpsSettingsView } from "@/components/settings/FleetOpsSettingsView";
+import type { SettingsSectionKey } from "@/components/settings/SettingsView";
 import { ThreadComposer } from "@/components/thread/ThreadComposer";
 import { ThreadHeader } from "@/components/thread/ThreadHeader";
+import { FleetOpsSessionInfoPopover } from "@/components/thread/FleetOpsSessionInfoPopover";
 import { StreamErrorNotice } from "@/components/thread/StreamErrorNotice";
 import { ThreadViewport } from "@/components/thread/ThreadViewport";
 import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -24,8 +24,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { FleetOpsSession, Interaction, WorkspaceSnapshot } from "@/fleetops/types";
+import type { FleetOpsSession, WorkspaceSnapshot } from "@/fleetops/types";
 import { useFleetOps, type ConnectionState } from "@/fleetops/useFleetOps";
+import { ThemeProvider, useTheme } from "@/hooks/useTheme";
 import { deriveTitle } from "@/lib/format";
 import type {
   ChatSummary,
@@ -43,10 +44,11 @@ export default function FleetOpsApp() {
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionKey>("overview");
   const [deleteTarget, setDeleteTarget] = useState<FleetOpsSession | null>(null);
-  const [theme, setTheme] = useState<"light" | "dark">(() =>
-    document.documentElement.classList.contains("dark") ? "dark" : "light",
-  );
+  const [artifactPreview, setArtifactPreview] = useState<{ url: string; name: string } | null>(null);
+  const [sessionInfoOpen, setSessionInfoOpen] = useState(false);
+  const { theme, toggle: toggleTheme } = useTheme();
 
   const chats = useMemo(() => fleet.sessions.map(toChatSummary), [fleet.sessions]);
   const activeChat = fleet.activeSession ? toChatSummary(fleet.activeSession) : null;
@@ -59,12 +61,17 @@ export default function FleetOpsApp() {
     document.title = view === "chat" ? `${title} · FleetOps` : `${viewLabel(view)} · FleetOps`;
   }, [title, view]);
 
-  const toggleTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    document.documentElement.classList.toggle("dark", next === "dark");
-    localStorage.setItem("fleetops-webui.theme", next);
-  };
+  useEffect(() => {
+    const handleArtifactClick = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      const anchor = target?.closest("a[href^='/api/artifacts/']") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      event.preventDefault();
+      setArtifactPreview({ url: anchor.getAttribute("href") || "", name: anchor.title || "Artifact" });
+    };
+    document.addEventListener("click", handleArtifactClick, true);
+    return () => document.removeEventListener("click", handleArtifactClick, true);
+  }, []);
 
   const openView = (next: View) => {
     setView(next);
@@ -93,7 +100,7 @@ export default function FleetOpsApp() {
       onToggleGroup={() => {}}
       onRequestRenameProject={() => {}}
       onNewChatInProject={() => fleet.newChat()}
-      onOpenSettings={() => openView("settings")}
+      onOpenSettings={() => { setSettingsSection("overview"); openView("settings"); }}
       onOpenApps={() => openView("apps")}
       onOpenSkills={() => openView("skills")}
       onOpenAutomations={() => openView("automations")}
@@ -118,24 +125,27 @@ export default function FleetOpsApp() {
   );
 
   return (
-    <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-background text-foreground">
-      <aside className={sidebarCollapsed ? "hidden w-14 lg:block" : "hidden w-[17rem] lg:block"}>
-        {sidebar}
-      </aside>
-      {mobileSidebar ? (
-        <div className="fixed inset-0 z-40 lg:hidden">
-          <button
-            type="button"
-            className="absolute inset-0 bg-black/50"
-            aria-label="关闭导航"
-            onClick={() => setMobileSidebar(false)}
-          />
-          <aside className="relative h-full w-[min(85vw,17rem)] shadow-2xl">{sidebar}</aside>
-        </div>
+    <ThemeProvider theme={theme}>
+    <div className="relative flex h-dvh min-h-0 w-full overflow-hidden bg-background text-foreground">
+      {view !== "settings" ? (
+        <aside className={sidebarCollapsed ? "hidden w-14 lg:block" : "hidden w-[17rem] lg:block"}>
+          {sidebar}
+        </aside>
       ) : null}
+      <Sheet open={view !== "settings" && mobileSidebar} onOpenChange={setMobileSidebar}>
+        <SheetContent
+          side="left"
+          showCloseButton={false}
+          aria-describedby={undefined}
+          className="w-[min(17rem,calc(100vw-0.75rem))] p-0 lg:hidden"
+        >
+          <SheetTitle className="sr-only">导航</SheetTitle>
+          {sidebar}
+        </SheetContent>
+      </Sheet>
 
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        <ThreadHeader
+        {view === "chat" ? <ThreadHeader
           title={view === "chat" ? title : viewLabel(view)}
           onToggleSidebar={() => {
             if (window.matchMedia("(min-width: 1024px)").matches) setSidebarCollapsed((value) => !value);
@@ -143,24 +153,52 @@ export default function FleetOpsApp() {
           }}
           theme={theme}
           onToggleTheme={toggleTheme}
-        />
+          sessionInfoAction={fleet.activeSession ? (
+            <FleetOpsSessionInfoPopover
+              sessionId={fleet.activeSession.session_id}
+              load={fleet.loadSessionInfo}
+              open={sessionInfoOpen}
+              onOpenChange={setSessionInfoOpen}
+            />
+          ) : undefined}
+        /> : null}
         {view === "chat" ? (
           <FleetOpsThread
             fleet={fleet}
             onOpenModels={() => {
               window.location.hash = "#/settings/models";
+              setSettingsSection("models");
               setView("settings");
             }}
           />
         ) : (
-          <FleetOpsUtilityView
-            view={view}
+          <FleetOpsSettingsView
+            initialSection={view === "settings" ? settingsSection : view}
+            showSidebar={view === "settings"}
             session={fleet.activeSession}
             settings={fleet.settings}
             capabilities={fleet.capabilities}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onBackToChat={() => openView("chat")}
+            onSectionChange={(section) => {
+              setSettingsSection(section);
+              window.location.hash = section === "overview" ? "#/settings" : `#/settings/${section}`;
+            }}
           />
         )}
       </main>
+      {artifactPreview ? (
+        <aside className="absolute inset-y-0 right-0 z-30 flex w-[min(42rem,92vw)] flex-col border-l border-border/60 bg-background shadow-2xl">
+          <div className="flex h-12 items-center gap-2 border-b border-border/55 px-3">
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">{artifactPreview.name}</span>
+            <Button type="button" variant="ghost" size="icon" onClick={() => setArtifactPreview(null)} aria-label="关闭 Artifact 预览">
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+          <iframe title={artifactPreview.name} src={artifactPreview.url} className="min-h-0 flex-1 bg-background" sandbox="allow-same-origin" />
+        </aside>
+      ) : null}
 
       <SessionSearchDialog
         open={searchOpen}
@@ -181,6 +219,7 @@ export default function FleetOpsApp() {
         }}
       />
     </div>
+    </ThemeProvider>
   );
 }
 
@@ -195,6 +234,14 @@ function FleetOpsThread({
   const workspaceControls = toWorkspaceControls(fleet.workspaces, fleet.capabilities.workspace);
   const connected = fleet.connection === "connected";
   const slashCommands = fleet.commands as SlashCommand[];
+  const modelProfiles = fleet.bootstrap?.model_profiles ?? [];
+  const selectedModelId = fleet.activeSession?.model_id
+    ?? fleet.preferredModelId
+    ?? fleet.bootstrap?.current_model?.profile_id
+    ?? null;
+  const selectedModel = modelProfiles.find((item) => item.profile_id === selectedModelId)
+    ?? fleet.bootstrap?.current_model
+    ?? null;
   const composer = (
     <div className="mx-auto w-full max-w-[49.5rem]">
       {fleet.error ? (
@@ -203,18 +250,27 @@ function FleetOpsThread({
           onDismiss={fleet.clearError}
         />
       ) : null}
-      {fleet.interaction ? (
-        <FleetOpsInteractionPanel interaction={fleet.interaction} onReply={fleet.reply} />
-      ) : null}
       <ThreadComposer
         variant={fleet.messages.length ? "thread" : "hero"}
         onSend={(content) => { fleet.submit(content); }}
         onStop={fleet.cancel}
         disabled={!connected || Boolean(fleet.interaction)}
         isStreaming={fleet.running}
-        modelLabel={fleet.bootstrap?.model_display_name ?? fleet.activeSession?.model_id ?? null}
+        modelLabel={selectedModel?.label ?? fleet.activeSession?.model_id ?? null}
+        modelProvider={selectedModel?.provider_id ?? null}
+        modelProviderLabel={selectedModel?.provider_label ?? null}
         modelNeedsSetup={false}
-        onModelBadgeClick={onOpenModels}
+        onModelBadgeClick={fleet.capabilities.model_selection ? undefined : onOpenModels}
+        modelOptions={modelProfiles.map((item) => ({
+          id: item.profile_id,
+          label: item.label,
+          provider: item.provider_id,
+          providerLabel: item.provider_label,
+        }))}
+        selectedModelId={selectedModelId}
+        onModelSelect={(modelId) => { fleet.selectModel(modelId); }}
+        modelSelectionDisabled={fleet.running || Boolean(fleet.interaction)}
+        allowRemoteProviderLogo={false}
         slashCommands={slashCommands}
         runStartedAt={fleet.runStartedAt}
         workspaceScope={workspaceScope}
@@ -256,61 +312,8 @@ function FleetOpsThread({
       hasMoreBefore={fleet.hasMoreBefore}
       loadingOlder={fleet.loadingOlder}
       onLoadOlder={fleet.loadOlder}
+      onInteractionReply={fleet.reply}
     />
-  );
-}
-
-function FleetOpsInteractionPanel({
-  interaction,
-  onReply,
-}: {
-  interaction: Interaction;
-  onReply: (response: Record<string, unknown>) => void;
-}) {
-  const [answer, setAnswer] = useState("");
-  const prompt = String(interaction.safe_payload.prompt ?? interaction.safe_payload.question ?? "需要你的确认");
-
-  if (interaction.kind === "user_input") {
-    const submit = (event: FormEvent) => {
-      event.preventDefault();
-      if (answer.trim()) onReply({ answer: answer.trim() });
-    };
-    return (
-      <form onSubmit={submit} className="mb-2 rounded-lg border border-border/70 bg-card px-3 py-3 shadow-sm">
-        <label htmlFor="fleetops-interaction-answer" className="text-sm font-medium">{prompt}</label>
-        <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-          <input
-            id="fleetops-interaction-answer"
-            value={answer}
-            onChange={(event) => setAnswer(event.target.value)}
-            className="h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            autoFocus
-          />
-          <Button type="submit" disabled={!answer.trim()} className="h-11">继续</Button>
-        </div>
-      </form>
-    );
-  }
-
-  return (
-    <section aria-label="审批请求" className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-3">
-      <div className="flex items-start gap-2">
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">{prompt}</p>
-          {interaction.prepared_action_hash ? (
-            <p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={interaction.prepared_action_hash}>
-              {interaction.prepared_action_hash}
-            </p>
-          ) : null}
-        </div>
-      </div>
-      <div className="mt-3 flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={() => onReply({ decision: "reject" })}>拒绝</Button>
-        <Button type="button" variant="outline" onClick={() => onReply({ decision: "approve_once" })}>批准一次</Button>
-        <Button type="button" onClick={() => onReply({ decision: "approve_for_session" })}>本 Session 批准</Button>
-      </div>
-    </section>
   );
 }
 
@@ -353,62 +356,6 @@ function FleetOpsMachineScope({
           })}
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
-  );
-}
-
-function FleetOpsUtilityView({
-  view,
-  session,
-  settings,
-  capabilities,
-}: {
-  view: Exclude<View, "chat">;
-  session: FleetOpsSession | null;
-  settings: ReturnType<typeof useFleetOps>["settings"];
-  capabilities: ReturnType<typeof useFleetOps>["capabilities"];
-}) {
-  const icons = { settings: Wrench, apps: AppWindow, automations: Sparkles, skills: ShieldCheck };
-  const Icon = icons[view];
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-8 sm:px-8">
-      <div className="mx-auto max-w-3xl">
-        <div className="flex items-center gap-3 border-b border-border/70 pb-5">
-          <Icon className="h-5 w-5 text-muted-foreground" />
-          <div>
-            <h2 className="text-lg font-semibold">{viewLabel(view)}</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {view === "settings" ? "FleetOps 运行时事实" : "当前 Gateway 未提供此业务合同"}
-            </p>
-          </div>
-        </div>
-        {view === "settings" ? (
-          <dl className="grid gap-x-8 gap-y-5 py-6 sm:grid-cols-2">
-            <Fact label="Environment" value={settings?.environment_id} />
-            <Fact label="Model" value={settings?.model_id ?? session?.model_id} />
-            <Fact label="Policy" value={settings?.policy_version} />
-            <Fact label="Workspace" value={session?.workspace_root ?? settings?.default_workspace_root} />
-            <Fact label="Persistence" value={settings?.persistence} />
-            <Fact label="Model selection" value={capabilities.model_selection ? "Supported" : "Single model"} />
-            <Fact label="Attachments" value={capabilities.attachments ? "Supported" : "Unavailable"} />
-            <Fact label="SSH host key" value={settings?.ssh_host_key_verified ? "Verified" : "Not verified"} />
-          </dl>
-        ) : (
-          <div className="flex items-start gap-3 py-6 text-sm text-muted-foreground">
-            <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <p>该入口保持只读，不会发送 nanobot Provider、Channel 或配置请求。</p>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function Fact({ label, value }: { label: string; value: unknown }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
-      <dd className="mt-1 break-words text-sm text-foreground">{String(value ?? "-")}</dd>
     </div>
   );
 }

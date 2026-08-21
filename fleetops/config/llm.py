@@ -1,8 +1,10 @@
-"""Provider-neutral settings for the configured LLM client."""
+"""Provider-neutral settings and safe WebUI model profile metadata."""
 
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
+from pydantic import ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +17,7 @@ class LLMSettings(BaseSettings):
     )
 
     adapter: Literal["openai_compatible"] = "openai_compatible"
+    provider: str = "openai_compatible"
     model: str
     api_key: SecretStr
     base_url: str
@@ -43,3 +46,54 @@ class LLMSettings(BaseSettings):
         if not value.strip():
             raise ValueError("base_url must not be empty")
         return value
+
+
+@dataclass(frozen=True, slots=True)
+class LLMProfile:
+    """Browser-safe identity for one server-owned LLM configuration."""
+
+    profile_id: str
+    model_id: str
+    provider_id: str
+    provider_label: str
+    label: str
+    is_default: bool = False
+
+
+def load_webui_llm_profiles() -> tuple[tuple[LLMProfile, LLMSettings], ...]:
+    """Load the primary profile and the optional configured secondary profile.
+
+    The secondary prefix remains backward compatible with the existing real-model
+    evaluation environment while becoming an explicit production profile only for
+    the WebUI assembly. Credentials never enter ``LLMProfile``.
+    """
+
+    primary = LLMSettings()
+    values: list[tuple[LLMProfile, LLMSettings]] = [
+        (_profile(primary, is_default=True), primary)
+    ]
+    try:
+        secondary = LLMSettings(_env_prefix="FLEETOPS_SECONDARY_LLM_")
+    except ValidationError:
+        try:
+            secondary = LLMSettings(_env_prefix="FLEETOPS_EVAL_SECONDARY_LLM_")
+        except ValidationError:
+            secondary = None
+    if secondary is not None:
+        values.append((_profile(secondary, is_default=False), secondary))
+    ids = [item.profile_id for item, _ in values]
+    if len(ids) != len(set(ids)):
+        raise ValueError("WebUI model profile IDs must be unique")
+    return tuple(values)
+
+
+def _profile(settings: LLMSettings, *, is_default: bool) -> LLMProfile:
+    provider = settings.provider.strip() or settings.adapter
+    return LLMProfile(
+        profile_id=settings.model,
+        model_id=settings.model,
+        provider_id=provider,
+        provider_label=provider.replace("_", " ").strip().title(),
+        label=settings.model.split("/")[-1],
+        is_default=is_default,
+    )

@@ -191,6 +191,17 @@ class NodeContext:
                             RuntimeEventType.LLM_TEXT_DELTA,
                             {"block_id": event.block_id, "text": event.text},
                         )
+                    elif event.type is LLMStreamEventType.REASONING_DELTA:
+                        streamed_content = True
+                        await self.run.events.emit(
+                            RuntimeEventType.LLM_REASONING_DELTA,
+                            {"block_id": event.block_id, "text": event.text},
+                        )
+                    elif event.type is LLMStreamEventType.REASONING_END:
+                        await self.run.events.emit(
+                            RuntimeEventType.LLM_REASONING_END,
+                            {"block_id": event.block_id},
+                        )
                     elif event.type is LLMStreamEventType.TOOL_INPUT_START:
                         streamed_content = True
                         assert event.call_id is not None and event.name is not None

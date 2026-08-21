@@ -20,6 +20,7 @@ from fleetops.webui.ws_protocol import (
     InteractionResponseFrame,
     MessageFrame,
     NewChatFrame,
+    SetModelFrame,
     StopFrame,
     WorkspaceScopeFrame,
 )
@@ -103,6 +104,7 @@ class WebUIGateway:
                             workspace_root=frame.workspace_root,
                             mode=SessionMode(frame.mode),
                             machine_scope=frame.machine_scope,
+                            model_id=frame.model_id,
                         )
                         await attach(metadata.session_id)
                     elif isinstance(frame, AttachFrame):
@@ -126,6 +128,16 @@ class WebUIGateway:
                         if frame.session_id not in subscriptions:
                             raise PermissionError("Session must be attached before changing scope")
                         metadata = await self._set_scope(frame)
+                        await send({"type": "session_updated", "session": session_payload(metadata)})
+                    elif isinstance(frame, SetModelFrame):
+                        if frame.session_id not in subscriptions:
+                            raise PermissionError("Session must be attached before changing model")
+                        metadata = await self.application.sessions.set_model(
+                            session_id=frame.session_id,
+                            model_id=frame.model_id,
+                            actor_id=self.actor_id,
+                            expected_revision=frame.revision,
+                        )
                         await send({"type": "session_updated", "session": session_payload(metadata)})
                 except ValidationError:
                     await send(self._error("invalid_frame", "Frame validation failed"))

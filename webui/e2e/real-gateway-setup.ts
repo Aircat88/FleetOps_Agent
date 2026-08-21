@@ -1,17 +1,20 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { build } from "vite";
+import { fileURLToPath } from "node:url";
 
-const HEALTH_URL = "http://127.0.0.1:18766/health";
+const PORT = 18767;
+const HEALTH_URL = `http://127.0.0.1:${PORT}/health`;
 
 export default async function startRealGateway() {
-  const stateDir = await mkdtemp(path.join(tmpdir(), "fleetops-webui-e2e-"));
+  const webuiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const root = path.resolve(webuiRoot, "..");
+  const stateDir = await mkdtemp(path.join(root, "tmp", "phase72-webui-e2e-"));
   const staticDir = path.join(stateDir, "dist");
-  const root = path.resolve(process.cwd(), "..");
   const python = path.join(root, ".venv", "Scripts", "python.exe");
   await build({
+    root: webuiRoot,
     logLevel: "warn",
     build: {
       outDir: staticDir,
@@ -26,6 +29,8 @@ export default async function startRealGateway() {
       stateDir,
       "--static-dir",
       staticDir,
+      "--port",
+      String(PORT),
     ],
     { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
   );

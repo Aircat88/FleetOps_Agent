@@ -25,6 +25,7 @@ class SessionErrorCode(StrEnum):
     APPROVAL_MISMATCH = "session_approval_mismatch"
     UNAVAILABLE = "application_shutting_down"
     NO_ACTIVE_RUN = "no_active_run"
+    MODEL_UNAVAILABLE = "session_model_unavailable"
 
 
 _SAFE_ERROR_MESSAGES = {
@@ -41,6 +42,7 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.APPROVAL_MISMATCH: "Approval does not match the pending action plan",
     SessionErrorCode.UNAVAILABLE: "Application is shutting down",
     SessionErrorCode.NO_ACTIVE_RUN: "Session has no active run",
+    SessionErrorCode.MODEL_UNAVAILABLE: "Requested model is unavailable",
 }
 
 
@@ -130,11 +132,15 @@ class SessionReplayEntry(BaseModel):
     entry_id: str = Field(min_length=1)
     sequence: int = Field(ge=1)
     run_id: str | None = None
-    kind: Literal["user", "assistant", "tool", "system"]
+    kind: Literal["user", "assistant", "tool", "system", "interaction", "run_status"]
     content: str | None = None
+    reasoning: str | None = None
     tool_name: str | None = None
     tool_status: str | None = None
     tool_summary: dict[str, object] | None = None
+    interaction: dict[str, object] | None = None
+    run_status: str | None = None
+    duration_ms: int | None = Field(default=None, ge=0)
     created_at: datetime
 
 

@@ -58,6 +58,12 @@ async def bootstrap(request: Request) -> JSONResponse:
         return _reject_auth()
     gateway = request.app.state.gateway
     issued = gateway.tokens.issue()
+    profiles = [_model_profile_payload(item) for item in gateway.application.model_profiles]
+    default_profile = next(item for item in profiles if item["is_default"])
+    capabilities = {
+        **WEBUI_CAPABILITIES,
+        "model_selection": len(profiles) > 1,
+    }
     return _json(
         {
             "token": issued.value,
@@ -65,9 +71,11 @@ async def bootstrap(request: Request) -> JSONResponse:
             "ws_path": "/webui/ws",
             "actor_id": gateway.actor_id,
             "environment_id": gateway.environment_id,
-            "model_display_name": gateway.application.runtime.model_id,
+            "model_display_name": default_profile["label"],
+            "current_model": default_profile,
+            "model_profiles": profiles,
             "limits": {"message_chars": 64_000, "frame_bytes": gateway.max_frame_bytes},
-            "capabilities": WEBUI_CAPABILITIES,
+            "capabilities": capabilities,
         }
     )
 
@@ -164,11 +172,16 @@ async def settings(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _reject_auth()
     gateway = request.app.state.gateway
+    profiles = [_model_profile_payload(item) for item in gateway.application.model_profiles]
+    default_profile = next(item for item in profiles if item["is_default"])
     return _json(
         {
             "supported": True,
             "environment_id": gateway.environment_id,
-            "model_id": gateway.application.runtime.model_id,
+            "model_id": default_profile["model_id"],
+            "provider_id": default_profile["provider_id"],
+            "provider_label": default_profile["provider_label"],
+            "model_profiles": profiles,
             "policy_version": gateway.application.runtime.policy_version,
             "default_workspace_root": str(gateway.application.default_workspace_root),
             "persistence": "sqlite",
@@ -190,6 +203,72 @@ async def usage(request: Request) -> JSONResponse:
                 for item in values
             ]
         }
+    )
+
+
+async def session_info(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    session_id = request.path_params["session_id"]
+    try:
+        result, storage, runs, interactions = await gateway.application.sessions.inspect_session(
+            session_id=session_id, actor_id=gateway.actor_id
+        )
+    except SessionServiceError as exc:
+        return _service_error(exc)
+    latest = runs[-1] if runs else None
+    return _json({
+        "session": session_display_payload(result),
+        "storage": asdict(storage),
+        "run_count": len(runs),
+        "latest_run": (
+            {
+                "run_id": latest.run_id,
+                "status": latest.status.value,
+                "started_at": latest.started_at.isoformat(),
+                "completed_at": latest.completed_at.isoformat() if latest.completed_at else None,
+                "llm_calls": latest.llm_calls,
+                "tool_calls": latest.tool_calls,
+            }
+            if latest else None
+        ),
+        "pending_interaction_count": sum(item.status.value == "pending" for item in interactions),
+    })
+
+
+async def artifact_content(request: Request) -> Response:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    artifact_id = request.path_params["artifact_id"]
+    try:
+        metadata = await gateway.application.artifacts.metadata(artifact_id)
+    except ValueError:
+        return _json({"error": {"code": "invalid_artifact", "message": "Invalid artifact"}}, 404)
+    if metadata is None:
+        return _json({"error": {"code": "artifact_not_found", "message": "Artifact not found"}}, 404)
+    try:
+        await gateway.application.sessions.get_session(
+            session_id=metadata.session_id, actor_id=gateway.actor_id
+        )
+    except SessionServiceError as exc:
+        return _service_error(exc)
+    if metadata.redaction_class.value == "sensitive":
+        return _json({"error": {"code": "artifact_sensitive", "message": "Sensitive artifact content is locked"}}, 403)
+    content = await gateway.application.artifacts.read(artifact_id)
+    inline = metadata.media_type.startswith("text/") or metadata.media_type in {
+        "application/json", "image/png", "image/jpeg", "image/webp", "image/gif"
+    }
+    extension = _artifact_extension(metadata.media_type)
+    return Response(
+        content,
+        media_type=metadata.media_type,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="artifact-{artifact_id[:10]}.{extension}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -236,3 +315,25 @@ async def unsupported(request: Request) -> JSONResponse:
 
 async def no_content(_request: Request) -> Response:
     return Response(status_code=204)
+
+
+def _model_profile_payload(profile) -> dict[str, object]:
+    return {
+        "profile_id": profile.profile_id,
+        "model_id": profile.model_id,
+        "provider_id": profile.provider_id,
+        "provider_label": profile.provider_label,
+        "label": profile.label,
+        "is_default": profile.is_default,
+    }
+
+
+def _artifact_extension(media_type: str) -> str:
+    return {
+        "text/plain": "txt",
+        "application/json": "json",
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "image/webp": "webp",
+        "image/gif": "gif",
+    }.get(media_type, "bin")

@@ -33,6 +33,11 @@ test("runs canonical sessions, tools, refresh, isolation, cancellation, scope, a
 
   await submit(page, "real gateway hello");
   await expect(messages.getByText("Real answer: real gateway hello")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+  await page.getByRole("button", { name: "Session 信息" }).click();
+  await expect(page.getByText("Tool 调用")).toBeVisible();
+  await expect(page.getByText("fake-model", { exact: true }).first()).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.reload();
   await expect(page.getByRole("status")).toContainText("Connected");
   await expect(messages.getByText("Real answer: real gateway hello")).toBeVisible();
@@ -77,15 +82,42 @@ test("completes all governance interactions through the real Gateway", async ({ 
     await page.getByRole("button", { name: button }).click();
     await expect(page.getByLabel("审批请求")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("status")).toContainText("Connected");
+    await expect(page.getByLabel("审批历史")).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+    if (prompt === "approval once") {
+      await page.getByTestId("thread-message-region").getByRole("button", { name: /Edited/i }).click();
+      const artifact = page.locator("a[href^='/api/artifacts/']").first();
+      await expect(artifact).toBeVisible();
+      await artifact.click();
+      await expect(page.getByRole("button", { name: "关闭 Artifact 预览" })).toBeVisible();
+      await page.getByRole("button", { name: "关闭 Artifact 预览" }).click();
+    }
   }
 
   await newChat(page);
   await submit(page, "input required");
   await page.getByLabel("Which environment should FleetOps inspect?").fill("staging");
   await page.getByRole("button", { name: "继续" }).click();
+  await expect(page.getByLabel("用户输入历史")).toHaveCount(1);
   await expect(page.getByTestId("thread-message-region").getByText(
     "Input accepted through the real interaction service.",
   )).toBeVisible();
+});
+
+test("selects a model profile for a new and an idle Session", async ({ page }) => {
+  await page.getByRole("button", { name: /fake-model/i }).click();
+  await page.getByText("fake-model-fast", { exact: true }).click();
+  await submit(page, "secondary model session");
+  await expect(page.getByTestId("thread-message-region").getByText(
+    "Real answer: secondary model session",
+  )).toBeVisible();
+  await expect(page.getByRole("button", { name: /fake-model-fast/i })).toBeVisible();
+
+  await page.getByRole("button", { name: /fake-model-fast/i }).click();
+  await page.getByText("fake-model", { exact: true }).click();
+  await expect(page.getByRole("button", { name: /fake-model/i })).toBeVisible();
 });
 
 test("reloads cleanly after a session is closed", async ({ page }) => {

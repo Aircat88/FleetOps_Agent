@@ -3,6 +3,7 @@ import type {
   FleetOpsCommand,
   FleetOpsSession,
   SettingsSnapshot,
+  SessionInfoSnapshot,
   ThreadSnapshot,
   WorkspaceSnapshot,
 } from "./types";
@@ -39,6 +40,10 @@ export class FleetOpsApi {
 
   settings(): Promise<SettingsSnapshot> {
     return this.get("/api/settings");
+  }
+
+  sessionInfo(sessionId: string): Promise<SessionInfoSnapshot> {
+    return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/info`);
   }
 
   async closeSession(session: FleetOpsSession): Promise<void> {

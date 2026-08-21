@@ -35,6 +35,7 @@ class LLMMessage(BaseModel):
 
     role: LLMRole
     content: str | None = Field(default=None, repr=False)
+    reasoning_content: str | None = Field(default=None, repr=False)
     tool_call_id: str | None = None
     tool_calls: tuple[LLMToolCall, ...] = ()
 

@@ -51,6 +51,7 @@ from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDr
 from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
 from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProjector
 from fleetops.llm.client import LLMClient
+from fleetops.config.llm import LLMProfile
 from fleetops.security.redaction import SecretRedactor
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
@@ -73,6 +74,7 @@ class FleetOpsApplication:
     local_driver: WindowsLocalProcessDriver
     session_expiry: SessionExpiryCoordinator
     default_workspace_root: Path
+    model_profiles: tuple[LLMProfile, ...] = ()
 
     async def start(self) -> None:
         await self.session_store.initialize()
@@ -105,6 +107,8 @@ class FleetOpsApplication:
 def build_fleetops_application(
     llm: LLMClient,
     *,
+    llm_clients: dict[str, LLMClient] | None = None,
+    model_profiles: tuple[LLMProfile, ...] | None = None,
     runtime_settings: RuntimeSettings | None = None,
     context_settings: ContextSettings | None = None,
     application_settings: FleetOpsSettings | None = None,
@@ -189,6 +193,7 @@ def build_fleetops_application(
     if any(not item.read_only for item in registry.snapshot().definitions):
         if not policy_config.has_write_approval_rule:
             raise ValueError("Write Tool requires an approval-required policy rule")
+    redactor = SecretRedactor(redaction_secrets)
     runtime = build_runtime(
         llm,
         runtime_config,
@@ -197,7 +202,7 @@ def build_fleetops_application(
         InventoryTargetResolver(inventory),
         audit,
         artifacts,
-        SecretRedactor(redaction_secrets),
+        redactor,
         environment_id=inventory.environment_id,
         inventory=inventory,
         local_command_parser=local_parser,
@@ -206,6 +211,7 @@ def build_fleetops_application(
         session_authorizer=FleetOpsSessionToolAuthorizer(session_store),
         tool_call_transitions=session_store,
         persistence=session_store,
+        llm_clients=llm_clients,
     )
     agent = FleetOpsAgent.create(
         runtime=runtime.runtime,
@@ -274,10 +280,22 @@ def build_fleetops_application(
         artifacts=artifacts,
         inventory=inventory,
         active_runs=active_runs,
+        model_ids=runtime.model_ids,
+        redactor=redactor,
     )
     session_expiry = SessionExpiryCoordinator(
         sessions,
         scan_interval_seconds=app_config.session_expiry_scan_seconds,
+    )
+    safe_profiles = model_profiles or (
+        LLMProfile(
+            profile_id=runtime.model_id,
+            model_id=runtime.model_id,
+            provider_id="openai_compatible",
+            provider_label="OpenAI Compatible",
+            label=runtime.model_id,
+            is_default=True,
+        ),
     )
     return FleetOpsApplication(
         profile=profile,
@@ -295,6 +313,7 @@ def build_fleetops_application(
         local_driver=local_driver,
         session_expiry=session_expiry,
         default_workspace_root=default_workspace_root,
+        model_profiles=safe_profiles,
     )
 
 

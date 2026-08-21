@@ -14,7 +14,7 @@ assets over a controlled local HTTP origin; `file://` is not supported.
 matches the Playwright content viewport rather than including the Windows
 title bar and borders. The minimum content width remains 390 pixels.
 
-## Phase 7.1 verification
+## Phase 7.2 verification
 
 The production bundle was checked at `1280x800`, `1440x900`, and `390x844`.
 The stable screenshots have no horizontal document overflow, clipped controls,

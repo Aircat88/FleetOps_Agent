@@ -192,7 +192,11 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
             record_revision: 1,
             prepared_action_hash: "a".repeat(64),
             safe_payload: { prompt: "Allow the governed action?" },
-            response_schema: {},
+            response_schema: {
+              properties: {
+                decision: { enum: ["approve_once", "approve_for_session", "reject"] },
+              },
+            },
             expires_at: null,
           };
           interactions.set(sessionId, value);
@@ -407,4 +411,21 @@ test("has no root overflow at the required desktop and mobile viewports", async 
       fullPage: true,
     });
   }
+});
+
+test("uses the nanobot Settings shell and mobile Sheet", async ({ page }) => {
+  await openApp(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
+  await page.getByRole("button", { name: "Models" }).click();
+  await expect(page.getByRole("heading", { name: "Models" })).toBeVisible();
+  await page.getByRole("button", { name: "Channels" }).click();
+  await expect(page.getByText("当前版本未接入")).toBeVisible();
+  await page.getByRole("button", { name: /Back to chat/i }).click();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("navigation", { name: "Sidebar navigation" })).toBeVisible();
 });

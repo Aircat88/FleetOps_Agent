@@ -50,6 +50,12 @@ import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
@@ -167,6 +173,16 @@ interface ThreadComposerProps {
   modelProviderLabel?: string | null;
   modelNeedsSetup?: boolean;
   onModelBadgeClick?: () => void;
+  modelOptions?: Array<{
+    id: string;
+    label: string;
+    provider: string;
+    providerLabel: string;
+  }>;
+  selectedModelId?: string | null;
+  onModelSelect?: (modelId: string) => void;
+  modelSelectionDisabled?: boolean;
+  allowRemoteProviderLogo?: boolean;
   variant?: "thread" | "hero";
   slashCommands?: SlashCommand[];
   cliApps?: CliAppInfo[];
@@ -799,6 +815,11 @@ export function ThreadComposer({
   modelProviderLabel = null,
   modelNeedsSetup = false,
   onModelBadgeClick,
+  modelOptions = [],
+  selectedModelId = null,
+  onModelSelect,
+  modelSelectionDisabled = false,
+  allowRemoteProviderLogo = true,
   variant = "thread",
   slashCommands = [],
   cliApps = [],
@@ -1985,6 +2006,11 @@ export function ThreadComposer({
                 needsSetup={modelNeedsSetup}
                 isHero={isHero}
                 onClick={onModelBadgeClick}
+                options={modelOptions}
+                selectedId={selectedModelId}
+                onSelect={onModelSelect}
+                selectionDisabled={modelSelectionDisabled}
+                allowRemoteProviderLogo={allowRemoteProviderLogo}
               />
             ) : null}
             {showVoiceButton ? (
@@ -2273,6 +2299,11 @@ function ComposerModelBadge({
   needsSetup,
   isHero,
   onClick,
+  options,
+  selectedId,
+  onSelect,
+  selectionDisabled,
+  allowRemoteProviderLogo,
 }: {
   label: string;
   provider?: string | null;
@@ -2280,30 +2311,32 @@ function ComposerModelBadge({
   needsSetup?: boolean;
   isHero: boolean;
   onClick?: () => void;
+  options: Array<{ id: string; label: string; provider: string; providerLabel: string }>;
+  selectedId?: string | null;
+  onSelect?: (modelId: string) => void;
+  selectionDisabled?: boolean;
+  allowRemoteProviderLogo: boolean;
 }) {
   const inferredProvider = needsSetup ? null : provider || inferProviderFromModelName(label);
   const brand = providerBrand(inferredProvider);
-  const { logoUrl, onLogoError, onLogoLoad } = useLogoFallback(brand?.logoUrls);
+  const logo = useLogoFallback(brand?.logoUrls);
+  const logoUrl = allowRemoteProviderLogo ? logo.logoUrl : null;
+  const { onLogoError, onLogoLoad } = logo;
   const showLogo = !!logoUrl;
   const title = providerLabel ? `${label} · ${providerLabel}` : label;
-  const interactive = Boolean(onClick);
+  const hasPicker = options.length > 1 && Boolean(onSelect);
+  const interactive = Boolean(onClick) || hasPicker;
   const Container = interactive ? "button" : "span";
-
-  return (
-    <Container
-      title={title}
-      type={interactive ? "button" : undefined}
-      onClick={onClick}
-      className={cn(
-        "inline-flex min-w-0 items-center rounded-full border border-border/55 bg-card font-medium text-foreground/82",
-        "shadow-[0_2px_8px_rgba(15,23,42,0.045)]",
-        interactive && "cursor-pointer hover:bg-accent/55 hover:text-foreground",
-        needsSetup && "border-amber-500/35 bg-amber-50/70 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200",
-        isHero
-          ? "h-8 max-w-[min(12.5rem,44vw)] gap-1.5 px-2 text-[11.5px]"
-          : "h-9 max-w-[min(12rem,44vw)] gap-2 px-2.5 text-[12px]",
-      )}
-    >
+  const className = cn(
+    "inline-flex min-w-0 items-center rounded-full border border-border/55 bg-card font-medium text-foreground/82",
+    "shadow-[0_2px_8px_rgba(15,23,42,0.045)]",
+    interactive && "cursor-pointer hover:bg-accent/55 hover:text-foreground",
+    needsSetup && "border-amber-500/35 bg-amber-50/70 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200",
+    isHero
+      ? "h-8 max-w-[min(12.5rem,44vw)] gap-1.5 px-2 text-[11.5px]"
+      : "h-9 max-w-[min(12rem,44vw)] gap-2 px-2.5 text-[12px]",
+  );
+  const content = <>
       <span
         data-testid={needsSetup ? "composer-model-setup-icon" : inferredProvider ? `composer-model-logo-${inferredProvider}` : "composer-model-logo"}
         className={cn(
@@ -2346,6 +2379,41 @@ function ComposerModelBadge({
         )}
       </span>
       <span className="truncate">{label}</span>
+      {hasPicker ? <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" /> : null}
+    </>;
+
+  if (hasPicker) {
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" title={title} className={className} disabled={selectionDisabled}>
+            {content}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-[min(22rem,calc(100vw-1.5rem))] rounded-2xl p-1.5">
+          {options.map((option) => (
+            <DropdownMenuItem
+              key={option.id}
+              onSelect={() => onSelect?.(option.id)}
+              className={cn(
+                "flex cursor-default items-center justify-between gap-3 rounded-xl px-3 py-2.5",
+                option.id === selectedId && "bg-muted/80",
+              )}
+            >
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-medium">{option.label}</span>
+                <span className="block truncate text-xs text-muted-foreground">{option.providerLabel}</span>
+              </span>
+              {option.id === selectedId ? <span className="text-xs text-emerald-600">当前</span> : null}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+  return (
+    <Container title={title} type={interactive ? "button" : undefined} onClick={onClick} className={className}>
+      {content}
     </Container>
   );
 }

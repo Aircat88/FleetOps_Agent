@@ -14,7 +14,11 @@ const ThemeContext = createContext<Theme>("light");
 
 function readStored(): Theme | null {
   try {
-    const v = localStorage.getItem(STORAGE_KEY);
+    const legacy = localStorage.getItem("fleetops-webui.theme");
+    const v = localStorage.getItem(STORAGE_KEY) ?? legacy;
+    if (!localStorage.getItem(STORAGE_KEY) && (legacy === "light" || legacy === "dark")) {
+      localStorage.setItem(STORAGE_KEY, legacy);
+    }
     return v === "light" || v === "dark" ? v : null;
   } catch {
     return null;

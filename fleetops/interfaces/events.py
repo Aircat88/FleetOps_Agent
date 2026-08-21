@@ -78,6 +78,25 @@ class TextDelta(ProductEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReasoningDelta(ProductEvent):
+    event_type: ClassVar[str] = "reasoning_delta"
+    block_id: str
+    text: str
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {"block_id": self.block_id, "text": self.text}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReasoningEnded(ProductEvent):
+    event_type: ClassVar[str] = "reasoning_end"
+    block_id: str
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {"block_id": self.block_id}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ContextUsageUpdated(ProductEvent):
     """Safe request-size telemetry; deliberately contains no prompt material."""
 
@@ -257,6 +276,17 @@ class RuntimeProductEventProjector:
             if not isinstance(block_id, str) or not isinstance(text, str):
                 return None
             return TextDelta(**common, block_id=block_id, text=text)
+        if event.type is RuntimeEventType.LLM_REASONING_DELTA:
+            block_id = event.payload.get("block_id")
+            text = event.payload.get("text")
+            if not isinstance(block_id, str) or not isinstance(text, str):
+                return None
+            return ReasoningDelta(**common, block_id=block_id, text=text)
+        if event.type is RuntimeEventType.LLM_REASONING_END:
+            block_id = event.payload.get("block_id")
+            if not isinstance(block_id, str):
+                return None
+            return ReasoningEnded(**common, block_id=block_id)
         if event.type is RuntimeEventType.CONTEXT_USAGE_UPDATED:
             required_ints = (
                 "llm_call_index", "estimated_input_tokens", "fixed_tokens",

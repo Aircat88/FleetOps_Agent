@@ -6,6 +6,7 @@ import type { FleetOpsSession } from "@/fleetops/types";
 const actions = {
   newChat: vi.fn(), attach: vi.fn(), submit: vi.fn(), cancel: vi.fn(),
   reply: vi.fn(), setScope: vi.fn(), loadOlder: vi.fn(), closeSession: vi.fn(), clearError: vi.fn(),
+  selectModel: vi.fn(), loadSessionInfo: vi.fn(),
 };
 
 const activeSession = {
@@ -23,7 +24,7 @@ const activeSession = {
 } satisfies FleetOpsSession;
 
 const capabilities = {
-  attachments: false, model_selection: false, voice_transcription: false,
+  attachments: false, model_selection: true, voice_transcription: false,
   file_preview: false, fork: false, slash_commands: true, guidance_queue: false,
   workspace: true, machine_scope: true, approval: true, user_input: true,
 };
@@ -35,8 +36,16 @@ vi.mock("@/fleetops/useFleetOps", () => ({
       token: "token", expires_at: "2026-08-20T12:15:00Z", ws_path: "/webui/ws",
       environment_id: "demo", model_display_name: "fake-model",
       limits: { message_chars: 64_000, frame_bytes: 131_072 }, capabilities,
+      current_model: {
+        profile_id: "fake-model", model_id: "fake-model", provider_id: "provider-a",
+        provider_label: "Provider A", label: "fake-model", is_default: true,
+      },
+      model_profiles: [
+        { profile_id: "fake-model", model_id: "fake-model", provider_id: "provider-a", provider_label: "Provider A", label: "fake-model", is_default: true },
+        { profile_id: "other-model", model_id: "other-model", provider_id: "provider-b", provider_label: "Provider B", label: "other-model", is_default: false },
+      ],
     },
-    capabilities,
+    capabilities, preferredModelId: "fake-model",
     commands: [
       { command: "/new", title: "New chat", description: "New chat", icon: "square-pen", lifecycle: "finalize_active_turn", acceptsArgs: false },
       { command: "/stop", title: "Stop", description: "Stop", icon: "square", lifecycle: "stop_active_turn", acceptsArgs: false },
@@ -61,6 +70,7 @@ vi.mock("@/fleetops/useFleetOps", () => ({
       environment_id: "demo", model_id: "fake-model", policy_version: "v1",
       default_workspace_root: "D:/workspace", persistence: "sqlite",
       local_only: true, ssh_host_key_verified: false,
+      provider_id: "provider-a", provider_label: "Provider A", model_profiles: [],
     },
     ...actions,
   }),
@@ -85,12 +95,19 @@ describe("FleetOps application surface", () => {
     expect(screen.getByText("fake-model")).toBeInTheDocument();
   });
 
+  it("opens the configured model profiles from the composer badge", () => {
+    render(<FleetOpsApp />);
+    fireEvent.pointerDown(screen.getByRole("button", { name: /fake-model/i }));
+    fireEvent.click(screen.getByText("other-model"));
+    expect(actions.selectModel).toHaveBeenCalledWith("other-model");
+  });
+
   it.each(["Apps", "Automations", "Skills"])("keeps %s visible and read-only", (label) => {
     render(<FleetOpsApp />);
     fireEvent.click(screen.getByRole("button", { name: label }));
 
-    expect(screen.getByRole("heading", { name: label, level: 2 })).toBeInTheDocument();
-    expect(screen.getByText(/不会发送 nanobot Provider/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: label, level: 1 })).toBeInTheDocument();
+    expect(screen.getByText(/当前版本未接入/)).toBeInTheDocument();
     expect(actions.submit).not.toHaveBeenCalled();
     expect(actions.setScope).not.toHaveBeenCalled();
   });

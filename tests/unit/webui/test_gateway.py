@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 
 from fleetops.bootstrap.application import build_fleetops_application
 from fleetops.config.application import FleetOpsSettings
+from fleetops.config.llm import LLMProfile
 from fleetops.llm.types import (
     FinishReason,
     LLMRequest,
@@ -243,11 +244,63 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
         thread = client.get(
             f"/api/sessions/{session['session_id']}/webui-thread", headers=headers
         ).json()
-        assert [item["kind"] for item in thread["messages"]] == ["user", "assistant"]
-        assert thread["messages"][-1]["content"] == "FleetOps is ready."
+        assert [item["kind"] for item in thread["messages"]] == [
+            "user", "assistant", "run_status"
+        ]
+        assert thread["messages"][-1]["run_status"] == "completed"
+        assert next(
+            item["content"] for item in reversed(thread["messages"])
+            if item["kind"] == "assistant"
+        ) == "FleetOps is ready."
         listed = client.get("/api/sessions", headers=headers).json()["sessions"]
         assert listed[0]["title"] == "hello"
         assert listed[0]["preview"] == "FleetOps is ready."
+        info = client.get(
+            f"/api/sessions/{session['session_id']}/info", headers=headers
+        ).json()
+        assert info["run_count"] == 1
+        assert info["latest_run"]["status"] == "completed"
+        assert info["session"]["model_id"] == "fake-model"
+
+
+def test_websocket_session_model_profile_can_change_while_idle(tmp_path) -> None:
+    hub = SessionEventHub()
+    capabilities = ModelCapabilities(True, False, True, None)
+    primary = FakeLLM((), model_id="model-a", capabilities=capabilities)
+    secondary = FakeLLM((), model_id="model-b", capabilities=capabilities)
+    application = build_fleetops_application(
+        primary,
+        llm_clients={"model-a": primary, "model-b": secondary},
+        model_profiles=(
+            LLMProfile("model-a", "model-a", "provider-a", "Provider A", "Model A", True),
+            LLMProfile("model-b", "model-b", "provider-b", "Provider B", "Model B", False),
+        ),
+        application_settings=_settings(tmp_path),
+        product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        assert bootstrap["capabilities"]["model_selection"] is True
+        assert [item["provider_id"] for item in bootstrap["model_profiles"]] == [
+            "provider-a", "provider-b"
+        ]
+        with client.websocket_connect(
+            f"{bootstrap['ws_path']}?token={bootstrap['token']}"
+        ) as socket:
+            socket.send_json({"type": "new_chat", "model_id": "model-b"})
+            attached = socket.receive_json()
+            assert attached["session"]["model_id"] == "model-b"
+            socket.send_json({
+                "type": "set_model",
+                "session_id": attached["session"]["session_id"],
+                "revision": attached["session"]["revision"],
+                "model_id": "model-a",
+            })
+            updated = socket.receive_json()
+            assert updated["type"] == "session_updated"
+            assert updated["session"]["model_id"] == "model-a"
 
 
 def test_closed_session_is_omitted_from_session_list(tmp_path) -> None:
@@ -454,7 +507,26 @@ def test_websocket_approval_uses_prepared_action_and_resumes(tmp_path) -> None:
             f"/api/sessions/{session['session_id']}/webui-thread", headers=headers
         ).json()
         assert any(item["kind"] == "tool" and item["tool_status"] == "succeeded" for item in thread["messages"])
-        assert thread["messages"][-1]["content"] == "created"
+        assert next(
+            item["content"] for item in reversed(thread["messages"])
+            if item["kind"] == "assistant" and item["content"]
+        ) == "created"
+        approval_history = next(
+            item for item in thread["messages"] if item["kind"] == "interaction"
+        )
+        assert approval_history["interaction"]["status"] == "approved"
+        assert approval_history["interaction"]["response"] == {"decision": "approve_once"}
+        prepared = approval_history["interaction"]["prepared_action"]
+        assert prepared["risk"] == "medium"
+        assert prepared["preview"]["summary"]
+        completed_tool = next(item for item in thread["messages"] if item["kind"] == "tool")
+        assert completed_tool["tool_summary"]["changes"]
+        assert completed_tool["tool_summary"]["artifacts"]
+        artifact_url = completed_tool["tool_summary"]["artifacts"][0]["url"]
+        artifact_response = client.get(artifact_url, headers=headers)
+        assert artifact_response.status_code == 200
+        assert artifact_response.headers["x-content-type-options"] == "nosniff"
+        assert "storage_key" not in completed_tool["tool_summary"]["artifacts"][0]
 
 
 def test_websocket_user_input_resumes_and_workspace_scope_updates(tmp_path) -> None:
@@ -535,7 +607,15 @@ def test_websocket_user_input_resumes_and_workspace_scope_updates(tmp_path) -> N
         thread = client.get(
             f"/api/sessions/{session['session_id']}/webui-thread", headers=headers
         ).json()
-        assert thread["messages"][-1]["content"] == "thank you"
+        assert next(
+            item["content"] for item in reversed(thread["messages"])
+            if item["kind"] == "assistant" and item["content"]
+        ) == "thank you"
+        input_history = next(
+            item for item in thread["messages"] if item["kind"] == "interaction"
+        )
+        assert input_history["interaction"]["status"] == "answered"
+        assert input_history["interaction"]["response"] == {"answer": "staging"}
 
 
 def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:

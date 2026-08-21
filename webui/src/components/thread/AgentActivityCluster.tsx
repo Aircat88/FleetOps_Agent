@@ -202,6 +202,13 @@ export function AgentActivityCluster({
     () => summarizeFileEdits(collectFileEdits(messages), isTurnStreaming),
     [messages, isTurnStreaming],
   );
+  const fileEvidence = useMemo(
+    () => messages.flatMap((message) => [
+      ...activityEvidenceFromMessageMedia(message),
+      ...(message.toolEvents ?? []).flatMap(activityEvidenceFromToolEvent),
+    ]),
+    [messages],
+  );
   const cliRuns = useMemo(() => collectCliRuns(messages), [messages]);
   const mcpRuns = useMemo(() => collectMcpRuns(messages), [messages]);
   const cliAppsByName = useMemo(
@@ -454,6 +461,7 @@ export function AgentActivityCluster({
         hasDiffStats={hasDiffStats}
         fileEditDisplayMode={fileEditDisplayMode}
         onOpenFilePreview={onOpenFilePreview}
+        evidence={fileEvidence}
       />
     );
   }
@@ -579,6 +587,7 @@ function FileEditFlatActivity({
   hasDiffStats,
   fileEditDisplayMode,
   onOpenFilePreview,
+  evidence,
 }: {
   edits: FileEditSummary[];
   active: boolean;
@@ -594,6 +603,7 @@ function FileEditFlatActivity({
   hasDiffStats: boolean;
   fileEditDisplayMode: FileEditDisplayMode;
   onOpenFilePreview?: (path: string) => void;
+  evidence: ActivityEvidence[];
 }) {
   const diffOnlyRows = edits.length === 1
     && !!singleFilePath
@@ -648,6 +658,11 @@ function FileEditFlatActivity({
             density={diffOnlyRows ? "diff-only" : "default"}
             onOpenFilePreview={onOpenFilePreview}
           />
+        </div>
+      ) : null}
+      {evidence.length ? (
+        <div className="pl-4 pt-1">
+          <ActivityEvidencePreview evidence={evidence} />
         </div>
       ) : null}
     </div>
@@ -732,7 +747,14 @@ function ActivityTraceTimeline({
   const cliRunsByLine = cliRunMapByTraceLine(message);
   const mcpRunsByLine = mcpRunMapByTraceLine(message);
   const evidenceByLine = toolEvidenceByTraceLine(message);
-  const trailingEvidence = activityEvidenceFromMessageMedia(message);
+  const lineSet = new Set(lines);
+  const unmatchedToolEvidence = [...evidenceByLine.entries()]
+    .filter(([line]) => !lineSet.has(line))
+    .flatMap(([, evidence]) => evidence);
+  const trailingEvidence = [
+    ...unmatchedToolEvidence,
+    ...activityEvidenceFromMessageMedia(message),
+  ];
   const renderedRunKeys = new Set<string>();
   const items: ReactNode[] = [];
   let normalLines: string[] = [];

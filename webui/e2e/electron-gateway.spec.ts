@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { _electron, expect, test } from "@playwright/test";
 
-const GATEWAY_URL = "http://127.0.0.1:18766";
+const GATEWAY_URL = "http://127.0.0.1:18767";
 
 test("renders the production bundle in the same 1280x800 Electron content area", async ({}, testInfo) => {
   const userDataDir = testInfo.outputPath("electron-user-data");

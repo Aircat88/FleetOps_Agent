@@ -2,6 +2,8 @@ import { Fragment, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { MessageBubble } from "@/components/MessageBubble";
 import { AgentActivityCluster } from "@/components/thread/AgentActivityCluster";
+import { InteractionCard } from "@/components/thread/InteractionCard";
+import { RunStatusRow } from "@/components/thread/RunStatusRow";
 import { normalizeActivityTimeline, type TurnUnit } from "@/lib/activity-timeline";
 import type { CliAppInfo, McpPresetInfo, SlashCommand, UIMessage } from "@/lib/types";
 
@@ -16,6 +18,7 @@ interface ThreadMessagesProps {
   forkBoundaryMessageCount?: number | null;
   onOpenFilePreview?: (path: string) => void;
   onForkFromMessage?: (beforeUserIndex: number) => void;
+  onInteractionReply?: (response: Record<string, unknown>) => void;
 }
 
 export type DisplayUnit = TurnUnit;
@@ -56,6 +59,7 @@ export function ThreadMessages({
   forkBoundaryMessageCount = null,
   onOpenFilePreview,
   onForkFromMessage,
+  onInteractionReply,
 }: ThreadMessagesProps) {
   const { t } = useTranslation();
   const units = useMemo(() => buildDisplayUnits(messages, isStreaming), [isStreaming, messages]);
@@ -109,6 +113,13 @@ export function ThreadMessages({
                   mcpPresets={mcpPresets}
                   onOpenFilePreview={onOpenFilePreview}
                 />
+              ) : unit.message.kind === "interaction" && unit.message.interaction ? (
+                <InteractionCard
+                  interaction={unit.message.interaction}
+                  onReply={unit.message.interaction.status === "pending" ? onInteractionReply : undefined}
+                />
+              ) : unit.message.kind === "status" ? (
+                <RunStatusRow message={unit.message} />
               ) : (
                 <MessageBubble
                   message={unit.message}

@@ -27,9 +27,17 @@ single `UIMessage[]` in `src/fleetops/projectThread.ts`; visual components do
 not consume FleetOps WebSocket frames directly.
 
 Unsupported controls are driven by the `GET /webui/bootstrap` capability
-manifest. Attachments, model selection, voice, preview, fork, and guidance
-queue remain inert when their capability is false. The UI never calls the
-copied nanobot Provider, Channel, or settings business APIs.
+manifest. Attachments, voice, fork, and guidance queue remain inert when their
+capability is false. Model selection is enabled when the server registers more
+than one model profile; the selected profile is stored on the Session and takes
+effect on its next Run. The UI never calls the copied nanobot Provider, Channel,
+or settings business APIs.
+
+Phase 7.2 also projects approvals, user-input requests, PreparedAction previews,
+Change Ledger entries, verification facts, Artifacts, provider reasoning, and
+Run terminal states into the same recoverable thread timeline. Settings and the
+mobile sidebar use the nanobot shell with read-only placeholders for unsupported
+FleetOps contracts.
 
 ## Layout
 

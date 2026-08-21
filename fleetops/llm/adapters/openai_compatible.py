@@ -61,6 +61,8 @@ def _get(value: Any, name: str, default: Any = None) -> Any:
 
 def _message_to_provider(message: LLMMessage) -> dict[str, Any]:
     result: dict[str, Any] = {"role": message.role.value, "content": message.content}
+    if message.role is LLMRole.ASSISTANT and message.reasoning_content:
+        result["reasoning_content"] = message.reasoning_content
     if message.role is LLMRole.TOOL:
         result["tool_call_id"] = message.tool_call_id
     if message.tool_calls:

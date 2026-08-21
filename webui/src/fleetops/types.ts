@@ -36,11 +36,15 @@ export interface ReplayEntry {
   entry_id: string;
   sequence: number;
   run_id: string | null;
-  kind: "user" | "assistant" | "tool" | "system";
+  kind: "user" | "assistant" | "tool" | "system" | "interaction" | "run_status";
   content: string | null;
+  reasoning?: string | null;
   tool_name: string | null;
   tool_status: string | null;
   tool_summary: Record<string, unknown> | null;
+  interaction?: Record<string, unknown> | null;
+  run_status?: string | null;
+  duration_ms?: number | null;
   created_at: string;
 }
 
@@ -79,6 +83,15 @@ export interface FleetOpsCapabilities {
   user_input: boolean;
 }
 
+export interface ModelProfile {
+  profile_id: string;
+  model_id: string;
+  provider_id: string;
+  provider_label: string;
+  label: string;
+  is_default: boolean;
+}
+
 export interface Bootstrap {
   token: string;
   expires_at: string;
@@ -87,6 +100,8 @@ export interface Bootstrap {
   model_display_name: string;
   limits: { message_chars: number; frame_bytes: number };
   capabilities: FleetOpsCapabilities;
+  current_model: ModelProfile;
+  model_profiles: ModelProfile[];
 }
 
 export interface FleetOpsCommand {
@@ -112,6 +127,28 @@ export interface SettingsSnapshot {
   persistence: string;
   local_only: boolean;
   ssh_host_key_verified: boolean;
+  provider_id: string;
+  provider_label: string;
+  model_profiles: ModelProfile[];
+}
+
+export interface SessionInfoSnapshot {
+  session: FleetOpsSession;
+  storage: {
+    artifact_count: number;
+    artifact_bytes: number;
+    [key: string]: unknown;
+  };
+  run_count: number;
+  latest_run: {
+    run_id: string;
+    status: string;
+    started_at: string;
+    completed_at: string | null;
+    llm_calls: number;
+    tool_calls: number;
+  } | null;
+  pending_interaction_count: number;
 }
 
 export type ServerFrame = Record<string, unknown> & { type: string };

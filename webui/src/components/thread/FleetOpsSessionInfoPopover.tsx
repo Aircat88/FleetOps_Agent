@@ -1,0 +1,74 @@
+import { useEffect, useState } from "react";
+import { CircleAlert, ListTodo, RefreshCcw } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import type { SessionInfoSnapshot } from "@/fleetops/types";
+
+export function FleetOpsSessionInfoPopover({
+  sessionId,
+  load,
+  open,
+  onOpenChange,
+}: {
+  sessionId: string;
+  load: (sessionId: string) => Promise<SessionInfoSnapshot>;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [info, setInfo] = useState<SessionInfoSnapshot | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setInfo(null);
+    setError(false);
+    void load(sessionId)
+      .then((value) => { if (active) setInfo(value); })
+      .catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [load, open, sessionId]);
+  return (
+    <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" aria-label="Session 信息" className="h-8 w-8 rounded-full text-muted-foreground/85">
+          <ListTodo className="h-4 w-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" sideOffset={8} className="w-[min(24rem,calc(100vw-1.5rem))] rounded-[24px] p-4">
+        {!info && !error ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><RefreshCcw className="h-4 w-4 animate-spin" />加载 Session 信息</div> : null}
+        {error ? <div className="flex items-center gap-2 text-sm text-destructive"><CircleAlert className="h-4 w-4" />加载失败</div> : null}
+        {info ? <div className="space-y-3">
+          <div><p className="text-xs text-muted-foreground">Session</p><p className="truncate text-sm font-medium">{info.session.title || info.session.session_id}</p></div>
+          <div className="grid grid-cols-2 gap-x-5 gap-y-3 border-t border-border/45 pt-3">
+            <Fact label="状态" value={info.session.phase} />
+            <Fact label="模型" value={info.session.model_id} />
+            <Fact label="Run" value={info.run_count} />
+            <Fact label="Tool 调用" value={info.session.usage.total_tool_calls} />
+            <Fact label="输入 Token" value={info.session.usage.input_tokens} />
+            <Fact label="输出 Token" value={info.session.usage.output_tokens} />
+            <Fact label="LLM 耗时" value={`${info.session.usage.llm_latency_ms} ms`} />
+            <Fact label="Tool 耗时" value={`${info.session.usage.tool_latency_ms} ms`} />
+            <Fact label="Artifact" value={`${info.storage.artifact_count ?? 0} / ${formatBytes(info.storage.artifact_bytes ?? 0)}`} />
+            <Fact label="待处理交互" value={info.pending_interaction_count} />
+            <Fact label="Workspace" value={info.session.workspace_root} wide />
+            <Fact label="机器范围" value={info.session.machine_scope.join(", ") || "本机"} wide />
+          </div>
+        </div> : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function Fact({ label, value, wide = false }: { label: string; value: unknown; wide?: boolean }) {
+  return <div className={wide ? "col-span-2 min-w-0" : "min-w-0"}>
+    <p className="text-[10px] uppercase tracking-wide text-muted-foreground/75">{label}</p>
+    <p className="mt-0.5 truncate text-xs text-foreground/85" title={String(value ?? "-")}>{String(value ?? "-")}</p>
+  </div>;
+}
+
+function formatBytes(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}

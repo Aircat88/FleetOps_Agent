@@ -64,7 +64,7 @@ class FleetOpsAgent:
             raise RuntimeConfigurationError("request environment does not match RunSpec")
         if spec.prompt_version != PROMPT_VERSION or spec.tool_names != self.tool_names:
             raise RuntimeConfigurationError("prompt or Tool snapshot does not match Agent")
-        if not self.runtime.llm.capabilities.tool_calling:
+        if not self.runtime.llm_for(spec.model_id).capabilities.tool_calling:
             raise RuntimeConfigurationError("FleetOpsAgent requires Tool Calling support")
 
     async def run(

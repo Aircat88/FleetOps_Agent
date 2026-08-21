@@ -108,7 +108,9 @@ class AgentLoop:
                                 )
                             continue
                         return self._outcome(state, context, last_node="completion")
-                    control, state = await self._invoke(state, domain_calls, response.text, context)
+                    control, state = await self._invoke(
+                        state, domain_calls, response.text, response.reasoning_text, context
+                    )
                     last = "tool"
                     if control is LoopControl.SUSPEND:
                         return self._outcome(state, context, last_node=last)
@@ -226,7 +228,7 @@ class AgentLoop:
         fixed_messages = tuple(fixed)
         history = state.messages
         compaction_applied = False
-        context_window = self.runtime.llm.capabilities.context_window_tokens
+        context_window = self.runtime.llm_for(context.spec.model_id).capabilities.context_window_tokens
         if self.assembler.needs_compaction(
             history,
             context_window_tokens=context_window,
@@ -443,9 +445,14 @@ class AgentLoop:
 
     async def _invoke(
         self, state: FleetOpsAgentState, calls: tuple[LLMToolCall, ...],
-        text: str | None, context: RunContext,
+        text: str | None, reasoning: str | None, context: RunContext,
     ) -> tuple[LoopControl, FleetOpsAgentState]:
-        assistant = LLMMessage(role=LLMRole.ASSISTANT, content=text, tool_calls=calls)
+        assistant = LLMMessage(
+            role=LLMRole.ASSISTANT,
+            content=text,
+            reasoning_content=reasoning,
+            tool_calls=calls,
+        )
         await self._persist_assistant(assistant, context)
         outcomes = await self.tools.invoke_many(tuple(
             ToolCallIntent(item.id, item.name, item.arguments_json) for item in calls
@@ -636,7 +643,10 @@ class AgentLoop:
             run_id=context.run_id, sequence=len(records) + 1,
             role=MessageRole.ASSISTANT, kind=MessageKind.TOOL_CALLS,
             content=message.content,
-            protocol={"tool_calls": [item.model_dump(mode="json") for item in message.tool_calls]},
+            protocol={
+                "tool_calls": [item.model_dump(mode="json") for item in message.tool_calls],
+                **({"reasoning_content": message.reasoning_content} if message.reasoning_content else {}),
+            },
             coverage_start_message_id=None, coverage_end_message_id=None,
             tail_start_message_id=None, created_at=datetime.now(timezone.utc),
         )

@@ -10,7 +10,7 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:18766",
+    baseURL: "http://127.0.0.1:18767",
     browserName: "chromium",
     channel: "chrome",
     viewport: { width: 1280, height: 800 },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Mapping
 
 from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.events import EventSink
@@ -47,6 +48,7 @@ class RuntimeBundle:
     model_id: str
     model_capabilities: ModelCapabilities
     policy_version: str
+    model_ids: tuple[str, ...]
 
 
 def build_llm_client(settings: LLMSettings) -> LLMClient:
@@ -91,6 +93,7 @@ def build_runtime(
     session_authorizer: SessionToolAuthorizer | None = None,
     tool_call_transitions: ToolCallTransitionPort | None = None,
     persistence: object | None = None,
+    llm_clients: Mapping[str, LLMClient] | None = None,
 ) -> RuntimeBundle:
     toolset = registry.snapshot()
     tools = ToolRuntime(
@@ -114,12 +117,16 @@ def build_runtime(
         tool_call_transitions=tool_call_transitions,
         persistence=persistence,
     )
+    clients = dict(llm_clients or {llm.model_id: llm})
+    if llm.model_id not in clients:
+        raise BootstrapConfigurationError("Default LLM is absent from the model registry")
     runtime = AgentRuntime(
         None,
         llm,
         min_llm_start_seconds=runtime_settings.min_llm_start_seconds,
         finalization_reserve_seconds=runtime_settings.finalization_reserve_seconds,
         provider_timeout_seconds=runtime_settings.provider_timeout_seconds,
+        llm_clients=clients,
     )
     limits = runtime_settings.to_budget_limits()
     return RuntimeBundle(
@@ -131,6 +138,7 @@ def build_runtime(
         model_id=llm.model_id,
         model_capabilities=llm.capabilities,
         policy_version=policy.version,
+        model_ids=tuple(clients),
     )
 
 
@@ -144,8 +152,8 @@ def new_run_context(
     session_id: str | None = None,
     session_revision: int | None = None,
 ) -> RunContext:
-    if run_spec.model_id != bundle.model_id:
-        raise BootstrapConfigurationError("RunSpec model does not match runtime")
+    if run_spec.model_id not in bundle.model_ids:
+        raise BootstrapConfigurationError("RunSpec model is not registered")
     if run_spec.tool_names != bundle.toolset.names:
         raise BootstrapConfigurationError("RunSpec tools do not match runtime")
     if run_spec.policy_version != bundle.policy_version:

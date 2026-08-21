@@ -16,11 +16,13 @@ from fleetops.webui.auth import WebUITokenManager, is_local_origin
 from fleetops.webui.event_hub import SessionEventHub
 from fleetops.webui.http_routes import (
     bootstrap,
+    artifact_content,
     close_session,
     commands,
     health,
     sessions,
     settings,
+    session_info,
     thread,
     unsupported,
     usage,
@@ -73,7 +75,9 @@ def create_webui_app(
         WebSocketRoute("/webui/ws", gateway.websocket),
         Route("/api/sessions", sessions),
         Route("/api/sessions/{session_id:str}/webui-thread", thread),
+        Route("/api/sessions/{session_id:str}/info", session_info),
         Route("/api/sessions/{session_id:str}/delete", close_session, methods=["POST", "DELETE"]),
+        Route("/api/artifacts/{artifact_id:str}", artifact_content),
         Route("/api/workspaces", workspaces),
         Route("/api/settings", settings),
         Route("/api/settings/usage", usage),

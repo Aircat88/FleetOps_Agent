@@ -40,6 +40,33 @@ describe("FleetOps UIMessage projection", () => {
       toolEvents: [{ call_id: "call-one", name: "shell", phase: "error" }],
     });
   });
+
+  it("does not materialize repeated model-start progress rows", () => {
+    const first = applyLiveFrame([], {
+      type: "activity", event: "progress_updated", stage: "model",
+      session_id: "session-one", run_id: "run-one", sequence: 2,
+      message: "正在调用模型",
+    });
+    const second = applyLiveFrame(first, {
+      type: "activity", event: "progress_updated", stage: "model",
+      session_id: "session-one", run_id: "run-one", sequence: 8,
+      message: "正在调用模型",
+    });
+    expect(second).toEqual([]);
+  });
+
+  it("merges provider-exposed reasoning into one reasoning block", () => {
+    const first = applyLiveFrame([], {
+      type: "activity", event: "reasoning_delta", block_id: "reasoning-0",
+      session_id: "session-one", run_id: "run-one", sequence: 2, text: "检查",
+    });
+    const second = applyLiveFrame(first, {
+      type: "activity", event: "reasoning_delta", block_id: "reasoning-0",
+      session_id: "session-one", run_id: "run-one", sequence: 3, text: "状态",
+    });
+    expect(second).toHaveLength(1);
+    expect(second[0]).toMatchObject({ reasoning: "检查状态", reasoningStreaming: true });
+  });
 });
 
 function replay(overrides: Partial<ReplayEntry>): ReplayEntry {

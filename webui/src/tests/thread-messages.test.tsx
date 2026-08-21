@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -841,5 +841,33 @@ describe("ThreadMessages", () => {
       ["a2", true],
       ["a3", true],
     ]);
+  });
+
+  it("renders a pending approval in the canonical timeline and submits its decision", () => {
+    const onReply = vi.fn();
+    render(<ThreadMessages
+      messages={[{
+        id: "interaction-one",
+        role: "system",
+        kind: "interaction",
+        content: "Create file",
+        createdAt: 2,
+        turnId: "run-one",
+        turnPhase: "interaction",
+        turnSeq: 2,
+        interaction: {
+          interactionId: "approval-one",
+          kind: "approval",
+          status: "pending",
+          prompt: "Create file",
+          recordRevision: 1,
+          preparedAction: { tool_name: "create_file", risk: "medium" },
+        },
+      }]}
+      onInteractionReply={onReply}
+    />);
+    expect(screen.getByLabelText("审批请求")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "批准一次" }));
+    expect(onReply).toHaveBeenCalledWith({ decision: "approve_once" });
   });
 });

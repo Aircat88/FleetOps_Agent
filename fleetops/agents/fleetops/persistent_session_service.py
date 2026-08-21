@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -29,6 +29,8 @@ from fleetops.agents.fleetops.session_store import (
 )
 from fleetops.agents.fleetops.tool_calls import DispatchPhase, ToolCallStatus
 from fleetops.application.ports.artifact import ArtifactStore
+from fleetops.application.ports.redaction import Redactor
+from fleetops.application.services.change_ledger import ChangeLedger, append_tool_result
 from fleetops.application.services.inventory_service import InventoryService
 from fleetops.application.services.interaction_service import (
     InteractionConflict,
@@ -49,6 +51,8 @@ class PersistentFleetOpsSessionService:
         artifacts: ArtifactStore,
         inventory: InventoryService,
         active_runs: ActiveRunRegistry | None = None,
+        model_ids: tuple[str, ...] = (),
+        redactor: Redactor | None = None,
         idle_ttl: timedelta = timedelta(minutes=30),
     ) -> None:
         self._store = store
@@ -67,6 +71,8 @@ class PersistentFleetOpsSessionService:
         self._idle_ttl = idle_ttl
         self._accepting = True
         self._interactions = InteractionService(store)
+        self._model_ids = model_ids
+        self._redactor = redactor
 
     async def stop_accepting(self) -> None:
         self._accepting = False
@@ -102,6 +108,7 @@ class PersistentFleetOpsSessionService:
         workspace_root: str | None = None,
         mode: SessionMode = SessionMode.APPROVAL_REQUIRED,
         machine_scope: tuple[str, ...] = (),
+        model_id: str | None = None,
     ) -> SessionTurnResult:
         record = await self._create_session_record(
             environment_id=environment_id,
@@ -109,6 +116,7 @@ class PersistentFleetOpsSessionService:
             workspace_root=workspace_root,
             mode=mode,
             machine_scope=machine_scope,
+            model_id=model_id,
         )
         spec = self._spec(record)
         outcome, updated, run = await self._runs.execute(
@@ -130,6 +138,7 @@ class PersistentFleetOpsSessionService:
         workspace_root: str | None = None,
         mode: SessionMode = SessionMode.APPROVAL_REQUIRED,
         machine_scope: tuple[str, ...] = (),
+        model_id: str | None = None,
     ) -> SessionMetadata:
         """Create an empty recoverable Session without starting a Run."""
         record = await self._create_session_record(
@@ -138,6 +147,7 @@ class PersistentFleetOpsSessionService:
             workspace_root=workspace_root,
             mode=mode,
             machine_scope=machine_scope,
+            model_id=model_id,
         )
         return self._metadata(record)
 
@@ -149,9 +159,13 @@ class PersistentFleetOpsSessionService:
         workspace_root: str | None,
         mode: SessionMode,
         machine_scope: tuple[str, ...],
+        model_id: str | None,
     ) -> SessionRecord:
         self._require_accepting()
         spec = self._run_spec_factory(environment_id)
+        selected_model = model_id or spec.model_id
+        if self._model_ids and selected_model not in self._model_ids:
+            raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
         now = datetime.now(timezone.utc)
         # A user-selected workspace wins; the configured default is only the fallback.
         workspace = Path(workspace_root).resolve() if workspace_root else self._workspace
@@ -162,7 +176,7 @@ class PersistentFleetOpsSessionService:
             environment_id=environment_id, agent_id=spec.agent_id,
             agent_version=spec.agent_version, workflow_id=spec.workflow_id,
             workflow_version=spec.workflow_version, prompt_version=spec.prompt_version,
-            model_id=spec.model_id, tool_names=spec.tool_names,
+            model_id=selected_model, tool_names=spec.tool_names,
             policy_version=spec.policy_version, status=SessionStatus.OPEN,
             phase=SessionPhase.DISCUSSION, mode=mode, workspace_root=str(workspace),
             machine_scope=tuple(sorted(set(machine_scope))), scope_revision=1,
@@ -200,6 +214,34 @@ class PersistentFleetOpsSessionService:
             updated_at=datetime.now(timezone.utc),
         )
         if not await self._store.compare_and_set_session(updated, expected_revision=record.revision):
+            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        await self._store.revoke_reusable_grants(
+            session_id, revoked_at=updated.updated_at
+        )
+        return self._metadata(updated)
+
+    async def set_model(
+        self, *, session_id: str, model_id: str, actor_id: str, expected_revision: int
+    ) -> SessionMetadata:
+        """Select the registered model used by the next Run of an idle Session."""
+
+        record = await self._require(session_id, actor_id, expected_revision)
+        if record.status is SessionStatus.RUNNING or record.phase is SessionPhase.AWAITING_INTERACTION:
+            raise SessionServiceError(SessionErrorCode.BUSY)
+        if self._model_ids and model_id not in self._model_ids:
+            raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
+        if record.model_id == model_id:
+            return self._metadata(record)
+        updated = replace(
+            record,
+            model_id=model_id,
+            config_revision=record.config_revision + 1,
+            revision=record.revision + 1,
+            updated_at=datetime.now(timezone.utc),
+        )
+        if not await self._store.compare_and_set_session(
+            updated, expected_revision=record.revision
+        ):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         await self._store.revoke_reusable_grants(
             session_id, revoked_at=updated.updated_at
@@ -342,6 +384,9 @@ class PersistentFleetOpsSessionService:
         runs = await self._store.list_runs(session_id)
         messages = await self._store.list_messages(session_id)
         tool_calls = await self._store.list_tool_calls(session_id)
+        interactions = await self._store.list_interactions(session_id)
+        verification_facts = await self._store.list_verification_facts(session_id)
+        artifacts = await self._store.list_artifacts(session_id)
         interaction = (
             await self._store.get_pending_interaction(session_id)
             if record.phase is SessionPhase.AWAITING_INTERACTION else None
@@ -350,19 +395,25 @@ class PersistentFleetOpsSessionService:
             metadata=self._metadata(
                 record, run_ids=tuple(item.run_id for item in runs)
             ),
-            replay=self._session_replay(messages, tool_calls),
+            replay=await self._session_replay(
+                messages, tool_calls, interactions, verification_facts, artifacts, runs
+            ),
             interaction_request=interaction,
         )
 
-    @staticmethod
-    def _session_replay(messages, tool_calls) -> tuple[SessionReplayEntry, ...]:
+    async def _session_replay(
+        self, messages, tool_calls, interactions, verification_facts, artifacts, runs
+    ) -> tuple[SessionReplayEntry, ...]:
         projected: list[tuple[datetime, int, dict[str, object]]] = []
         for message in messages:
-            if message.kind.value != "text" or message.role.value not in {
-                "user", "assistant",
-            }:
+            if message.role.value not in {"user", "assistant"}:
                 continue
-            if not message.content:
+            reasoning = message.protocol.get("reasoning_content")
+            if message.kind.value != "text" and not (
+                message.role.value == "assistant" and isinstance(reasoning, str) and reasoning
+            ):
+                continue
+            if not message.content and not reasoning:
                 continue
             projected.append((
                 message.created_at,
@@ -372,6 +423,7 @@ class PersistentFleetOpsSessionService:
                     "run_id": message.run_id,
                     "kind": message.role.value,
                     "content": message.content,
+                    "reasoning": reasoning if isinstance(reasoning, str) else None,
                     "created_at": message.created_at,
                 },
             ))
@@ -379,12 +431,57 @@ class PersistentFleetOpsSessionService:
             "succeeded", "partial", "failed", "denied", "cancelled",
             "interrupted", "unknown",
         }
+        ledger = ChangeLedger()
+        for call in tool_calls:
+            source = call.result if call.result is not None else call.error
+            if source is not None:
+                ledger = append_tool_result(
+                    ledger,
+                    call_id=call.source_call_id,
+                    tool_name=call.tool_name,
+                    status=call.status.value,
+                    summary=str(source.get("summary") or call.status.value),
+                    data=source,
+                )
+        changes_by_call: dict[str, list[dict[str, object]]] = {}
+        for item in ledger.changes:
+            changes_by_call.setdefault(item.call_id, []).append(item.model_dump(mode="json"))
+        facts_by_call: dict[str, list[dict[str, object]]] = {}
+        for item in verification_facts:
+            facts_by_call.setdefault(item.source_call_id, []).append({
+                "disposition": item.disposition.value,
+                "summary": item.safe_summary,
+                "evidence_refs": list(item.evidence_refs),
+            })
+        artifacts_by_call: dict[str, list[dict[str, object]]] = {}
+        for item in artifacts:
+            if item.tool_call_part_id is None:
+                continue
+            artifacts_by_call.setdefault(item.tool_call_part_id, []).append({
+                "artifact_id": item.artifact_id,
+                "name": (
+                    f"Locked {item.artifact_id[:10]}.{_artifact_extension(item.media_type)}"
+                    if item.redaction_class.value == "sensitive"
+                    else f"{item.artifact_id[:10]}.{_artifact_extension(item.media_type)}"
+                ),
+                "media_type": item.media_type,
+                "byte_count": item.byte_count,
+                "line_count": item.line_count,
+                "redaction_class": item.redaction_class.value,
+                "url": (
+                    f"/api/artifacts/{item.artifact_id}"
+                    if item.redaction_class.value != "sensitive" else None
+                ),
+            })
         for call in tool_calls:
             if call.status.value not in terminal:
                 continue
             summary: dict[str, object] = {
                 "effect_kind": call.effect_kind,
                 "artifact_ids": list(call.artifact_ids),
+                "changes": changes_by_call.get(call.source_call_id, []),
+                "verifications": facts_by_call.get(call.source_call_id, []),
+                "artifacts": artifacts_by_call.get(call.part_id, []),
             }
             source = call.result if call.result is not None else call.error
             if source is not None:
@@ -409,6 +506,58 @@ class PersistentFleetOpsSessionService:
                     "created_at": created_at,
                 },
             ))
+        for interaction in interactions:
+            action = (
+                await self._store.get_prepared_action(interaction.prepared_action_id)
+                if interaction.prepared_action_id else None
+            )
+            response = _redact_json(interaction.response, self._redactor)
+            interaction_payload: dict[str, object] = {
+                "interaction_id": interaction.interaction_id,
+                "kind": interaction.kind.value,
+                "status": interaction.status.value,
+                "record_revision": interaction.record_revision,
+                "response_schema": dict(interaction.response_schema),
+                "prepared_action_hash": interaction.prepared_action_hash,
+                "safe_payload": _redact_json(interaction.safe_payload, self._redactor),
+                "response": response,
+                "created_at": interaction.created_at.isoformat(),
+                "decided_at": interaction.decided_at.isoformat() if interaction.decided_at else None,
+                "expires_at": interaction.expires_at.isoformat() if interaction.expires_at else None,
+            }
+            if action is not None:
+                interaction_payload["prepared_action"] = _prepared_action_view(action)
+            projected.append((
+                interaction.created_at,
+                750_000,
+                {
+                    "entry_id": interaction.interaction_id,
+                    "run_id": interaction.source_run_id,
+                    "kind": "interaction",
+                    "interaction": interaction_payload,
+                    "created_at": interaction.created_at,
+                },
+            ))
+        for run in runs:
+            if run.status.value in {"pending", "running"}:
+                continue
+            occurred_at = run.completed_at or run.started_at
+            duration_ms = (
+                max(0, int((run.completed_at - run.started_at).total_seconds() * 1000))
+                if run.completed_at else None
+            )
+            projected.append((
+                occurred_at,
+                2_000_000,
+                {
+                    "entry_id": f"run-status-{run.run_id}",
+                    "run_id": run.run_id,
+                    "kind": "run_status",
+                    "run_status": run.status.value,
+                    "duration_ms": duration_ms,
+                    "created_at": occurred_at,
+                },
+            ))
         projected.sort(key=lambda item: (item[0], item[1], str(item[2]["entry_id"])))
         return tuple(
             SessionReplayEntry(sequence=index, **value)
@@ -420,6 +569,17 @@ class PersistentFleetOpsSessionService:
     ) -> SessionStorageUsage:
         await self._require(session_id, actor_id, None)
         return await self._store.get_storage_usage(session_id)
+
+    async def inspect_session(self, *, session_id: str, actor_id: str):
+        """Return authoritative read-only facts used by delivery-layer detail views."""
+
+        await self._require(session_id, actor_id, None)
+        return (
+            await self.resume_session(session_id=session_id, actor_id=actor_id),
+            await self._store.get_storage_usage(session_id),
+            await self._store.list_runs(session_id),
+            await self._store.list_interactions(session_id),
+        )
 
     async def export_session(
         self, *, session_id: str, actor_id: str, destination: Path
@@ -532,3 +692,45 @@ class PersistentFleetOpsSessionService:
     def _require_accepting(self) -> None:
         if not self._accepting:
             raise SessionServiceError(SessionErrorCode.UNAVAILABLE)
+
+
+def _prepared_action_view(action) -> dict[str, object]:
+    return {
+        "action_id": action.action_id,
+        "action_hash": action.action_hash,
+        "tool_name": action.tool_name,
+        "risk": action.risk,
+        "targets": list(action.resolved_targets),
+        "workspace_root": action.workspace_root,
+        "created_at": action.created_at.isoformat(),
+        "expires_at": action.expires_at.isoformat(),
+        "preview": action.preview.model_dump(mode="json"),
+        "effect": action.effect.model_dump(mode="json"),
+        "verification": {
+            "required": action.verification_contract.required,
+            "owner": action.verification_contract.owner,
+            "method": action.verification_contract.method,
+            "target_refs": list(action.verification_contract.target_refs),
+            "success_criteria": dict(action.verification_contract.success_criteria),
+        },
+    }
+
+
+def _redact_json(value, redactor: Redactor | None):
+    if isinstance(value, str):
+        return redactor.redact(value) if redactor is not None else value
+    if isinstance(value, Mapping):
+        return {str(key): _redact_json(child, redactor) for key, child in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_json(child, redactor) for child in value]
+    return value
+
+
+def _artifact_extension(media_type: str) -> str:
+    return {
+        "text/plain": "txt",
+        "application/json": "json",
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "image/webp": "webp",
+    }.get(media_type, "bin")

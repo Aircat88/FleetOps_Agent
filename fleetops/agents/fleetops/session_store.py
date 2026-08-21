@@ -21,6 +21,7 @@ from fleetops.application.services.prepared_action_service import (
     SingleUseAuthorization,
 )
 from fleetops.application.services.verification_service import VerificationFact
+from fleetops.application.ports.artifact import ArtifactMetadata
 from fleetops.tools.core.types import ToolReceipt
 
 
@@ -240,6 +241,7 @@ class SessionStore(TaskRecordPersistence, Protocol):
     async def list_verification_facts(
         self, session_id: str
     ) -> tuple[VerificationFact, ...]: ...
+    async def list_artifacts(self, session_id: str) -> tuple[ArtifactMetadata, ...]: ...
     async def update_task_record(
         self,
         session_id: str,

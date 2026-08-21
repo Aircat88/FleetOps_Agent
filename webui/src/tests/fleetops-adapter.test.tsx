@@ -268,6 +268,11 @@ describe("FleetOps browser adapter", () => {
     }));
     expect(result.current.interaction?.kind).toBe("approval");
     expect(result.current.running).toBe(false);
+    expect(result.current.messages.at(-1)?.kind).toBe("interaction");
+    act(() => result.current.reply({ decision: "approve_once" }));
+    expect(result.current.messages.at(-1)?.interaction).toMatchObject({
+      status: "answered", response: { decision: "approve_once" },
+    });
 
     act(() => socket.emit({
       type: "fleetops_input",
@@ -291,6 +296,59 @@ describe("FleetOps browser adapter", () => {
       error: { code: "stale_revision", message: "Session revision is stale" },
     }));
     expect(result.current.error).toBe("Session revision is stale");
+    unmount();
+  });
+
+  it("refreshes and retries a stale workspace scope mutation exactly once", async () => {
+    const { result, unmount } = renderHook(() => useFleetOps());
+    await waitFor(() => expect(result.current.connection).toBe("connected"));
+    const socket = MockWebSocket.instances[0];
+    act(() => socket.emit({
+      type: "attached", session: session({ revision: 2 }), messages: [], interaction: null,
+      page: { has_more_before: false, before_cursor: null, limit: 500 },
+    }));
+
+    act(() => result.current.setScope({ mode: "full_auto" }));
+    expect(JSON.parse(socket.sent.at(-1) || "{}")).toMatchObject({
+      type: "set_workspace_scope",
+      session_id: "session-one",
+      revision: 2,
+      mode: "full_auto",
+    });
+
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.startsWith("/api/sessions/session-one/webui-thread")) return response({
+        session: session({ revision: 3 }), messages: [], interaction: null,
+        page: { has_more_before: false, before_cursor: null, limit: 500 },
+      });
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+    act(() => socket.emit({
+      type: "error",
+      error: { code: "stale_session_revision", message: "Session revision is stale" },
+    }));
+
+    await waitFor(() => {
+      const scopeFrames = socket.sent
+        .map((value) => JSON.parse(value) as Record<string, unknown>)
+        .filter((frame) => frame.type === "set_workspace_scope");
+      expect(scopeFrames).toHaveLength(2);
+      expect(scopeFrames[1]).toMatchObject({
+        session_id: "session-one",
+        revision: 3,
+        mode: "full_auto",
+      });
+    });
+    expect(result.current.error).toBeNull();
+
+    act(() => socket.emit({
+      type: "session_updated",
+      session: session({ revision: 4, mode: "full_auto" }),
+    }));
+    expect(result.current.activeSession).toMatchObject({ revision: 4, mode: "full_auto" });
+    expect(socket.sent.map((value) => JSON.parse(value) as Record<string, unknown>)
+      .filter((frame) => frame.type === "set_workspace_scope")).toHaveLength(2);
     unmount();
   });
 });
