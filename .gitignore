@@ -31,6 +31,8 @@ htmlcov/
 /trace/
 /conversation_history/
 /.fleetops/
+/fleetops-data/
+/workspace/
 *.log
 
 # Local editor metadata; project VS Code settings remain tracked

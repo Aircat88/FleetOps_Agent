@@ -53,6 +53,9 @@ def _parser() -> argparse.ArgumentParser:
     doctor = commands.add_parser("doctor", help="Validate configuration and capabilities.")
     doctor.add_argument("--online", action="store_true")
     doctor.add_argument("--environment", dest="doctor_environment")
+    webui = commands.add_parser("webui", help="Start the local FleetOps browser UI.")
+    webui.add_argument("--port", type=int, default=8765)
+    webui.add_argument("--environment", dest="webui_environment")
     return parser
 
 
@@ -175,6 +178,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = asyncio.run(run_doctor(environment, online=args.online))
             render_doctor(report, sys.stdout)
             return 0 if report.ok else 2
+        if args.command == "webui":
+            environment = args.webui_environment or args.environment
+            report = run_preflight(environment)
+            if not report.ok:
+                render_doctor(report, sys.stderr)
+                return 2
+            if not 1 <= args.port <= 65535:
+                print("FleetOps WebUI port must be between 1 and 65535.", file=sys.stderr)
+                return 2
+            from fleetops.webui.server import run_webui
+
+            print(f"FleetOps WebUI listening on http://127.0.0.1:{args.port}")
+            run_webui(environment_id=environment, port=args.port)
+            return 0
         report = run_preflight(args.environment)
         if not report.ok:
             render_doctor(report, sys.stderr)

@@ -1,0 +1,517 @@
+from __future__ import annotations
+
+import json
+import asyncio
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from starlette.testclient import TestClient
+
+from fleetops.bootstrap.application import build_fleetops_application
+from fleetops.config.application import FleetOpsSettings
+from fleetops.llm.types import (
+    FinishReason,
+    LLMRequest,
+    LLMResponse,
+    LLMRole,
+    LLMToolCall,
+    ModelCapabilities,
+    TokenUsage,
+)
+from fleetops.testing.fake_llm import FakeLLM, response_events
+from fleetops.webui.app import create_webui_app
+from fleetops.webui.auth import WebUITokenManager
+from fleetops.webui.event_hub import SessionEventHub
+
+
+def _settings(tmp_path) -> FleetOpsSettings:
+    return FleetOpsSettings(
+        workspace_root=tmp_path / "workspace",
+        session_db_path=tmp_path / "sessions.sqlite3",
+        artifact_root=tmp_path / "artifacts",
+        credential_store_path=tmp_path / "credentials.json",
+        audit_path=tmp_path / "audit.jsonl",
+        trace_path=tmp_path / "trace.jsonl",
+        trace_enabled=False,
+        _env_file=None,
+    )
+
+
+def _completion(answer: str) -> LLMResponse:
+    return LLMResponse(
+        text=answer,
+        tool_calls=(
+            LLMToolCall(
+                id="complete-1",
+                name="fleetops_submit_completion",
+                arguments_json=json.dumps({"outcome": "success", "answer": answer}),
+            ),
+        ),
+        usage=TokenUsage(input_tokens=4, output_tokens=3),
+        finish_reason=FinishReason.TOOL_CALLS,
+        model="fake-model",
+        latency_ms=1,
+    )
+
+
+def _tool_call(call_id: str, name: str, arguments: dict[str, object]) -> LLMToolCall:
+    return LLMToolCall(
+        id=call_id,
+        name=name,
+        arguments_json=json.dumps(arguments),
+    )
+
+
+class _ToolThenCompletionLLM:
+    """Emits one governed Tool call, then resolves the follow-up to completion."""
+
+    model_id = "fake-model"
+    capabilities = ModelCapabilities(True, False, True, None)
+
+    def __init__(self, call: LLMToolCall, answer: str) -> None:
+        self.call = call
+        self.answer = answer
+        self.requests: list[LLMRequest] = []
+
+    async def stream(self, request: LLMRequest):
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            current = LLMResponse(
+                text=None,
+                tool_calls=(self.call,),
+                usage=TokenUsage(input_tokens=4, output_tokens=2),
+                finish_reason=FinishReason.TOOL_CALLS,
+                model=self.model_id,
+                latency_ms=1,
+            )
+        else:
+            tool_message = next(
+                item for item in reversed(request.messages)
+                if item.role is LLMRole.TOOL
+            )
+            payload = json.loads(tool_message.content or "{}")
+            completion: dict[str, object]
+            if payload.get("status") == "success":
+                governance = (payload.get("data") or {}).get("_fleetops")
+                completion = {
+                    "outcome": "success",
+                    "answer": self.answer,
+                }
+                if isinstance(governance, dict) and governance.get("prepared_action_id"):
+                    completion["claimed_action_ids"] = [governance["prepared_action_id"]]
+                if payload.get("evidence_refs"):
+                    completion["evidence_refs"] = payload["evidence_refs"]
+            else:
+                completion = {
+                    "outcome": "blocked",
+                    "answer": "The requested action was not approved.",
+                }
+            current = LLMResponse(
+                text=self.answer,
+                tool_calls=(
+                    _tool_call(
+                        f"complete-{len(self.requests)}",
+                        "fleetops_submit_completion",
+                        completion,
+                    ),
+                ),
+                usage=TokenUsage(input_tokens=4, output_tokens=3),
+                finish_reason=FinishReason.TOOL_CALLS,
+                model=self.model_id,
+                latency_ms=1,
+            )
+        for event in response_events(current):
+            yield event
+
+
+def _approval_llm() -> _ToolThenCompletionLLM:
+    return _ToolThenCompletionLLM(
+        _tool_call(
+            "create-approved",
+            "create_file",
+            {"path": "approved.txt", "content": "approved\n", "overwrite": False},
+        ),
+        "created",
+    )
+
+
+def _user_input_llm() -> _ToolThenCompletionLLM:
+    return _ToolThenCompletionLLM(
+        _tool_call(
+            "ask-user",
+            "fleetops_request_user_input",
+            {"question": "Which environment should FleetOps inspect?"},
+        ),
+        "thank you",
+    )
+
+
+def _collect_frames(socket, predicate, limit: int = 200) -> tuple[dict[str, object], ...]:
+    frames: list[dict[str, object]] = []
+    for _ in range(limit):
+        frame = socket.receive_json()
+        assert frame["type"] != "error", frame
+        frames.append(frame)
+        if predicate(frame):
+            return tuple(frames)
+    raise AssertionError("WebSocket frame predicate was not satisfied")
+
+
+@pytest.mark.asyncio
+async def test_application_events_reach_session_hub(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM((_completion("ready"),), model_id="fake-model", capabilities=ModelCapabilities(True, False, True, None)),
+        application_settings=_settings(tmp_path),
+        product_event_sink=hub,
+    )
+    await application.start()
+    try:
+        metadata = await application.sessions.create_session(environment_id="demo", actor_id="fleetops-webui")
+        subscription = hub.subscribe(metadata.session_id)
+        task = asyncio.create_task(application.sessions.submit_message(session_id=metadata.session_id, user_input="hello", actor_id="fleetops-webui", expected_revision=metadata.revision))
+        event = await asyncio.wait_for(subscription.queue.get(), timeout=2)
+        assert event.session_id == metadata.session_id
+        await task
+        remaining = []
+        while not subscription.queue.empty():
+            remaining.append(subscription.queue.get_nowait().event_type)
+        assert "text_delta" in [event.event_type, *remaining]
+        subscription.close()
+    finally:
+        await application.close()
+
+
+def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(
+            (_completion("FleetOps is ready."),),
+            model_id="fake-model",
+            capabilities=ModelCapabilities(True, False, True, None),
+        ),
+        application_settings=_settings(tmp_path),
+        product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        assert client.get("/health").json()["status"] == "ok"
+        assert client.get("/api/sessions").status_code == 401
+        bootstrap = client.get(
+            "/webui/bootstrap", headers={"Origin": "http://127.0.0.1:5173"}
+        ).json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        assert client.get("/api/sessions", headers=headers).json() == {"sessions": []}
+
+        with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
+            socket.send_json({"type": "new_chat"})
+            attached = socket.receive_json()
+            assert attached["type"] == "attached"
+            session = attached["session"]
+            assert hub.subscriber_count(session["session_id"]) == 1
+            socket.send_json(
+                {
+                    "type": "message",
+                    "session_id": session["session_id"],
+                    "text": "hello",
+                    "revision": session["revision"],
+                }
+            )
+            frames = []
+            while not any(item["type"] == "turn_end" for item in frames):
+                frame = socket.receive_json()
+                assert frame["type"] != "error", frame
+                frames.append(frame)
+            assert any(item["type"] == "delta" for item in frames)
+
+        thread = client.get(
+            f"/api/sessions/{session['session_id']}/webui-thread", headers=headers
+        ).json()
+        assert [item["kind"] for item in thread["messages"]] == ["user", "assistant"]
+        assert thread["messages"][-1]["content"] == "FleetOps is ready."
+
+
+def test_foreign_origin_and_oversized_frame_are_rejected(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub
+    )
+    app = create_webui_app(application, event_hub=hub)
+    with TestClient(app) as client:
+        assert client.get(
+            "/webui/bootstrap", headers={"Origin": "https://example.com"}
+        ).status_code == 403
+        token = client.get("/webui/bootstrap").json()["token"]
+        with client.websocket_connect(f"/webui/ws?token={token}") as socket:
+            socket.send_text("x" * (128 * 1024 + 1))
+            assert socket.receive_json()["error"]["code"] == "frame_too_large"
+
+
+def test_expired_websocket_token_preflight_and_static_path_safety(tmp_path) -> None:
+    now = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    tokens = WebUITokenManager(
+        ttl=timedelta(seconds=1),
+        clock=lambda: now,
+    )
+    static_dir = tmp_path / "dist"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("<h1>FleetOps</h1>", encoding="utf-8")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("must-not-leak", encoding="utf-8")
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub
+    )
+    app = create_webui_app(
+        application,
+        event_hub=hub,
+        token_manager=tokens,
+        static_dir=static_dir,
+    )
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        now += timedelta(seconds=2)
+        with pytest.raises(Exception):
+            with client.websocket_connect(f"/webui/ws?token={bootstrap['token']}"):
+                pass
+
+        response = client.options(
+            "/api/sessions",
+            headers={"Origin": "http://127.0.0.1:5173"},
+        )
+        assert response.status_code == 204
+        assert response.headers["access-control-allow-origin"] == "http://127.0.0.1:5173"
+
+        traversal = client.get("/%2e%2e/secret.txt")
+        assert traversal.status_code == 404
+        assert "must-not-leak" not in traversal.text
+
+
+def test_websocket_commands_require_an_attached_session(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        token = client.get("/webui/bootstrap").json()["token"]
+        with client.websocket_connect(f"/webui/ws?token={token}") as socket:
+            socket.send_json({"type": "stop", "session_id": "not-attached"})
+            assert socket.receive_json()["error"]["code"] == "invalid_frame"
+            socket.send_json(
+                {
+                    "type": "set_workspace_scope",
+                    "session_id": "not-attached",
+                    "revision": 1,
+                    "mode": "full_auto",
+                }
+            )
+            assert socket.receive_json()["error"]["code"] == "invalid_frame"
+
+
+def test_websocket_stop_cancels_an_active_run(tmp_path) -> None:
+    gate = asyncio.Event()
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(
+            (_completion("later"),),
+            model_id="fake-model",
+            capabilities=ModelCapabilities(True, False, True, None),
+            gate=gate,
+        ),
+        application_settings=_settings(tmp_path),
+        product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
+            socket.send_json({"type": "new_chat"})
+            session = socket.receive_json()["session"]
+            socket.send_json(
+                {
+                    "type": "message",
+                    "session_id": session["session_id"],
+                    "text": "wait",
+                    "revision": session["revision"],
+                }
+            )
+            # Let submit_message register its active Run before the stop frame.
+            time.sleep(0.2)
+            socket.send_json({"type": "stop", "session_id": session["session_id"]})
+            _collect_frames(
+                socket, lambda frame: frame["type"] == "cancel_requested"
+            )
+            gate.set()
+            _collect_frames(
+                socket,
+                lambda frame: frame["type"] == "turn_end"
+                and frame.get("status") == "cancelled",
+            )
+
+
+def test_websocket_approval_uses_prepared_action_and_resumes(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        _approval_llm(),
+        application_settings=_settings(tmp_path),
+        product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
+            socket.send_json({"type": "new_chat"})
+            attached = socket.receive_json()
+            session = attached["session"]
+            socket.send_json(
+                {
+                    "type": "message",
+                    "session_id": session["session_id"],
+                    "text": "create approved.txt",
+                    "revision": session["revision"],
+                }
+            )
+            approval_frames = _collect_frames(
+                socket,
+                lambda frame: frame["type"] == "fleetops_approval",
+            )
+            approval = next(
+                frame
+                for frame in approval_frames
+                if frame["type"] == "fleetops_approval"
+            )
+            interaction = approval["interaction"]
+            socket.send_json(
+                {
+                    "type": "interaction_response",
+                    "session_id": session["session_id"],
+                    "revision": approval["session"]["revision"],
+                    "interaction_id": interaction["interaction_id"],
+                    "interaction_revision": interaction["record_revision"],
+                    "prepared_action_hash": interaction["prepared_action_hash"],
+                    "response": {"decision": "approve_once"},
+                }
+            )
+            _collect_frames(
+                socket,
+                lambda frame: frame["type"] == "turn_end"
+                and frame.get("status") in {"completed", "partial"},
+            )
+
+        thread = client.get(
+            f"/api/sessions/{session['session_id']}/webui-thread", headers=headers
+        ).json()
+        assert any(item["kind"] == "tool" and item["tool_status"] == "succeeded" for item in thread["messages"])
+        assert thread["messages"][-1]["content"] == "created"
+
+
+def test_websocket_user_input_resumes_and_workspace_scope_updates(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        _user_input_llm(),
+        application_settings=_settings(tmp_path),
+        product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+    other_workspace = tmp_path / "other-workspace"
+    other_workspace.mkdir()
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
+            socket.send_json({"type": "new_chat"})
+            attached = socket.receive_json()
+            session = attached["session"]
+            socket.send_json(
+                {
+                    "type": "message",
+                    "session_id": session["session_id"],
+                    "text": "ask me",
+                    "revision": session["revision"],
+                }
+            )
+            input_frames = _collect_frames(
+                socket,
+                lambda frame: frame["type"] == "fleetops_input",
+            )
+            input_frame = next(
+                frame
+                for frame in input_frames
+                if frame["type"] == "fleetops_input"
+            )
+            interaction = input_frame["interaction"]
+            socket.send_json(
+                {
+                    "type": "interaction_response",
+                    "session_id": session["session_id"],
+                    "revision": input_frame["session"]["revision"],
+                    "interaction_id": interaction["interaction_id"],
+                    "interaction_revision": interaction["record_revision"],
+                    "response": {"answer": "staging"},
+                }
+            )
+            reply_frames = _collect_frames(
+                socket,
+                lambda frame: frame["type"] == "turn_end"
+                and frame.get("status") in {"completed", "partial"},
+            )
+            latest_session = next(
+                (
+                    frame["session"]
+                    for frame in reversed(reply_frames)
+                    if frame["type"] == "session_updated"
+                ),
+                session,
+            )
+
+            socket.send_json(
+                {
+                    "type": "set_workspace_scope",
+                    "session_id": session["session_id"],
+                    "revision": latest_session["revision"],
+                    "workspace_root": str(other_workspace),
+                    "mode": "full_auto",
+                }
+            )
+            updated = _collect_frames(
+                socket, lambda frame: frame["type"] == "session_updated"
+            )[-1]
+            assert updated["session"]["mode"] == "full_auto"
+            assert updated["session"]["workspace_root"] == str(other_workspace)
+
+        thread = client.get(
+            f"/api/sessions/{session['session_id']}/webui-thread", headers=headers
+        ).json()
+        assert thread["messages"][-1]["content"] == "thank you"
+
+
+def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()),
+        application_settings=_settings(tmp_path),
+        product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        assert client.get("/api/workspaces", headers=headers).json()["controls"]["mode"] is True
+        settings = client.get("/api/settings", headers=headers).json()
+        assert settings["local_only"] is True
+        assert settings["persistence"] == "sqlite"
+        assert client.get("/api/commands", headers=headers).json()["commands"]
+        assert client.get("/api/usage", headers=headers).json()["supported"] is False
+        assert client.get("/api/settings/skills", headers=headers).json()["supported"] is False
+        assert client.get("/api/sessions/does-not-exist", headers=headers).json()["supported"] is False

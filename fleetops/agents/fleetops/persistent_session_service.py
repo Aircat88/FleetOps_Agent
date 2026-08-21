@@ -103,9 +103,57 @@ class PersistentFleetOpsSessionService:
         mode: SessionMode = SessionMode.APPROVAL_REQUIRED,
         machine_scope: tuple[str, ...] = (),
     ) -> SessionTurnResult:
+        record = await self._create_session_record(
+            environment_id=environment_id,
+            actor_id=actor_id,
+            workspace_root=workspace_root,
+            mode=mode,
+            machine_scope=machine_scope,
+        )
+        spec = self._spec(record)
+        outcome, updated, run = await self._runs.execute(
+            record, actor_id=actor_id, spec=spec, query=query
+        )
+        if outcome.state.response is None:
+            raise SessionServiceError(SessionErrorCode.RUN_FAILED)
+        return SessionTurnResult(
+            session_id=record.session_id, revision=updated.revision,
+            run_id=run.run_id,
+            session_status=SessionStatus.OPEN, response=outcome.state.response, run=run,
+        )
+
+    async def create_session(
+        self,
+        *,
+        environment_id: str,
+        actor_id: str,
+        workspace_root: str | None = None,
+        mode: SessionMode = SessionMode.APPROVAL_REQUIRED,
+        machine_scope: tuple[str, ...] = (),
+    ) -> SessionMetadata:
+        """Create an empty recoverable Session without starting a Run."""
+        record = await self._create_session_record(
+            environment_id=environment_id,
+            actor_id=actor_id,
+            workspace_root=workspace_root,
+            mode=mode,
+            machine_scope=machine_scope,
+        )
+        return self._metadata(record)
+
+    async def _create_session_record(
+        self,
+        *,
+        environment_id: str,
+        actor_id: str,
+        workspace_root: str | None,
+        mode: SessionMode,
+        machine_scope: tuple[str, ...],
+    ) -> SessionRecord:
         self._require_accepting()
         spec = self._run_spec_factory(environment_id)
         now = datetime.now(timezone.utc)
+        # A user-selected workspace wins; the configured default is only the fallback.
         workspace = Path(workspace_root).resolve() if workspace_root else self._workspace
         if not workspace.is_dir():
             raise ValueError("workspace_root must be an existing directory")
@@ -122,16 +170,7 @@ class PersistentFleetOpsSessionService:
             expires_at=now + self._idle_ttl, usage=SessionUsage(),
         )
         await self._store.create_session(record)
-        outcome, updated, run = await self._runs.execute(
-            record, actor_id=actor_id, spec=spec, query=query
-        )
-        if outcome.state.response is None:
-            raise SessionServiceError(SessionErrorCode.RUN_FAILED)
-        return SessionTurnResult(
-            session_id=record.session_id, revision=updated.revision,
-            run_id=run.run_id,
-            session_status=SessionStatus.OPEN, response=outcome.state.response, run=run,
-        )
+        return record
 
     async def submit_message(
         self, *, session_id: str, user_input: str, actor_id: str, expected_revision: int

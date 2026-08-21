@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="FleetOps 本机智能任务运行界面。" />
+    <meta name="theme-color" content="#fafaf9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#161618" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/nanobot_favicon_32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/brand/nanobot_apple_touch.png" />
+    <style>
+      html, body, #root { height: 100%; }
+      body { margin: 0; background: #fff; color: #0a0a0a; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif; }
+      html.dark body { background: #1a1a1a; color: #fafafa; }
+      .boot-splash { display: flex; height: 100%; align-items: center; justify-content: center; }
+      .boot-splash-inner { display: flex; align-items: center; gap: 10px; color: rgba(10, 10, 10, 0.64); font-size: 14px; }
+      html.dark .boot-splash-inner { color: rgba(255, 255, 255, 0.74); }
+      .boot-dot { width: 8px; height: 8px; border-radius: 9999px; background: currentColor; animation: boot-pulse 1s ease-in-out infinite; }
+      @keyframes boot-pulse { 0%, 100% { transform: scale(.9); opacity: .45; } 50% { transform: scale(1); opacity: .85; } }
+      @media (prefers-reduced-motion: reduce) { .boot-dot { animation: none; } }
+    </style>
+    <script>
+      try {
+        var storedTheme = localStorage.getItem("fleetops-webui.theme");
+        if (storedTheme === "dark" || (!storedTheme && matchMedia("(prefers-color-scheme: dark)").matches)) {
+          document.documentElement.classList.add("dark");
+        }
+      } catch {}
+    </script>
+    <title>FleetOps</title>
+  </head>
+  <body class="bg-background text-foreground antialiased">
+    <div id="root"><div class="boot-splash"><div class="boot-splash-inner"><span class="boot-dot" aria-hidden="true"></span><span data-boot-copy>Loading FleetOps...</span></div></div></div>
+    <script>
+      (function () {
+        var localeKey = "fleetops.locale";
+        var copy = {
+          en: { boot: "Loading FleetOps...", description: "FleetOps local intelligent task runtime." },
+          "zh-CN": { boot: "正在加载 FleetOps...", description: "FleetOps 本机智能任务运行界面。" },
+          "zh-TW": { boot: "正在載入 FleetOps...", description: "FleetOps 本機智慧任務執行介面。" },
+          fr: { boot: "Chargement de FleetOps...", description: "Interface locale d'execution de taches FleetOps." },
+          ja: { boot: "FleetOps を読み込み中...", description: "FleetOps ローカルタスク実行インターフェース。" },
+          ko: { boot: "FleetOps 불러오는 중...", description: "FleetOps 로컬 작업 실행 인터페이스." },
+          es: { boot: "Cargando FleetOps...", description: "Interfaz local de ejecucion de tareas FleetOps." },
+          "pt-BR": { boot: "Carregando FleetOps...", description: "Interface local de execucao de tarefas FleetOps." },
+          vi: { boot: "Dang tai FleetOps...", description: "Giao dien chay tac vu cuc bo FleetOps." },
+          id: { boot: "Memuat FleetOps...", description: "Antarmuka runtime tugas lokal FleetOps." }
+        };
+        function normalizeLocale(input) {
+          if (!input) return "en";
+          var raw = String(input).trim();
+          if (copy[raw]) return raw;
+          var lower = raw.toLowerCase();
+          if (lower === "zh" || lower.indexOf("zh-cn") === 0 || lower.indexOf("zh-sg") === 0) return "zh-CN";
+          if (lower.indexOf("zh-tw") === 0 || lower.indexOf("zh-hk") === 0 || lower.indexOf("zh-mo") === 0 || lower.indexOf("zh-hant") === 0) return "zh-TW";
+          if (lower === "pt" || lower.indexOf("pt-") === 0) return "pt-BR";
+          var base = lower.split("-")[0];
+          return copy[base] ? base : "en";
+        }
+        try {
+          var detected = localStorage.getItem(localeKey) || (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+          var locale = normalizeLocale(detected);
+          var localized = copy[locale] || copy.en;
+          document.documentElement.lang = locale;
+          var description = document.querySelector('[data-i18n-meta="description"]');
+          if (description) description.setAttribute("content", localized.description);
+          var boot = document.querySelector("[data-boot-copy]");
+          if (boot) boot.textContent = localized.boot;
+        } catch {}
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

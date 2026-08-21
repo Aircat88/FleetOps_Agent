@@ -41,6 +41,33 @@ interception. Use only on networks where that risk is acceptable.
 
 ## Development
 
+### FleetOps WebUI
+
+The Phase 7 browser console is local-only and binds to `127.0.0.1`:
+
+```powershell
+.\.venv\Scripts\fleetops-console.exe webui --environment demo --port 8765
+```
+
+Open `http://127.0.0.1:8765`. For frontend work, run the Vite app in a second
+terminal from `webui`:
+
+```powershell
+npm.cmd install
+npm.cmd run dev
+```
+
+The production bundle is emitted to `fleetops/webui/dist` and is included in
+the Python package. The Electron development shell loads the same Vite page:
+
+```powershell
+npm.cmd run desktop:dev
+```
+
+The first release keeps Apps, Automations, Skills, and provider/channel pages
+visible as read-only unsupported placeholders. It does not expose the Gateway
+outside the local machine.
+
 From the repository root, the repeatable baseline is:
 
 ```powershell

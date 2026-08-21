@@ -1,10 +1,16 @@
 """Filesystem and Inventory settings for the FleetOps application."""
 
 from pathlib import Path
-import os
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+# `workspace_root` is only the fallback when a Session does not choose its own.
+_DEFAULT_WORKSPACE_ROOT = _REPO_ROOT / "workspace"
+# Data root is authoritative local state and is not selected per Session.
+_DEFAULT_DATA_ROOT = _REPO_ROOT / "fleetops-data"
 
 
 class EnvironmentProfile(BaseModel):
@@ -26,22 +32,18 @@ class FleetOpsSettings(BaseSettings):
         extra="ignore",
     )
 
-    _default_data_root = Path(
-        os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share")
-    ) / "FleetOps"
-
     inventory_path: Path = Path("infra/demo/inventory/demo.yaml")
     agent_config_path: Path = Path("config/agents/fleetops.yaml")
     policy_path: Path = Path("config/policies/demo.yaml")
     deny_patterns_path: Path = Path("config/policies/deny_patterns.yaml")
-    workspace_root: Path = Path(r"D:\CodexWorkSpace\fleetops_workspace")
-    app_data_root: Path = _default_data_root
-    session_db_path: Path = _default_data_root / "sessions.sqlite3"
-    artifact_root: Path = _default_data_root / "artifacts"
-    machine_config_path: Path = _default_data_root / "machines.yaml"
-    credential_store_path: Path = _default_data_root / "credentials.json"
-    audit_path: Path = _default_data_root / "audit" / "audit.jsonl"
-    trace_path: Path = _default_data_root / "trace" / "runtime.jsonl"
+    workspace_root: Path = _DEFAULT_WORKSPACE_ROOT
+    app_data_root: Path = _DEFAULT_DATA_ROOT
+    session_db_path: Path | None = None
+    artifact_root: Path | None = None
+    machine_config_path: Path | None = None
+    credential_store_path: Path | None = None
+    audit_path: Path | None = None
+    trace_path: Path | None = None
     trace_enabled: bool = True
     local_observe_window_ms: int = Field(default=8_000, gt=0)
     local_global_timeout_ms: int = Field(default=300_000, gt=0)
@@ -50,3 +52,14 @@ class FleetOpsSettings(BaseSettings):
     local_doom_loop_threshold: int = Field(default=8, gt=0)
     local_termination_grace_ms: int = Field(default=3_000, gt=0)
     session_expiry_scan_seconds: float = Field(default=5.0, gt=0)
+
+    @model_validator(mode="after")
+    def _resolve_data_paths(self) -> "FleetOpsSettings":
+        root = self.app_data_root.expanduser().resolve()
+        self.session_db_path = self.session_db_path or root / "sessions.sqlite3"
+        self.artifact_root = self.artifact_root or root / "artifacts"
+        self.machine_config_path = self.machine_config_path or root / "machines.yaml"
+        self.credential_store_path = self.credential_store_path or root / "credentials.json"
+        self.audit_path = self.audit_path or root / "audit" / "audit.jsonl"
+        self.trace_path = self.trace_path or root / "trace" / "runtime.jsonl"
+        return self

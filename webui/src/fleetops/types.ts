@@ -1,0 +1,86 @@
+export type SessionStatus = "open" | "running" | "closed" | "expired" | "failed";
+
+export interface SessionUsage {
+  total_runs: number;
+  total_llm_calls: number;
+  total_tool_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  llm_latency_ms: number;
+  tool_latency_ms: number;
+  estimated_cost: number | null;
+  usage_complete: boolean;
+}
+
+export interface FleetOpsSession {
+  session_id: string;
+  environment_id: string;
+  model_id: string;
+  status: SessionStatus;
+  phase: string;
+  mode: "approval_required" | "full_auto";
+  revision: number;
+  workspace_root: string;
+  machine_scope: string[];
+  scope_revision: number;
+  created_at: string;
+  updated_at: string;
+  usage: SessionUsage;
+  run_ids: string[];
+}
+
+export interface ReplayEntry {
+  entry_id: string;
+  sequence: number;
+  run_id: string | null;
+  kind: "user" | "assistant" | "tool" | "system";
+  content: string | null;
+  tool_name: string | null;
+  tool_status: string | null;
+  tool_summary: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface Interaction {
+  interaction_id: string;
+  kind: "approval" | "user_input" | "scope_expansion";
+  record_revision: number;
+  prepared_action_hash: string | null;
+  safe_payload: Record<string, unknown>;
+  response_schema: Record<string, unknown>;
+  expires_at: string | null;
+}
+
+export interface ThreadSnapshot {
+  session: FleetOpsSession;
+  messages: ReplayEntry[];
+  interaction: Interaction | null;
+}
+
+export interface Bootstrap {
+  token: string;
+  expires_at: string;
+  ws_path: string;
+  environment_id: string;
+  model_display_name: string;
+  limits: { message_chars: number; frame_bytes: number };
+}
+
+export interface WorkspaceSnapshot {
+  default_workspace_root: string;
+  machines: Array<{ id?: string; machine_id?: string; name?: string; [key: string]: unknown }>;
+  controls: { workspace: boolean; machine_scope: boolean; mode: boolean };
+}
+
+export interface SettingsSnapshot {
+  environment_id: string;
+  model_id: string;
+  policy_version: string;
+  default_workspace_root: string;
+  persistence: string;
+  local_only: boolean;
+  ssh_host_key_verified: boolean;
+}
+
+export type ServerFrame = Record<string, unknown> & { type: string };

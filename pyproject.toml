@@ -16,8 +16,11 @@ dependencies = [
     "pydantic>=2.7,<3.0",
     "pydantic-settings>=2.2,<3.0",
     "PyYAML>=6.0,<7.0",
+    "starlette>=0.47,<1.0",
     "tree-sitter>=0.25,<0.26",
     "tree-sitter-bash>=0.25,<0.26",
+    "uvicorn>=0.35,<1.0",
+    "websockets>=13.0,<16.0",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +35,9 @@ fleetops-console = "fleetops.console.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["fleetops*"]
+
+[tool.setuptools.package-data]
+"fleetops.webui" = ["dist/**/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
