@@ -1,5 +1,20 @@
 # Third-Party Notices
 
+## nanobot 0.2.2 document preparation
+
+`fleetops/infrastructure/attachments/nanobot_document_extractor.py` preserves
+the bounded PDF/Office/text extraction behaviour of
+`nanobot/utils/document.py` from nanobot-ai 0.2.2.  The wrapper is byte based
+and adds FleetOps managed-attachment lifecycle and source labels.
+
+MIT License — Copyright (c) nanobot-ai contributors.
+
+## Pillow (optional)
+
+`image_derivative.py` uses Pillow only when a provider explicitly requests an
+image derivative.  Pillow is distributed under the HPND/PIL license; it is an
+optional runtime dependency and is not bundled by FleetOps.
+
 ## OpenCode
 
 FleetOps Phase 5.5.1 behavior for streamed LLM event processing, prompt queueing,

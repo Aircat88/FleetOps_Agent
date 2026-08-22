@@ -146,6 +146,8 @@ class InteractionService:
         current = await self._persistence.get_interaction(interaction_id)
         if current is None:
             raise InteractionConflict("interaction_not_found")
+        if current.status is InteractionStatus.CANCELLED:
+            raise InteractionConflict("interaction_cancelled")
         if current.status is not InteractionStatus.PENDING:
             raise InteractionConflict("interaction_already_decided")
         if current.record_revision != expected_record_revision:

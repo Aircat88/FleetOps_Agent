@@ -422,15 +422,20 @@ export function useFleetOps() {
 
   const submit = useCallback((text: string, selectedSkillIds: string[] = [], attachments: SendAttachment[] = [], attachmentIds: string[] = []) => {
     if (attachments.length > 0 && attachmentIds.length === 0) {
-      void Promise.all(attachments.map((item, index) => api.uploadAttachment(
+      void Promise.allSettled(attachments.map((item, index) => api.uploadAttachment(
         item.media.data_url,
         item.media.name ?? `attachment-${index + 1}`,
         activeIdRef.current ?? draftIdRef.current,
         `upload_${crypto.randomUUID().replaceAll("-", "")}`,
-      ))).then((refs) => {
-        const ids = refs.map((item) => String(item.attachment_id || "")).filter(Boolean);
-        if (ids.length !== attachments.length) throw new Error("Attachment upload failed");
-        submit(text, selectedSkillIds, [], ids);
+      ))).then(async (results) => {
+        const ids = results.flatMap((item) => item.status === "fulfilled" && item.value.attachment_id
+          ? [String(item.value.attachment_id)] : []);
+        if (ids.length === attachments.length) {
+          submit(text, selectedSkillIds, [], ids);
+          return;
+        }
+        await Promise.allSettled(ids.map((attachmentId) => api.releaseAttachment(attachmentId)));
+        throw new Error("Attachment upload failed");
       }).catch((reason) => setError(errorMessage(reason, "附件导入失败，请重试。")));
       return true;
     }
@@ -635,6 +640,11 @@ function fleetOpsErrorMessage(code?: string, message?: string): string {
     approval_action_invalidated: "动作、目标、工具或策略已变化，请重新准备并审批。",
     run_recovered_interrupted: "上次执行未完成，系统未自动重放；现在可以继续对话。",
     run_failed: "本轮未完成，但会话已恢复为可继续状态。",
+    interaction_cancelled: "交互已取消，会话已恢复，可以继续发送消息。",
+    attachment_unsupported: "当前模型不支持读取此附件。",
+    preparation_failed: "附件准备失败，模型请求未启动。",
+    preparation_dependency_missing: "当前环境缺少该文件类型的解析能力。",
+    attachment_preparation_failed: "附件准备失败，模型请求未启动。",
   };
   return actionable[code ?? ""] || message || "FleetOps 请求失败";
 }

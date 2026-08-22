@@ -9,12 +9,14 @@ structured safe errors, no provider guessing, and no shared last-call state.
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import re
 import time
+import inspect
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
@@ -51,6 +53,11 @@ from fleetops.llm.types import (
     ModelCapabilities,
     TokenUsage,
 )
+from fleetops.infrastructure.attachments.resolver import (
+    AttachmentResolver,
+    PreparedAttachment,
+    wrap_untrusted_text,
+)
 
 
 def _get(value: Any, name: str, default: Any = None) -> Any:
@@ -59,8 +66,23 @@ def _get(value: Any, name: str, default: Any = None) -> Any:
     return getattr(value, name, default)
 
 
-def _message_to_provider(message: LLMMessage) -> dict[str, Any]:
-    result: dict[str, Any] = {"role": message.role.value, "content": message.content}
+def _message_to_provider(
+    message: LLMMessage,
+    *,
+    lowered_parts: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    content: Any = message.content
+    if lowered_parts is not None:
+        content = lowered_parts
+    elif message.parts and any(getattr(part, "type", None) == "media" for part in message.parts):
+        raise ValueError("attachment_materialization_required")
+    elif message.parts:
+        content = (
+            [{"type": "text", "text": part.text} for part in message.parts]
+            if message.content is None
+            else "".join(part.text for part in message.parts if getattr(part, "type", None) == "text")
+        )
+    result: dict[str, Any] = {"role": message.role.value, "content": content}
     if message.role is LLMRole.ASSISTANT and message.reasoning_content:
         result["reasoning_content"] = message.reasoning_content
     if message.role is LLMRole.TOOL:
@@ -204,6 +226,7 @@ class OpenAICompatibleAdapter:
         model: str,
         capabilities: ModelCapabilities,
         clock: Callable[[], float] = time.monotonic,
+        attachment_resolver: AttachmentResolver | None = None,
     ) -> None:
         if not model.strip():
             raise ValueError("model must not be empty")
@@ -211,6 +234,7 @@ class OpenAICompatibleAdapter:
         self._model = model
         self._capabilities = capabilities
         self._clock = clock
+        self._attachment_resolver = attachment_resolver
 
     @property
     def model_id(self) -> str:
@@ -220,7 +244,13 @@ class OpenAICompatibleAdapter:
     def capabilities(self) -> ModelCapabilities:
         return self._capabilities
 
-    def _request_kwargs(self, request: LLMRequest) -> dict[str, Any]:
+    def configure_attachment_resolver(self, resolver: AttachmentResolver) -> None:
+        """Bind the application-owned managed store after bootstrap assembly."""
+        self._attachment_resolver = resolver
+
+    def _request_kwargs(
+        self, request: LLMRequest, *, provider_messages: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         if request.tools and not self._capabilities.tool_calling:
             raise LLMCallError(
                 LLMErrorInfo(
@@ -231,7 +261,7 @@ class OpenAICompatibleAdapter:
             )
         kwargs: dict[str, Any] = {
             "model": self._model,
-            "messages": [_message_to_provider(item) for item in request.messages],
+            "messages": provider_messages if provider_messages is not None else [_message_to_provider(item) for item in request.messages],
             "temperature": request.temperature,
             "stream": True,
         }
@@ -253,8 +283,77 @@ class OpenAICompatibleAdapter:
 
         return kwargs
 
+    async def lower_prepared_attachment(
+        self, item: PreparedAttachment, capabilities: ModelCapabilities | None = None
+    ) -> dict[str, Any]:
+        """Lower one prepared attachment without exposing a managed path."""
+        caps = capabilities or self._capabilities
+        if item.kind == "reject" or item.failure_code:
+            raise ValueError(item.failure_code or "attachment_unsupported")
+        if self._attachment_resolver is None:
+            raise ValueError("attachment_materializer_unconfigured")
+        if item.kind == "text_extract":
+            return {"type": "text", "text": wrap_untrusted_text(item)}
+        raw = await self._attachment_resolver.materialize(item)
+        if item.kind == "provider_file":
+            files_api = getattr(self._client, "files", None)
+            create = getattr(files_api, "create", None)
+            if create is not None:
+                uploaded = create(file=(item.filename, raw), purpose="assistants")
+                if inspect.isawaitable(uploaded):
+                    uploaded = await uploaded
+                file_id = _get(uploaded, "id")
+                if file_id:
+                    return {"type": "file", "file": {"file_id": str(file_id)}}
+        encoded = base64.b64encode(raw).decode("ascii")
+        data_url = f"data:{item.media_type};base64,{encoded}"
+        if item.media_type.startswith("image/"):
+            return {"type": "image_url", "image_url": {"url": data_url}}
+        # OpenAI-compatible providers that support files generally accept the
+        # ``file_data`` shape.  The adapter intentionally never sends a path.
+        return {
+            "type": "file",
+            "file": {"filename": item.filename, "file_data": data_url},
+        }
+
+    async def _request_kwargs_async(self, request: LLMRequest) -> dict[str, Any]:
+        if not any(
+            any(getattr(part, "type", None) == "media" for part in message.parts)
+            for message in request.messages
+        ):
+            return self._request_kwargs(request)
+        if self._attachment_resolver is None:
+            raise LLMCallError(LLMErrorInfo(
+                category=LLMErrorCategory.INVALID_REQUEST,
+                safe_message="Attachment materializer is not configured", retryable=False,
+                provider_code="attachment_materializer_unconfigured",
+            ))
+        lowered_messages: list[dict[str, Any]] = []
+        for message in request.messages:
+            lowered: list[dict[str, Any]] = []
+            for part in message.parts:
+                if getattr(part, "type", None) == "text":
+                    lowered.append({"type": "text", "text": part.text})
+                else:
+                    try:
+                        prepared = await self._attachment_resolver.prepare_parts(
+                            (part,), self._capabilities
+                        )
+                        lowered.append(await self.lower_prepared_attachment(prepared[0], self._capabilities))
+                    except Exception as exc:
+                        if isinstance(exc, LLMCallError):
+                            raise
+                        raise LLMCallError(LLMErrorInfo(
+                            category=LLMErrorCategory.INVALID_REQUEST,
+                            safe_message="Attachment could not be prepared",
+                            retryable=False, provider_code=str(exc) or "attachment_preparation_failed",
+                        )) from exc
+            value = _message_to_provider(message, lowered_parts=lowered)
+            lowered_messages.append(value)
+        return self._request_kwargs(request, provider_messages=lowered_messages)
+
     async def stream(self, request: LLMRequest) -> AsyncIterator[LLMStreamEvent]:
-        kwargs = self._request_kwargs(request)
+        kwargs = await self._request_kwargs_async(request)
         started_clock = self._clock()
         started_at = datetime.now(timezone.utc)
         provider_stream = None

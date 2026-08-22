@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import uuid4
 
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
+from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.agent_runtime.outcome import RunOutcome, RunStatus as AgentRunStatus
 from fleetops.agents.fleetops.agent import FleetOpsAgent
 from fleetops.agents.fleetops.active_runs import ActiveRunRegistry
@@ -22,8 +23,13 @@ from fleetops.agents.fleetops.tool_calls import (
 )
 from fleetops.agents.fleetops.state import FleetOpsAgentState
 from fleetops.agents.fleetops.session_schemas import RunPresentation
-from fleetops.llm.types import LLMMessage, LLMRole
+from fleetops.llm.types import LLMMediaPart, LLMMessage, LLMRole, LLMTextPart
 from fleetops.application.services.interaction_service import InteractionRequest
+from fleetops.infrastructure.attachments.resolver import (
+    AttachmentResolver,
+    PreparedAttachment,
+    wrap_untrusted_text,
+)
 
 
 _CANCELLED_ASSISTANT_CONTENT = (
@@ -42,11 +48,13 @@ class PersistentRunCoordinator:
         store: SessionStore,
         context_factory: Callable[[str, RunSpec, str, int, str], RunContext],
         active_runs: ActiveRunRegistry,
+        attachment_resolver: AttachmentResolver | None = None,
     ) -> None:
         self._agent = agent
         self._store = store
         self._context_factory = context_factory
         self._active_runs = active_runs
+        self._attachment_resolver = attachment_resolver
 
     async def execute(
         self,
@@ -109,13 +117,49 @@ class PersistentRunCoordinator:
             self._active_runs.register(
                 session.session_id, run_id, actor_id, context.cancellation
             )
-            history = _llm_messages(existing)
+            prepared_by_id: Mapping[str, PreparedAttachment] = {}
+            if attachment_ids:
+                capabilities = self._agent.runtime.llm_for(spec.model_id).capabilities
+                if self._attachment_resolver is not None:
+                    prepared_by_id = {
+                        item.attachment_id: item
+                        for item in await self._prepare_attachments(
+                            run_id, attachment_ids, capabilities, context=context
+                        )
+                    }
+                else:
+                    for attachment_id in attachment_ids:
+                        await self._store.update_run_attachment_snapshot(
+                            run_id, attachment_id, resolver_plan="reject",
+                            visibility="rejected", provider_transport=None,
+                            prepared_sha256=None, derivative_id=None,
+                            result_code="attachment_resolver_unconfigured",
+                            prepared_at=datetime.now(timezone.utc),
+                            model_capability_snapshot={"attachments": capabilities.attachments},
+                        )
+                    raise RuntimeError("attachment_resolver_unconfigured")
+            attachment_projection = await self._store.list_message_attachments(session.session_id)
+            current_messages = await self._store.list_messages(session.session_id)
+            history = _llm_messages(
+                current_messages if not existing and interaction is None else existing,
+                attachment_projection,
+                prepared_by_id,
+            )
             if interaction is not None:
                 state = FleetOpsAgentState(
                     query=query, environment_id=session.environment_id,
                     messages=history, workspace_root=session.workspace_root,
                 )
                 outcome = await self._agent.resume_interaction(state, interaction, context)
+            elif not existing and history:
+                # The trigger message was claimed just above.  Invoke the loop
+                # with its media parts directly; ``continue_turn`` would append
+                # the same user text a second time.
+                state = FleetOpsAgentState(
+                    query=query, environment_id=session.environment_id,
+                    messages=history, workspace_root=session.workspace_root,
+                )
+                outcome = await self._agent._run_state(state, context)
             elif history:
                 state = FleetOpsAgentState(
                     query=query, environment_id=session.environment_id,
@@ -196,6 +240,58 @@ class PersistentRunCoordinator:
         if persisted is None:
             raise RuntimeError("Committed Run could not be reloaded")
         return outcome, updated, _run_presentation(persisted, outcome)
+
+    async def _prepare_attachments(
+        self, run_id: str, attachment_ids: tuple[str, ...], capabilities, *, context: RunContext | None = None
+    ) -> tuple[PreparedAttachment, ...]:
+        records = []
+        for attachment_id in attachment_ids:
+            record = await self._attachment_resolver.service._store.get_attachment(attachment_id)
+            if record is None:
+                raise RuntimeError("attachment_not_found")
+            records.append(record)
+        plans = await self._attachment_resolver.plan(tuple(records), capabilities)
+        prepared = await self._attachment_resolver.prepare(plans)
+        for item, value in zip(plans, prepared, strict=True):
+            transport = {
+                "direct_media": "media_part",
+                "provider_file": "provider_file",
+                "text_extract": "text_extract",
+                "reject": None,
+            }[item.kind]
+            await self._store.update_run_attachment_snapshot(
+                run_id, item.attachment_id,
+                resolver_plan=item.kind,
+                visibility=value.visibility,
+                provider_transport=transport,
+                prepared_sha256=value.sha256,
+                derivative_id=value.derivative_id,
+                result_code=value.failure_code,
+                prepared_at=datetime.now(timezone.utc),
+                model_capability_snapshot={
+                    "attachments": capabilities.attachments,
+                    "input": capabilities.input,
+                    "provider_file_api": capabilities.provider_file_api,
+                    "accepted_mime_types": list(capabilities.accepted_mime_types),
+                    "attachment_transports": list(capabilities.attachment_transports),
+                },
+            )
+            if context is not None:
+                await context.events.emit(
+                    RuntimeEventType.ATTACHMENT_REJECTED
+                    if value.failure_code else RuntimeEventType.ATTACHMENT_PREPARED,
+                    {
+                        "attachment_id": value.attachment_id,
+                        "resolver_plan": item.kind,
+                        "visibility": value.visibility,
+                        "prepared_sha256": value.sha256,
+                        "result_code": value.failure_code,
+                    },
+                )
+        if any(item.kind == "reject" or item.failure_code for item in prepared):
+            code = next(item.failure_code for item in prepared if item.failure_code) or "attachment_unsupported"
+            raise RuntimeError(code)
+        return prepared
 
     async def compact(
         self,
@@ -388,7 +484,11 @@ class PersistentRunCoordinator:
         )
 
 
-def _llm_messages(records: tuple[MessageRecord, ...]) -> tuple[LLMMessage, ...]:
+def _llm_messages(
+    records: tuple[MessageRecord, ...],
+    attachment_projection: Mapping[str, tuple[Mapping[str, object], ...]] | None = None,
+    prepared: Mapping[str, PreparedAttachment] | None = None,
+) -> tuple[LLMMessage, ...]:
     compaction = next(
         (item for item in reversed(records) if item.kind is MessageKind.COMPACTION),
         None,
@@ -407,24 +507,44 @@ def _llm_messages(records: tuple[MessageRecord, ...]) -> tuple[LLMMessage, ...]:
                 LLMMessage(role=LLMRole.SYSTEM, content=compaction.content or "")
             ]
             projected.extend(
-                _message_to_llm(item)
+                _message_to_llm(item, attachment_projection, prepared)
                 for item in records[tail_index:]
                 if item.kind is not MessageKind.COMPACTION
             )
             return tuple(projected)
 
     return tuple(
-        _message_to_llm(item)
+        _message_to_llm(item, attachment_projection, prepared)
         for item in records
         if item.kind is not MessageKind.COMPACTION
     )
 
 
-def _message_to_llm(record: MessageRecord) -> LLMMessage:
+def _message_to_llm(
+    record: MessageRecord,
+    attachment_projection: Mapping[str, tuple[Mapping[str, object], ...]] | None = None,
+    prepared: Mapping[str, PreparedAttachment] | None = None,
+) -> LLMMessage:
     calls = tuple(record.protocol.get("tool_calls", ()))
+    attachments = (attachment_projection or {}).get(record.message_id, ())
+    parts = []
+    for item in attachments:
+        attachment_id = str(item["attachment_id"])
+        prepared_item = (prepared or {}).get(attachment_id)
+        if prepared_item is not None and prepared_item.kind == "text_extract":
+            parts.append(LLMTextPart(text=wrap_untrusted_text(prepared_item)))
+        else:
+            parts.append(LLMMediaPart(
+                attachment_id=attachment_id,
+                media_type=str(item["media_type"]),
+                filename=str(item["name"]),
+                source_label=f"attachment:{attachment_id}",
+            ))
+    parts = tuple(parts)
     return LLMMessage(
         role=LLMRole(record.role.value),
         content=record.content,
+        parts=((LLMTextPart(text=record.content), *parts) if record.content and parts else parts),
         tool_calls=calls,
         tool_call_id=record.protocol.get("tool_call_id"),
     )

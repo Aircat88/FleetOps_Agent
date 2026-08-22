@@ -1,6 +1,6 @@
 # Phase 8.1.1 历史 Session 连续对话与 Skill 运行时兼容开发指南
 
-状态：待开发评审  
+状态：已完成（2026-08-22；Session 连续对话、当前 Runtime 重解析与 Skill 兼容性闭环已完成）  
 文档日期：2026-08-22  
 前置阶段：Phase 8.1 已实现 Skill ZIP 导入、目录、Run Skill snapshot 与 read_skill  
 关联文档：PHASE8_1_SKILL_CAPABILITY_DEVELOPMENT_GUIDE.md 第 11 节  

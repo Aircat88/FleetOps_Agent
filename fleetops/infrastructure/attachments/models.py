@@ -14,6 +14,15 @@ class AttachmentState(StrEnum):
     DELETED = "deleted"
 
 
+class AttachmentAvailability(StrEnum):
+    STORED = "stored"
+    PREVIEWABLE = "previewable"
+    MODEL_READABLE = "model_readable"
+    TEXT_EXTRACTED = "text_extracted"
+    UNSUPPORTED = "unsupported"
+    PREPARATION_FAILED = "preparation_failed"
+
+
 @dataclass(frozen=True, slots=True)
 class AttachmentRef:
     attachment_id: str
@@ -26,6 +35,7 @@ class AttachmentRef:
     preview_available: bool = False
     preview_url: str | None = None
     expires_at: datetime | None = None
+    availability: AttachmentAvailability = AttachmentAvailability.STORED
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -38,6 +48,7 @@ class AttachmentRef:
             "state": self.state.value,
             "preview_available": self.preview_available,
             "preview_url": self.preview_url,
+            "availability": self.availability.value,
         }
 
 
@@ -80,4 +91,9 @@ class AttachmentRecord:
             preview_available=self.sniffed_media_type.startswith("image/"),
             preview_url=preview_url,
             expires_at=self.expires_at,
+            availability=(
+                AttachmentAvailability.PREVIEWABLE
+                if self.sniffed_media_type.startswith("image/")
+                else AttachmentAvailability.STORED
+            ),
         )

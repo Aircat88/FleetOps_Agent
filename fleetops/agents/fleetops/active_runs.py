@@ -83,3 +83,9 @@ class ActiveRunRegistry:
 
     def get(self, session_id: str) -> ActiveRun | None:
         return self._runs.get(session_id)
+
+    def get_actor(self, actor_id: str) -> ActiveRun | None:
+        matches = tuple(item for item in self._runs.values() if item.actor_id == actor_id)
+        if len(matches) > 1:
+            raise RuntimeError("Actor has multiple active Runs")
+        return matches[0] if matches else None

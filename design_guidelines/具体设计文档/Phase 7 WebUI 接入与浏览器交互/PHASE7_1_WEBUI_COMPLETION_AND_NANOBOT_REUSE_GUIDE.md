@@ -1,6 +1,6 @@
 # Phase 7.1 WebUI 完整性纠偏与 nanobot 复用开发指南
 
-状态：完成（2026-08-21；剩余产品打磨与争议项转入 Phase 7.2）
+状态：已完成（2026-08-22；实现、真实 Gateway/Electron E2E 与验收闭环完成）
 文档日期：2026-08-21  
 适用基线：FleetOps `91fc4e9`；参考目录 `D:\CodexWorkSpace\nanobot-main\webui`  
 上游文档：[PHASE7_WEBUI_IMPLEMENTATION_GUIDE.md](./PHASE7_WEBUI_IMPLEMENTATION_GUIDE.md)
@@ -580,4 +580,4 @@ Phase 7.1 完成必须同时满足：
 - dist 可重复构建并进入发行包；字体、图标和运行时资源不依赖未登记的外部 CDN。
 - 代码库只保留一套实际使用的 WebUI 展示实现。
 
-在上述条件全部满足前，Phase 7 状态应保持“进行中”。真正的多模型切换和附件上传可以在 capability 合同就绪后继续开发，但不得以自制假控件代替，也不得成为恢复 nanobot 视觉基线的阻塞理由。
+上述条件已满足，Phase 7.1 状态置为“已完成”。后续模型能力声明、附件模型输入闭环和桌面导入细节已在 Phase 8.2/8.3 中完成，不改变本文对 nanobot WebUI 复用基线的结论。

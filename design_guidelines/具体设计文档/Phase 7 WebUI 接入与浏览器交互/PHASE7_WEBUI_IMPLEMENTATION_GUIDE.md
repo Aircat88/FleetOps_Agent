@@ -1,6 +1,6 @@
 # Phase 7 WebUI 接入与浏览器交互开发指南
 
-状态：完成（后续完整性收口由 Phase 7.1 完成，产品打磨由 Phase 7.2 承接）
+状态：已完成（2026-08-22；Phase 7、7.1、7.2 的实现、验证与产品收口均已完成）
 启动日期：2026-08-20  
 产品决策：本机单用户 WebUI；保留暂未实现的导航和页面；可修改的品牌文字先改为 FleetOps，暂缺的图片素材先复用 nanobot 素材。
 
@@ -302,4 +302,4 @@ Sidebar 保留 nanobot 的 Chat、Settings、Apps、Automations、Skills 等入�
 - FleetOps 品牌文字已替换；未提供的图片素材使用 nanobot 素材并保留替换点。
 - 浏览器开发模式、浏览器生产预览和桌面壳开发模式均可重复运行；生产静态资源构建可被桌面壳直接加载。
 
-阶段 7 不以完整实现 nanobot 的 Provider、Channels、Automations、Skills、附件、Fork 或桌面壳作为第一阶段完成条件。
+阶段 7 已完成。nanobot Provider、Channels、Automations、Skills、附件、Fork 和桌面壳中超出本阶段的能力，已分别由 Phase 8.1、8.2、8.3 及桌面交付批次完成或明确纳入对应完成记录；本阶段保留的 unsupported 页面仍是产品边界，不代表未完成。

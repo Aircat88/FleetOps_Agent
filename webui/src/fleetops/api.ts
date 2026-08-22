@@ -82,6 +82,12 @@ export class FleetOpsApi {
     return readJson<Record<string, unknown>>(response);
   }
 
+  async releaseAttachment(attachmentId: string): Promise<void> {
+    await this.request(`/api/attachments/staged/${encodeURIComponent(attachmentId)}`, {
+      method: "DELETE",
+    });
+  }
+
   websocketUrl(bootstrap: Bootstrap): string {
     if (__FLEETOPS_API_URL__) {
       const target = new URL(__FLEETOPS_API_URL__);

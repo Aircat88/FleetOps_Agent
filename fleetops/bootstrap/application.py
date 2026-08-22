@@ -45,6 +45,8 @@ from fleetops.infrastructure.observability.event_sinks import (
 )
 from fleetops.infrastructure.persistence.file_artifact import FileArtifactStore
 from fleetops.infrastructure.attachments.service import AttachmentService
+from fleetops.infrastructure.attachments.resolver import AttachmentResolver
+from fleetops.llm.adapters.openai_compatible import OpenAICompatibleAdapter
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
 from fleetops.infrastructure.credentials.file_store import FileCredentialStore
 from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
@@ -158,6 +160,13 @@ def build_fleetops_application(
         app_config.attachment_root,
         session_store,
     )
+    attachment_resolver = AttachmentResolver(attachments)
+    # LLM clients are assembled before the managed AttachmentStore in the
+    # server entrypoint.  Bind the resolver here so every provider request
+    # resolves attachment IDs through the same actor-scoped store.
+    for client in (llm, *(llm_clients or {}).values()):
+        if isinstance(client, OpenAICompatibleAdapter):
+            client.configure_attachment_resolver(attachment_resolver)
     credentials = FileCredentialStore(app_config.credential_store_path)
     workspace = LocalWorkspace(default_workspace_root)
     web = HttpxWebAdapter()
@@ -299,6 +308,7 @@ def build_fleetops_application(
         artifacts=artifacts,
         inventory=inventory,
         active_runs=active_runs,
+        attachment_resolver=attachment_resolver,
         model_ids=runtime.model_ids,
         redactor=redactor,
     )

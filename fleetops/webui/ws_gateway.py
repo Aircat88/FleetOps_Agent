@@ -225,9 +225,11 @@ class WebUIGateway:
             return result
         except SessionServiceError as exc:
             await send(self._error(exc.code.value, str(exc), session_id=frame.session_id))
+            await send({"type": "turn_end", "session_id": frame.session_id, "status": "failed"})
             return exc
         except AttachmentError as exc:
             await send(self._error(exc.code, str(exc), session_id=frame.session_id))
+            await send({"type": "turn_end", "session_id": frame.session_id, "status": "failed"})
             return exc
         except Exception:
             correlation_id = uuid4().hex
@@ -236,6 +238,7 @@ class WebUIGateway:
                 f"FleetOps run failed (reference: {correlation_id})",
                 session_id=frame.session_id,
             ))
+            await send({"type": "turn_end", "session_id": frame.session_id, "status": "failed"})
             return None
 
     async def _compact(self, frame: CompactFrame, send) -> object:

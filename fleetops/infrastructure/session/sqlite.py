@@ -61,7 +61,7 @@ from fleetops.application.services.skill_service import (
 from fleetops.tools.core.types import ToolReceipt
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -109,6 +109,7 @@ class SQLiteSessionStore:
                 self._migration_8,
                 self._migration_9,
                 self._migration_10,
+                self._migration_11,
             )
             for next_version in range(version + 1, SCHEMA_VERSION + 1):
                 migrations[next_version - 1](connection)
@@ -1014,6 +1015,92 @@ class SQLiteSessionStore:
 
     async def finish_run(self, record: RunRecord) -> bool:
         return await self._write(self._finish_run_sync, record)
+
+    async def cancel_run_with_interaction_cleanup(
+        self,
+        session_id: str,
+        run_id: str,
+        actor_id: str,
+        reason: str = "user_requested",
+    ) -> bool:
+        return await self._write(
+            self._cancel_run_with_interaction_cleanup_sync,
+            session_id, run_id, actor_id, reason,
+        )
+
+    def _cancel_run_with_interaction_cleanup_sync(
+        self, session_id: str, run_id: str, actor_id: str, reason: str
+    ) -> bool:
+        safe_reason = str(reason).strip()[:120] or "user_requested"
+        now = datetime.now(timezone.utc)
+        with self._transaction() as connection:
+            session = connection.execute(
+                "SELECT actor_id, status, revision FROM sessions WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+            run = connection.execute(
+                "SELECT status FROM runs WHERE run_id=? AND session_id=?",
+                (run_id, session_id),
+            ).fetchone()
+            if session is None or run is None or session["actor_id"] != actor_id:
+                return False
+            if run["status"] not in {RunStatus.PENDING.value, RunStatus.RUNNING.value}:
+                return False
+            updated = connection.execute(
+                """UPDATE runs SET status='cancelled', completed_at=?, cancel_reason=?
+                WHERE run_id=? AND session_id=? AND status IN ('pending','running')""",
+                (_dump_datetime(now), safe_reason, run_id, session_id),
+            )
+            if updated.rowcount != 1:
+                return False
+            interactions = connection.execute(
+                """SELECT interaction_id, interaction_json FROM interactions
+                WHERE session_id=? AND status='pending'""",
+                (session_id,),
+            ).fetchall()
+            interactions = tuple(
+                item for item in interactions
+                if _interaction_source_run_id(item["interaction_json"]) == run_id
+            )
+            for item in interactions:
+                try:
+                    current = InteractionRequest.model_validate_json(item["interaction_json"])
+                    replacement = current.model_copy(update={
+                        "status": InteractionStatus.CANCELLED,
+                        "decided_at": now,
+                        "decided_by": actor_id,
+                        "response": None,
+                        "record_revision": current.record_revision + 1,
+                    })
+                    connection.execute(
+                        """UPDATE interactions SET status='cancelled', interaction_json=?, expires_at=?, record_revision=?
+                        WHERE interaction_id=? AND status='pending'""",
+                        (replacement.model_dump_json(), _dump_datetime(now), replacement.record_revision, item["interaction_id"]),
+                    )
+                except Exception:
+                    # Keep the transaction fail-closed if a legacy payload is malformed.
+                    connection.execute(
+                        """UPDATE interactions SET status='cancelled', expires_at=?
+                        WHERE interaction_id=? AND status='pending'""",
+                        (_dump_datetime(now), item["interaction_id"]),
+                    )
+            error = _dump_json({
+                "code": "run_cancelled", "category": "cancelled",
+                "safe_message": "Run cancelled by the user",
+                "reason": safe_reason,
+            })
+            connection.execute(
+                """UPDATE tool_calls SET status='interrupted', dispatch_phase='not_claimed',
+                error_json=?, completed_at=?, record_revision=record_revision+1
+                WHERE session_id=? AND source_run_id=? AND status='awaiting_interaction'""",
+                (error, _dump_datetime(now), session_id, run_id),
+            )
+            connection.execute(
+                """UPDATE sessions SET status='open', phase='discussion', revision=revision+1,
+                updated_at=? WHERE session_id=? AND revision=?""",
+                (_dump_datetime(now), session_id, session["revision"]),
+            )
+            return True
 
     def _finish_run_sync(self, record: RunRecord) -> bool:
         if record.status not in TERMINAL_RUN_STATUSES:
@@ -2399,6 +2486,29 @@ class SQLiteSessionStore:
     async def expire_staged_attachments(self, *, now: datetime) -> tuple[str, ...]:
         return await self._write(self._expire_staged_attachments_sync, now)
 
+    async def list_due_unreferenced_blobs(self, *, now: datetime) -> tuple[tuple[str, str], ...]:
+        return await self._read(self._list_due_unreferenced_blobs_sync, now)
+
+    def _list_due_unreferenced_blobs_sync(self, now: datetime) -> tuple[tuple[str, str], ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT sha256, storage_key FROM attachment_blobs
+                WHERE reference_count=0 AND delete_pending_at IS NOT NULL AND delete_pending_at<=?""",
+                (_dump_datetime(now),),
+            ).fetchall()
+        return tuple((str(row["sha256"]), str(row["storage_key"])) for row in rows)
+
+    async def delete_unreferenced_blob(self, sha256: str) -> bool:
+        return await self._write(self._delete_unreferenced_blob_sync, sha256)
+
+    def _delete_unreferenced_blob_sync(self, sha256: str) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                "DELETE FROM attachment_blobs WHERE sha256=? AND reference_count=0",
+                (sha256,),
+            )
+            return result.rowcount == 1
+
     def _expire_staged_attachments_sync(self, now: datetime) -> tuple[str, ...]:
         removed: list[str] = []
         with self._transaction() as connection:
@@ -2446,6 +2556,78 @@ class SQLiteSessionStore:
             ).fetchone()
         return _attachment_from_row(row) if row is not None else None
 
+    async def update_run_attachment_snapshot(
+        self,
+        run_id: str,
+        attachment_id: str,
+        *,
+        resolver_plan: str,
+        visibility: str,
+        provider_transport: str | None,
+        prepared_sha256: str | None,
+        derivative_id: str | None,
+        result_code: str | None,
+        prepared_at: datetime | None,
+        model_capability_snapshot: Mapping[str, Any] | None = None,
+    ) -> bool:
+        return await self._write(
+            self._update_run_attachment_snapshot_sync,
+            run_id, attachment_id, resolver_plan, visibility, provider_transport,
+            prepared_sha256, derivative_id, result_code, prepared_at,
+            model_capability_snapshot,
+        )
+
+    def _update_run_attachment_snapshot_sync(
+        self,
+        run_id: str,
+        attachment_id: str,
+        resolver_plan: str,
+        visibility: str,
+        provider_transport: str | None,
+        prepared_sha256: str | None,
+        derivative_id: str | None,
+        result_code: str | None,
+        prepared_at: datetime | None,
+        model_capability_snapshot: Mapping[str, Any] | None,
+    ) -> bool:
+        if resolver_plan not in {"direct_media", "provider_file", "text_extract", "reject"}:
+            raise ValueError("invalid resolver_plan")
+        if visibility not in {"direct", "extracted", "rejected"}:
+            raise ValueError("invalid visibility")
+        with self._transaction() as connection:
+            values: tuple[Any, ...] = (
+                resolver_plan, visibility, provider_transport, prepared_sha256,
+                derivative_id, result_code, _dump_datetime(prepared_at) if prepared_at else None,
+                _dump_json(model_capability_snapshot) if model_capability_snapshot is not None else None,
+                run_id, attachment_id,
+            )
+            if model_capability_snapshot is None:
+                result = connection.execute(
+                    """UPDATE run_attachment_snapshots SET resolver_plan=?, visibility=?,
+                    provider_transport=?, prepared_sha256=?, derivative_id=?, result_code=?, prepared_at=?
+                    WHERE run_id=? AND attachment_id=?""",
+                    values[:7] + values[8:],
+                )
+            else:
+                result = connection.execute(
+                    """UPDATE run_attachment_snapshots SET resolver_plan=?, visibility=?,
+                    provider_transport=?, prepared_sha256=?, derivative_id=?, result_code=?, prepared_at=?,
+                    model_capability_snapshot=? WHERE run_id=? AND attachment_id=?""",
+                    values,
+                )
+            return result.rowcount == 1
+
+    async def list_run_attachment_snapshots(self, run_id: str) -> tuple[Mapping[str, Any], ...]:
+        return await self._read(self._list_run_attachment_snapshots_sync, run_id)
+
+    def _list_run_attachment_snapshots_sync(self, run_id: str) -> tuple[Mapping[str, Any], ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM run_attachment_snapshots WHERE run_id=? ORDER BY attachment_id",
+                (run_id,),
+            ).fetchall()
+        return tuple(dict(row) for row in rows)
+
     def _get_storage_usage_sync(self, session_id: str) -> SessionStorageUsage:
         with self._connection() as connection:
             if connection.execute(
@@ -2483,6 +2665,34 @@ class SQLiteSessionStore:
             attachment_count=int(attachment_usage["count"]),
             attachment_bytes=int(attachment_usage["total"]),
         )
+
+    @staticmethod
+    def _migration_11(connection: sqlite3.Connection) -> None:
+        """Close the 8.3 attachment snapshot contract.
+
+        Existing rows remain auditable as ``pending`` only until the owning
+        Run prepares them; new code must update them before issuing a model
+        request.  The extra columns are nullable for backwards-compatible
+        migration of historical runs.
+        """
+        columns = {
+            str(row[1]) for row in connection.execute(
+                "PRAGMA table_info(run_attachment_snapshots)"
+            ).fetchall()
+        }
+        additions = (
+            ("visibility", "TEXT"),
+            ("provider_transport", "TEXT"),
+            ("prepared_sha256", "TEXT"),
+            ("derivative_id", "TEXT"),
+            ("result_code", "TEXT"),
+            ("prepared_at", "TEXT"),
+        )
+        for name, kind in additions:
+            if name not in columns:
+                connection.execute(
+                    f"ALTER TABLE run_attachment_snapshots ADD COLUMN {name} {kind}"
+                )
 
     async def export_session_snapshot(
         self, session_id: str
@@ -3136,6 +3346,14 @@ def _dump_optional_json(value: Any | None) -> str | None:
 
 def _dump_datetime(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
+
+
+def _interaction_source_run_id(payload: str) -> str | None:
+    try:
+        value = json.loads(payload)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return str(value.get("source_run_id")) if isinstance(value, dict) and value.get("source_run_id") else None
 
 
 def _dump_optional_datetime(value: datetime | None) -> str | None:

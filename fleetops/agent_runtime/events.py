@@ -56,6 +56,9 @@ class RuntimeEventType(StrEnum):
     CONTEXT_PACKET_DROPPED = "context_packet_dropped"
     CONTEXT_PROTOCOL_REPAIRED = "context_protocol_repaired"
     CONTEXT_USAGE_UPDATED = "context_usage_updated"
+    ATTACHMENT_PREPARED = "attachment_prepared"
+    ATTACHMENT_REJECTED = "attachment_rejected"
+    PROVIDER_ATTACHMENT_LOWERED = "provider_attachment_lowered"
 
 
 @dataclass(frozen=True, slots=True)

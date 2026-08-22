@@ -27,6 +27,9 @@ class SessionErrorCode(StrEnum):
     NO_ACTIVE_RUN = "no_active_run"
     MODEL_UNAVAILABLE = "session_model_unavailable"
     APPROVAL_ACTION_INVALIDATED = "approval_action_invalidated"
+    INTERACTION_CANCELLED = "interaction_cancelled"
+    ATTACHMENT_UNSUPPORTED = "attachment_unsupported"
+    ATTACHMENT_PREPARATION_FAILED = "attachment_preparation_failed"
     SELECTED_SKILL_INVALID = "selected_skill_invalid"
     SELECTED_SKILL_LIMIT_EXCEEDED = "selected_skill_limit_exceeded"
 
@@ -47,6 +50,9 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.NO_ACTIVE_RUN: "Session has no active run",
     SessionErrorCode.MODEL_UNAVAILABLE: "Requested model is unavailable",
     SessionErrorCode.APPROVAL_ACTION_INVALIDATED: "The action, target, Tool, or policy changed; prepare and approve it again",
+    SessionErrorCode.INTERACTION_CANCELLED: "This interaction was cancelled; submit a new message",
+    SessionErrorCode.ATTACHMENT_UNSUPPORTED: "The selected model does not support this attachment",
+    SessionErrorCode.ATTACHMENT_PREPARATION_FAILED: "Attachment preparation failed; the model request was not started",
     SessionErrorCode.SELECTED_SKILL_INVALID: "Selected Skill is not available in this workspace",
     SessionErrorCode.SELECTED_SKILL_LIMIT_EXCEEDED: "At most five Skills can be selected per message",
 }

@@ -51,6 +51,10 @@ _MESSAGES = {
     "attachment_not_found": "Attachment was not found",
     "attachment_forbidden": "Attachment is not available to this actor",
     "attachment_not_staged": "Attachment is no longer staged",
+    "preparation_dependency_missing": "This attachment type is unavailable because its parser is not installed",
+    "preparation_failed": "Attachment preparation failed",
+    "document_encrypted": "Encrypted documents cannot be prepared safely",
+    "preparation_timeout": "Attachment preparation timed out",
 }
 
 _DRAFT_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
@@ -229,6 +233,26 @@ class AttachmentService:
         for key in keys:
             await self._sweep_blob(key)
         return len(keys)
+
+    async def sweep_blobs(self) -> int:
+        """Retry deletion of due, unreferenced managed blobs."""
+        now = datetime.now(timezone.utc)
+        due = await self._store.list_due_unreferenced_blobs(now=now)
+        removed = 0
+        for sha256, storage_key in due:
+            path = (self.root / storage_key).resolve()
+            if self.root not in path.parents:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+                # Attachment rows retain the blob FK for audit/history, so
+                # only the managed content is removed here.
+                removed += 1
+            except OSError:
+                # Keep delete_pending_at so the next sweep retries and audit
+                # callers can report the stable queue state.
+                continue
+        return removed
 
     async def read_bytes(self, record: AttachmentRecord) -> bytes:
         path = (self.root / record.storage_key).resolve()

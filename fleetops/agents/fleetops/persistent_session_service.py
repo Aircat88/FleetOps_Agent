@@ -39,6 +39,7 @@ from fleetops.application.services.interaction_service import (
     InteractionService,
     InteractionStatus,
 )
+from fleetops.infrastructure.attachments.resolver import AttachmentResolver
 
 
 class PersistentFleetOpsSessionService:
@@ -56,6 +57,7 @@ class PersistentFleetOpsSessionService:
         model_ids: tuple[str, ...] = (),
         redactor: Redactor | None = None,
         idle_ttl: timedelta = timedelta(minutes=30),
+        attachment_resolver: AttachmentResolver | None = None,
     ) -> None:
         self._store = store
         self._agent = agent
@@ -66,6 +68,7 @@ class PersistentFleetOpsSessionService:
             store=store,
             context_factory=context_factory,
             active_runs=self._active_runs,
+            attachment_resolver=attachment_resolver,
         )
         self._workspace = default_workspace_root.resolve()
         self._artifacts = artifacts
@@ -86,17 +89,32 @@ class PersistentFleetOpsSessionService:
         self, *, session_id: str, actor_id: str
     ) -> SessionCancelResult:
         await self._require(session_id, actor_id, None)
-        active = self._active_runs.cancel(session_id)
+        active = self._active_runs.get(session_id)
         if active is None:
             raise SessionServiceError(SessionErrorCode.NO_ACTIVE_RUN)
+        # The process-local token aborts LLM/Tool tasks immediately; the store
+        # transaction closes Run, Interaction, ToolCall and Session state as a
+        # single durable transition.
+        if not await self._store.cancel_run_with_interaction_cleanup(
+            session_id, active.run_id, actor_id, "user_requested"
+        ):
+            raise SessionServiceError(SessionErrorCode.NO_ACTIVE_RUN)
+        # Cancel the in-process token after the durable transition so the task
+        # cannot win a race and overwrite the Run before Interaction cleanup.
+        active.cancellation.cancel()
         return SessionCancelResult(
             session_id=session_id, run_id=active.run_id, cancelled=True
         )
 
     async def cancel_actor_run(self, *, actor_id: str) -> SessionCancelResult:
-        active = self._active_runs.cancel_actor_run(actor_id)
+        active = self._active_runs.get_actor(actor_id)
         if active is None:
             raise SessionServiceError(SessionErrorCode.NO_ACTIVE_RUN)
+        if not await self._store.cancel_run_with_interaction_cleanup(
+            active.session_id, active.run_id, actor_id, "user_requested"
+        ):
+            raise SessionServiceError(SessionErrorCode.NO_ACTIVE_RUN)
+        active.cancellation.cancel()
         return SessionCancelResult(
             session_id=active.session_id, run_id=active.run_id, cancelled=True
         )
@@ -126,6 +144,10 @@ class PersistentFleetOpsSessionService:
                 record, actor_id=actor_id, spec=spec, query=query
             )
         except Exception as exc:
+            if str(exc) == "attachment_unsupported":
+                raise SessionServiceError(SessionErrorCode.ATTACHMENT_UNSUPPORTED) from exc
+            if str(exc).startswith(("preparation_", "attachment_resolver_", "attachment_not_found")):
+                raise SessionServiceError(SessionErrorCode.ATTACHMENT_PREPARATION_FAILED) from exc
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
@@ -218,6 +240,10 @@ class PersistentFleetOpsSessionService:
                 raise SessionServiceError(SessionErrorCode.SELECTED_SKILL_INVALID) from exc
             raise
         except Exception as exc:
+            if str(exc) == "attachment_unsupported":
+                raise SessionServiceError(SessionErrorCode.ATTACHMENT_UNSUPPORTED) from exc
+            if str(exc).startswith(("preparation_", "attachment_resolver_", "attachment_not_found")):
+                raise SessionServiceError(SessionErrorCode.ATTACHMENT_PREPARATION_FAILED) from exc
             raise SessionServiceError(SessionErrorCode.RUN_FAILED) from exc
         if outcome.state.response is None:
             raise SessionServiceError(SessionErrorCode.RUN_FAILED)
@@ -306,6 +332,14 @@ class PersistentFleetOpsSessionService:
         prepared_action_hash: str | None, actor_id: str,
         expected_revision: int,
     ) -> SessionTurnResult:
+        existing_interaction = await self._store.get_interaction(interaction_id)
+        if (
+            existing_interaction is not None
+            and existing_interaction.status is InteractionStatus.CANCELLED
+            and existing_interaction.session_id == session_id
+            and existing_interaction.requested_actor_id == actor_id
+        ):
+            raise SessionServiceError(SessionErrorCode.INTERACTION_CANCELLED)
         record, spec = await self._execution_record(
             session_id=session_id,
             actor_id=actor_id,
@@ -322,6 +356,8 @@ class PersistentFleetOpsSessionService:
                 now=datetime.now(timezone.utc),
             )
         except InteractionConflict as exc:
+            if str(exc) == "interaction_cancelled":
+                raise SessionServiceError(SessionErrorCode.INTERACTION_CANCELLED) from exc
             # A crash can occur after the approval CAS but before the continuation
             # Run is claimed. Replaying the same approval resumes that exact call;
             # ToolCall/authorization CAS still prevents a second Adapter dispatch.

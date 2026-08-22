@@ -71,6 +71,7 @@ async def bootstrap(request: Request) -> JSONResponse:
     issued = gateway.tokens.issue()
     profiles = [_model_profile_payload(item) for item in gateway.application.model_profiles]
     default_profile = next(item for item in profiles if item["is_default"])
+    model_capabilities = gateway.application.runtime.model_capabilities
     capabilities = {
         **WEBUI_CAPABILITIES,
         "model_selection": len(profiles) > 1,
@@ -93,6 +94,13 @@ async def bootstrap(request: Request) -> JSONResponse:
                 "staging_ttl_seconds": gateway.application.attachments.settings.staging_ttl_seconds,
             },
             "capabilities": capabilities,
+            "model_capabilities": {
+                "attachments": model_capabilities.attachments,
+                "input": model_capabilities.input,
+                "provider_file_api": model_capabilities.provider_file_api,
+                "accepted_mime_types": list(model_capabilities.accepted_mime_types),
+                "attachment_transports": list(model_capabilities.attachment_transports),
+            },
         }
     )
 

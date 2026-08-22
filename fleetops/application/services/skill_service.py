@@ -483,29 +483,55 @@ class SkillService:
         final = self._packages_root / str(preview["content_sha256"])
         staging = self._staging_root / import_id / "package"
         moved = False
+        materialized = await asyncio.to_thread(
+            self._package_materialized,
+            final,
+            tuple(preview.get("files") or ()),
+        )
+        # The database row and the filesystem package are separate facts.  A
+        # previous interrupted install or manual cleanup may leave the row
+        # alive while the content directory is gone.  Re-importing the same
+        # ZIP must repair that generation instead of taking the metadata-only
+        # fast path (which was why deleting the Skill first appeared to fix it).
+        repair_existing = existing is not None and existing.retired_at is None and not materialized
         try:
-            if existing is None or existing.retired_at is not None:
+            if existing is None or existing.retired_at is not None or repair_existing:
                 if not staging.is_dir():
                     raise SkillServiceError("import_not_confirmable", "Staged package is unavailable")
                 if final.exists():
-                    # An orphan is never trusted.  A live record would have been found above.
-                    raise SkillServiceError("import_not_confirmable", "Package destination is unavailable")
-                await asyncio.to_thread(shutil.move, str(staging), str(final))
-                moved = True
-                package = SkillPackage(
-                    skill_id=str(preview["skill_id"]),
-                    content_sha256=str(preview["content_sha256"]),
-                    archive_sha256=item.archive_sha256 or "",
-                    display_name=str(preview["display_name"]),
-                    description=str(preview["description"]),
-                    version=preview.get("version"),
-                    manifest=dict(preview.get("manifest") or {}),
-                    metadata_warning_codes=tuple(preview.get("metadata_warning_codes") or ()),
-                    files=tuple(preview.get("files") or ()),
-                    revision=(existing.revision + 1) if existing is not None else 1,
-                    installed_at=datetime.now(timezone.utc),
-                    retired_at=None,
-                )
+                    # The incoming ZIP is the authoritative repair source. Move
+                    # the incomplete destination aside so a failed move can be
+                    # rolled back without losing the old directory.
+                    orphan = final.with_name(f"{final.name}.repair-{uuid4().hex}")
+                    await asyncio.to_thread(shutil.move, str(final), str(orphan))
+                    try:
+                        await asyncio.to_thread(shutil.move, str(staging), str(final))
+                    except Exception:
+                        await asyncio.to_thread(shutil.move, str(orphan), str(final))
+                        raise
+                    await asyncio.to_thread(shutil.rmtree, orphan, True)
+                    moved = True
+                else:
+                    await asyncio.to_thread(shutil.move, str(staging), str(final))
+                    moved = True
+                # An active row with the same content hash is reused by the
+                # store after the files have been repaired. New/retired rows
+                # still create/update their metadata as before.
+                if existing is None or existing.retired_at is not None:
+                    package = SkillPackage(
+                        skill_id=str(preview["skill_id"]),
+                        content_sha256=str(preview["content_sha256"]),
+                        archive_sha256=item.archive_sha256 or "",
+                        display_name=str(preview["display_name"]),
+                        description=str(preview["description"]),
+                        version=preview.get("version"),
+                        manifest=dict(preview.get("manifest") or {}),
+                        metadata_warning_codes=tuple(preview.get("metadata_warning_codes") or ()),
+                        files=tuple(preview.get("files") or ()),
+                        revision=(existing.revision + 1) if existing is not None else 1,
+                        installed_at=datetime.now(timezone.utc),
+                        retired_at=None,
+                    )
             installed = await self._store.install_skill_import(
                 import_id, package, now=datetime.now(timezone.utc)
             )
@@ -516,6 +542,23 @@ class SkillService:
             raise
         await asyncio.to_thread(self._remove_staging, import_id)
         return self.package_payload(installed)
+
+    @staticmethod
+    def _package_materialized(root: Path, files: tuple[dict[str, Any], ...]) -> bool:
+        """Verify the immutable package directory before reusing its DB row."""
+        if not root.is_dir() or not files:
+            return False
+        try:
+            for item in files:
+                path = root / PurePosixPath(str(item["path"]))
+                if not path.is_file() or path.stat().st_size != int(item["bytes"]):
+                    return False
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if digest != str(item["sha256"]):
+                    return False
+        except (OSError, ValueError, KeyError):
+            return False
+        return True
 
     async def cancel_import(self, import_id: str) -> None:
         if not await self._store.cancel_skill_import(import_id):
@@ -603,8 +646,22 @@ class SkillService:
         skill_file = next((item for item in package.files if item["path"] == "SKILL.md"), None)
         try:
             raw = await asyncio.to_thread((root / "SKILL.md").read_bytes)
-        except OSError as exc:
-            raise SkillServiceError("skill_content_integrity_failed", "Skill content is unavailable") from exc
+        except OSError:
+            # A registry row can outlive its package directory (manual data
+            # cleanup, interrupted migration, or an old pre-8.1 install).
+            # Details must remain inspectable so the user can see the package
+            # identity and reinstall it; actual Run reads stay fail-closed in
+            # ``read_for_run``.
+            return {
+                **summary,
+                "manifest": _safe_metadata_view(package.manifest),
+                "metadata_warning_codes": list(package.metadata_warning_codes),
+                "files": [dict(item) for item in package.files],
+                "raw_markdown": "Skill content is unavailable on disk. Reinstall this Skill package to restore its files.",
+                "content_available": False,
+                "content_error_code": "skill_content_missing",
+                "enablements": list(await self._store.skill_enablements(skill_id)),
+            }
         if skill_file is None or hashlib.sha256(raw).hexdigest() != skill_file["sha256"]:
             raise SkillServiceError("skill_content_integrity_failed", "Skill content integrity check failed")
         try:
@@ -617,6 +674,7 @@ class SkillService:
             "metadata_warning_codes": list(package.metadata_warning_codes),
             "files": [dict(item) for item in package.files],
             "raw_markdown": text,
+            "content_available": True,
             "enablements": list(await self._store.skill_enablements(skill_id)),
         }
 

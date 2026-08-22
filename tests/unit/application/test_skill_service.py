@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+import shutil
 import zipfile
 from datetime import datetime, timedelta, timezone
 
@@ -28,6 +29,36 @@ def _archive(entries: dict[str, str | bytes]) -> bytes:
         for path, content in entries.items():
             value.writestr(path, content)
     return output.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_reimport_repairs_missing_existing_package_directory(tmp_path: Path) -> None:
+    store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
+    await store.initialize()
+    service = SkillService(store, root=tmp_path / "skills")
+    await service.initialize()
+    archive = _archive({"SKILL.md": "---\nname: Repairable\ndescription: repair\n---\n# body\n"})
+
+    first = await service.begin_import()
+    await service.preflight_import(
+        import_id=first.import_id, archive=archive,
+        filename="repairable.zip", content_type="application/zip",
+    )
+    installed = await service.confirm_import(first.import_id)
+    package_root = service.root / "packages" / installed["content_sha256"]
+    shutil.rmtree(package_root)
+    assert not package_root.exists()
+
+    second = await service.begin_import()
+    await service.preflight_import(
+        import_id=second.import_id, archive=archive,
+        filename="repairable.zip", content_type="application/zip",
+    )
+    repaired = await service.confirm_import(second.import_id)
+    assert repaired["skill_id"] == installed["skill_id"]
+    assert (package_root / "SKILL.md").is_file()
+    detail = await service.skill_detail(installed["skill_id"])
+    assert detail is not None and detail["content_available"] is True
 
 
 @pytest.mark.asyncio

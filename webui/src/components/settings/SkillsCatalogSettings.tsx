@@ -314,6 +314,7 @@ function SkillDetailDialog({
 
           {detail ? (
             <div className="mt-5 space-y-5">
+              {detail.content_available === false ? <p role="alert" className="rounded-[16px] bg-amber-500/10 px-3 py-3 text-[13px] leading-5 text-amber-800 dark:text-amber-200">Skill 元数据仍可用，但包文件已不在应用数据目录。请重新导入该 Skill 以恢复正文和运行时读取。</p> : null}
               <DetailSection title="描述"><p className="text-[14px] leading-6 text-muted-foreground">{active.description}</p></DetailSection>
               <div className="grid grid-cols-2 gap-2">
                 <MetaItem label="版本" value={active.version ?? "未声明版本"} />

@@ -59,6 +59,14 @@ def build_llm_client(settings: LLMSettings) -> LLMClient:
         provider_structured_output=settings.provider_structured_output,
         streaming=True,
         context_window_tokens=settings.context_window_tokens,
+        attachments=settings.attachments,
+        input_text=settings.input_text,
+        input_image=settings.input_image,
+        input_pdf=settings.input_pdf,
+        input_audio=settings.input_audio,
+        provider_file_api=settings.provider_file_api,
+        accepted_mime_types=settings.accepted_mime_types,
+        attachment_transports=settings.attachment_transports,
     )
     client = AsyncOpenAI(
         api_key=settings.api_key.get_secret_value(),

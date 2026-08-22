@@ -205,6 +205,8 @@ export interface SkillRequirements {
 
 export interface SkillDetail extends SkillSummary {
   raw_markdown: string;
+  content_available?: boolean;
+  content_error_code?: string;
   files: Array<{ path: string; bytes: number; sha256: string }>;
   metadata_warning_codes: string[];
   enablements: Array<{

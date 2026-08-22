@@ -25,6 +25,14 @@ class LLMSettings(BaseSettings):
     tool_calling: bool
     provider_structured_output: bool = False
     context_window_tokens: int | None = Field(default=None, gt=0)
+    attachments: bool = False
+    input_text: bool = False
+    input_image: bool = False
+    input_pdf: bool = False
+    input_audio: bool = False
+    provider_file_api: bool = False
+    accepted_mime_types: tuple[str, ...] = ()
+    attachment_transports: tuple[Literal["media_part", "provider_file", "text_extract"], ...] = ()
 
     @field_validator("model")
     @classmethod
