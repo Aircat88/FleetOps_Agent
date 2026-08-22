@@ -194,6 +194,7 @@ class PersistentFleetOpsSessionService:
     async def submit_message(
         self, *, session_id: str, user_input: str, actor_id: str, expected_revision: int,
         selected_skill_ids: tuple[str, ...] = (),
+        attachment_ids: tuple[str, ...] = (),
     ) -> SessionTurnResult:
         self._require_accepting()
         record, spec = await self._execution_record(
@@ -203,10 +204,12 @@ class PersistentFleetOpsSessionService:
         )
         if record.phase is SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.APPROVAL_REQUIRED)
+        effective_input = user_input if user_input.strip() else "Please analyze the attached file(s)."
         try:
             outcome, updated, run = await self._runs.execute(
-                record, actor_id=actor_id, spec=spec, query=user_input,
+                record, actor_id=actor_id, spec=spec, query=effective_input,
                 selected_skill_ids=selected_skill_ids,
+                attachment_ids=attachment_ids,
             )
         except ValueError as exc:
             if str(exc) == "selected_skill_limit_exceeded":
@@ -451,6 +454,7 @@ class PersistentFleetOpsSessionService:
         session_id = record.session_id
         runs = await self._store.list_runs(session_id)
         messages = await self._store.list_messages(session_id)
+        message_attachments = await self._store.list_message_attachments(session_id)
         tool_calls = await self._store.list_tool_calls(session_id)
         interactions = await self._store.list_interactions(session_id)
         verification_facts = await self._store.list_verification_facts(session_id)
@@ -460,7 +464,8 @@ class PersistentFleetOpsSessionService:
             if record.phase is SessionPhase.AWAITING_INTERACTION else None
         )
         replay = await self._session_replay(
-            messages, tool_calls, interactions, verification_facts, artifacts, runs
+            messages, tool_calls, interactions, verification_facts, artifacts, runs,
+            message_attachments,
         )
         return SessionResumeResult(
             metadata=self._metadata(
@@ -471,7 +476,8 @@ class PersistentFleetOpsSessionService:
         )
 
     async def _session_replay(
-        self, messages, tool_calls, interactions, verification_facts, artifacts, runs
+        self, messages, tool_calls, interactions, verification_facts, artifacts, runs,
+        message_attachments,
     ) -> tuple[SessionReplayEntry, ...]:
         projected: list[tuple[datetime, int, dict[str, object]]] = []
         for message in messages:
@@ -492,6 +498,7 @@ class PersistentFleetOpsSessionService:
                     "run_id": message.run_id,
                     "kind": message.role.value,
                     "content": message.content,
+                    "attachments": message_attachments.get(message.message_id, ()),
                     "reasoning": reasoning if isinstance(reasoning, str) else None,
                     "created_at": message.created_at,
                 },

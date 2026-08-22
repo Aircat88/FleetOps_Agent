@@ -1,6 +1,7 @@
 import type { ToolProgressEvent, UIFileEdit, UIInteraction, UIMessage } from "@/lib/types";
 
 import type { ReplayEntry, ServerFrame } from "./types";
+import type { UIMediaAttachment } from "@/lib/types";
 
 export function projectReplay(entries: ReplayEntry[]): UIMessage[] {
   return [...entries]
@@ -14,7 +15,7 @@ export function prependReplay(current: UIMessage[], entries: ReplayEntry[]): UIM
   return [...byId.values()].sort(compareMessages);
 }
 
-export function appendOptimisticUser(current: UIMessage[], content: string): UIMessage[] {
+export function appendOptimisticUser(current: UIMessage[], content: string, media?: UIMediaAttachment[]): UIMessage[] {
   const id = crypto.randomUUID();
   return [...current, {
     id: `local-${id}`,
@@ -24,6 +25,7 @@ export function appendOptimisticUser(current: UIMessage[], content: string): UIM
     turnId: `pending-${id}`,
     turnPhase: "user",
     turnSeq: Number.MAX_SAFE_INTEGER - 2,
+    ...(media?.length ? { media } : {}),
   }];
 }
 
@@ -206,6 +208,17 @@ function projectReplayEntry(entry: ReplayEntry): UIMessage {
     )[0];
   }
   if (entry.kind !== "tool") {
+    const media = (entry.attachments ?? []).flatMap((attachment) => {
+      const name = typeof attachment.name === "string" ? attachment.name : undefined;
+      const mediaType = typeof attachment.media_type === "string" ? attachment.media_type : "";
+      const previewUrl = typeof attachment.preview_url === "string" ? attachment.preview_url : undefined;
+      if (!name && !previewUrl) return [];
+      return [{
+        kind: mediaType.startsWith("image/") ? "image" as const : "file" as const,
+        name,
+        url: previewUrl,
+      }];
+    });
     return {
       id: entry.entry_id,
       role: entry.kind === "interaction" ? "system" : entry.kind,
@@ -215,6 +228,7 @@ function projectReplayEntry(entry: ReplayEntry): UIMessage {
       turnId,
       turnPhase: entry.kind === "user" ? "user" : entry.kind === "assistant" ? "answer" : "complete",
       turnSeq: entry.sequence,
+      ...(media.length ? { media } : {}),
     };
   }
   const status = entry.tool_status ?? "unknown";

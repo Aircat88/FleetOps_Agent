@@ -17,6 +17,7 @@ dependencies = [
     "pydantic-settings>=2.2,<3.0",
     "PyYAML>=6.0,<7.0",
     "starlette>=0.47,<1.0",
+    "python-multipart>=0.0.9,<1.0",
     "tree-sitter>=0.25,<0.26",
     "tree-sitter-bash>=0.25,<0.26",
     "uvicorn>=0.35,<1.0",

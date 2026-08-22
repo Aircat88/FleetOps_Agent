@@ -166,12 +166,27 @@ class FileArtifactStore:
 
     @staticmethod
     def _atomic_write(destination: Path, content: bytes) -> None:
+        AtomicContentWriter.write_bytes(destination, content)
+
+
+class AtomicContentWriter:
+    """Shared fsync + replace primitive for artifacts and attachments."""
+
+    @staticmethod
+    def write_bytes(destination: Path, content: bytes) -> None:
+        AtomicContentWriter.write_chunks(destination, (content,))
+
+    @staticmethod
+    def write_chunks(destination: Path, chunks) -> None:
         if destination.exists():
             return
+        destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
         try:
             with temporary.open("xb") as stream:
-                stream.write(content)
+                for chunk in chunks:
+                    if chunk:
+                        stream.write(chunk)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, destination)

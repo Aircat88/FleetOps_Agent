@@ -57,6 +57,7 @@ class PersistentRunCoordinator:
         query: str,
         interaction: InteractionRequest | None = None,
         selected_skill_ids: tuple[str, ...] = (),
+        attachment_ids: tuple[str, ...] = (),
     ) -> tuple[RunOutcome[FleetOpsAgentState], SessionRecord, RunPresentation]:
         now = datetime.now(timezone.utc)
         run_id = f"r-{uuid4().hex}"
@@ -82,7 +83,10 @@ class PersistentRunCoordinator:
                 message_id=f"m-{uuid4().hex}", session_id=session.session_id,
                 run_id=run_id, sequence=len(existing) + 1, role=MessageRole.USER,
                 kind=MessageKind.TEXT, content=query,
-                protocol={"selected_skill_ids": list(selected_skill_ids)},
+                protocol={
+                    "selected_skill_ids": list(selected_skill_ids),
+                    "attachment_ids": list(attachment_ids),
+                },
                 coverage_start_message_id=None, coverage_end_message_id=None,
                 tail_start_message_id=None, created_at=now,
             )
@@ -94,6 +98,8 @@ class PersistentRunCoordinator:
             user_message=trigger,
             workspace_root=session.workspace_root,
             selected_skill_ids=selected_skill_ids,
+            attachment_ids=attachment_ids,
+            actor_id=actor_id,
         ):
             raise RuntimeError("Session already has an active Run or its revision is stale")
         claimed = await self._store.get_session(session.session_id)

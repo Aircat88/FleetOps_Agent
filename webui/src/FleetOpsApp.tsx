@@ -289,7 +289,13 @@ function FleetOpsThread({
       ) : null}
       <ThreadComposer
         variant={fleet.messages.length ? "thread" : "hero"}
-        onSend={(content, _images, options) => { fleet.submit(content, options?.selectedSkillIds); }}
+        onSend={(content, images, options) => {
+          if (images?.length) {
+            fleet.submit(content, options?.selectedSkillIds, images);
+          } else {
+            fleet.submit(content, options?.selectedSkillIds);
+          }
+        }}
         onStop={fleet.cancel}
         onCompact={fleet.compact}
         disabled={!connected || Boolean(fleet.interaction) || fleet.creatingSession}

@@ -17,6 +17,10 @@ from fleetops.webui.event_hub import SessionEventHub
 from fleetops.webui.http_routes import (
     bootstrap,
     artifact_content,
+    staged_attachment,
+    attachment_draft,
+    attachment_ref,
+    attachment_preview,
     cancel_skill_import,
     close_session,
     confirm_skill_import,
@@ -50,7 +54,7 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
         if origin is not None:
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
-            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Skill-Filename"
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, Idempotency-Key, X-Skill-Filename"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
         return response
 
@@ -88,6 +92,11 @@ def create_webui_app(
         Route("/api/sessions/{session_id:str}/info", session_info),
         Route("/api/sessions/{session_id:str}/delete", close_session, methods=["POST", "DELETE"]),
         Route("/api/artifacts/{artifact_id:str}", artifact_content),
+        Route("/api/attachments/staged", staged_attachment, methods=["POST"]),
+        Route("/api/attachments/staged/{attachment_id:str}", staged_attachment, methods=["DELETE"]),
+        Route("/api/attachments/drafts/{draft_id:str}", attachment_draft),
+        Route("/api/attachments/{attachment_id:str}", attachment_ref),
+        Route("/api/attachments/{attachment_id:str}/preview", attachment_preview),
         Route("/api/workspaces", workspaces),
         Route("/api/settings", settings),
         Route("/api/settings/usage", usage),

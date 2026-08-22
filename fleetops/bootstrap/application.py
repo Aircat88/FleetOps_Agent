@@ -44,6 +44,7 @@ from fleetops.infrastructure.observability.event_sinks import (
     JsonlEventSink,
 )
 from fleetops.infrastructure.persistence.file_artifact import FileArtifactStore
+from fleetops.infrastructure.attachments.service import AttachmentService
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
 from fleetops.infrastructure.credentials.file_store import FileCredentialStore
 from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
@@ -78,9 +79,12 @@ class FleetOpsApplication:
     skills: SkillService
     default_workspace_root: Path
     model_profiles: tuple[LLMProfile, ...] = ()
+    attachments: AttachmentService | None = None
 
     async def start(self) -> None:
         await self.session_store.initialize()
+        if self.attachments is not None:
+            await self.attachments.expire_staged()
         await self.skills.initialize()
         await self.session_store.recover_orphaned_runs()
         await self.session_expiry.start()
@@ -149,6 +153,10 @@ def build_fleetops_application(
     )
     artifacts = FileArtifactStore(
         app_config.artifact_root, metadata_index=session_store
+    )
+    attachments = AttachmentService(
+        app_config.attachment_root,
+        session_store,
     )
     credentials = FileCredentialStore(app_config.credential_store_path)
     workspace = LocalWorkspace(default_workspace_root)
@@ -316,6 +324,7 @@ def build_fleetops_application(
         inventory=inventory,
         remote=remote,
         artifacts=artifacts,
+        attachments=attachments,
         session_store=session_store,
         web=web,
         audit=audit,

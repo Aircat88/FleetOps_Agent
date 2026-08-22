@@ -11,12 +11,13 @@ from starlette.responses import JSONResponse, Response
 from fleetops.agents.fleetops.session_schemas import SessionErrorCode, SessionServiceError
 from fleetops.agents.fleetops.session_store import SessionStatus
 from fleetops.application.services.skill_service import SkillServiceError
+from fleetops.infrastructure.attachments.service import AttachmentError
 from fleetops.webui.auth import bearer_token, is_local_origin
 from fleetops.webui.projections import session_display_payload, thread_payload
 
 
 WEBUI_CAPABILITIES = {
-    "attachments": False,
+    "attachments": True,
     "model_selection": False,
     "voice_transcription": False,
     "file_preview": False,
@@ -85,6 +86,12 @@ async def bootstrap(request: Request) -> JSONResponse:
             "current_model": default_profile,
             "model_profiles": profiles,
             "limits": {"message_chars": 64_000, "frame_bytes": gateway.max_frame_bytes},
+            "attachment_limits": {
+                "max_count": gateway.application.attachments.settings.max_count,
+                "max_file_bytes": gateway.application.attachments.settings.max_file_bytes,
+                "max_total_bytes": gateway.application.attachments.settings.max_total_bytes,
+                "staging_ttl_seconds": gateway.application.attachments.settings.staging_ttl_seconds,
+            },
             "capabilities": capabilities,
         }
     )
@@ -277,6 +284,105 @@ async def artifact_content(request: Request) -> Response:
         headers={
             "Cache-Control": "no-store",
             "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="artifact-{artifact_id[:10]}.{extension}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+async def staged_attachment(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    upload = None
+    try:
+        if request.method == "POST":
+            idempotency_key = request.headers.get("idempotency-key", "")
+            form = await request.form(max_files=1, max_fields=3)
+            upload = form.get("file")
+            draft_id = str(form.get("draft_id") or "")
+            source = str(form.get("source") or "browser_dev")
+            if upload is None or not hasattr(upload, "read"):
+                raise AttachmentError("invalid_request")
+            ref = await gateway.application.attachments.stage_upload(
+                upload,
+                actor_id=gateway.actor_id,
+                draft_id=draft_id,
+                source=source,
+                declared_media_type=getattr(upload, "content_type", None),
+                filename=str(getattr(upload, "filename", "") or ""),
+                idempotency_key=idempotency_key,
+            )
+            payload = ref.to_payload()
+            if ref.preview_available:
+                payload["preview_url"] = f"/api/attachments/{ref.attachment_id}/preview"
+            return _json(payload, 201)
+        attachment_id = request.path_params.get("attachment_id", "")
+        await gateway.application.attachments.release(attachment_id, actor_id=gateway.actor_id)
+        return Response(status_code=204)
+    except AttachmentError as exc:
+        return _json({"error": {"code": exc.code, "message": str(exc)}}, exc.status)
+    except (TypeError, ValueError, AssertionError):
+        return _json({"error": {"code": "invalid_request", "message": "Attachment request is invalid"}}, 422)
+    except Exception:
+        return _json({"error": {"code": "invalid_request", "message": "Attachment request is invalid"}}, 422)
+    finally:
+        if upload is not None and hasattr(upload, "close"):
+            await upload.close()
+
+
+async def attachment_draft(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    try:
+        refs = await gateway.application.attachments.list_staged(
+            actor_id=gateway.actor_id,
+            draft_id=request.path_params["draft_id"],
+        )
+        return _json({"attachments": [ref.to_payload() for ref in refs]})
+    except AttachmentError as exc:
+        return _json({"error": {"code": exc.code, "message": str(exc)}}, exc.status)
+
+
+async def attachment_ref(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    try:
+        record = await gateway.application.attachments.get(
+            request.path_params["attachment_id"], actor_id=gateway.actor_id
+        )
+        ref = record.ref(
+            preview_url=(
+                f"/api/attachments/{record.attachment_id}/preview"
+                if record.sniffed_media_type.startswith("image/") else None
+            )
+        )
+        return _json(ref.to_payload())
+    except AttachmentError as exc:
+        return _json({"error": {"code": exc.code, "message": str(exc)}}, exc.status)
+
+
+async def attachment_preview(request: Request) -> Response:
+    if not _authorized(request):
+        return _reject_auth()
+    gateway = request.app.state.gateway
+    try:
+        record = await gateway.application.attachments.get(
+            request.path_params["attachment_id"], actor_id=gateway.actor_id
+        )
+        content = await gateway.application.attachments.read_bytes(record)
+    except AttachmentError as exc:
+        return _json({"error": {"code": exc.code, "message": str(exc)}}, exc.status)
+    inline = record.sniffed_media_type.startswith("image/")
+    extension = record.display_name.rsplit(".", 1)[-1][:12] if "." in record.display_name else "bin"
+    extension = "".join(char for char in extension if char.isalnum()) or "bin"
+    return Response(
+        content,
+        media_type=record.sniffed_media_type,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="attachment-{record.attachment_id[-12:]}.{extension}"',
             "X-Content-Type-Options": "nosniff",
         },
     )

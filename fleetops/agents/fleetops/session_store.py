@@ -123,6 +123,8 @@ class SessionStorageUsage:
     task_record_count: int = 0
     artifact_count: int = 0
     artifact_bytes: int = 0
+    attachment_count: int = 0
+    attachment_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +249,8 @@ class SessionStore(TaskRecordPersistence, Protocol):
         user_message: MessageRecord | None,
         workspace_root: str,
         selected_skill_ids: tuple[str, ...] = (),
+        attachment_ids: tuple[str, ...] = (),
+        actor_id: str | None = None,
     ) -> bool: ...
     async def finish_run(self, record: RunRecord) -> bool: ...
     async def get_run(self, run_id: str) -> RunRecord | None: ...
@@ -256,6 +260,7 @@ class SessionStore(TaskRecordPersistence, Protocol):
         self, message: MessageRecord, tool_calls: tuple[ToolCallRecord, ...]
     ) -> None: ...
     async def list_messages(self, session_id: str) -> tuple[MessageRecord, ...]: ...
+    async def list_message_attachments(self, session_id: str) -> Mapping[str, tuple[Mapping[str, object], ...]]: ...
     async def list_tool_calls(self, session_id: str) -> tuple[ToolCallRecord, ...]: ...
     async def list_verification_facts(
         self, session_id: str

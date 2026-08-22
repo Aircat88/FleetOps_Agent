@@ -17,6 +17,7 @@ from uuid import uuid4
 
 
 from fleetops.application.ports.artifact import ArtifactMetadata, RedactionClass
+from fleetops.infrastructure.attachments.models import AttachmentRecord, AttachmentState
 
 from fleetops.agents.fleetops.session_store import (
     MessageKind,
@@ -60,7 +61,7 @@ from fleetops.application.services.skill_service import (
 from fleetops.tools.core.types import ToolReceipt
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -107,6 +108,7 @@ class SQLiteSessionStore:
                 self._migration_7,
                 self._migration_8,
                 self._migration_9,
+                self._migration_10,
             )
             for next_version in range(version + 1, SCHEMA_VERSION + 1):
                 migrations[next_version - 1](connection)
@@ -553,6 +555,82 @@ class SQLiteSessionStore:
         )
 
     @staticmethod
+    def _migration_10(connection: sqlite3.Connection) -> None:
+        """Phase 8.2-A managed attachment facts and idempotency ledger."""
+        connection.executescript(
+            """
+            CREATE TABLE attachment_blobs (
+                sha256 TEXT PRIMARY KEY,
+                byte_count INTEGER NOT NULL CHECK(byte_count >= 0),
+                storage_key TEXT NOT NULL UNIQUE,
+                reference_count INTEGER NOT NULL DEFAULT 0 CHECK(reference_count >= 0),
+                created_at TEXT NOT NULL,
+                delete_pending_at TEXT
+            );
+            CREATE TABLE attachments (
+                attachment_id TEXT PRIMARY KEY,
+                actor_id TEXT NOT NULL,
+                draft_id TEXT,
+                session_id TEXT,
+                state TEXT NOT NULL CHECK(state IN ('staged','claimed','expired','deleted')),
+                display_name TEXT NOT NULL,
+                declared_media_type TEXT,
+                sniffed_media_type TEXT NOT NULL,
+                byte_count INTEGER NOT NULL CHECK(byte_count >= 0),
+                blob_sha256 TEXT NOT NULL REFERENCES attachment_blobs(sha256),
+                created_at TEXT NOT NULL,
+                expires_at TEXT,
+                claimed_at TEXT,
+                source TEXT NOT NULL,
+                idempotency_key TEXT,
+                CHECK ((draft_id IS NULL) OR (session_id IS NULL)),
+                UNIQUE(actor_id, draft_id, idempotency_key)
+            );
+            CREATE INDEX idx_attachments_owner_state
+                ON attachments(actor_id, state, expires_at);
+            CREATE INDEX idx_attachments_blob ON attachments(blob_sha256);
+            CREATE TABLE attachment_uploads (
+                actor_id TEXT NOT NULL,
+                draft_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                attachment_id TEXT,
+                request_fingerprint TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('processing','succeeded')),
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(actor_id, draft_id, idempotency_key)
+            );
+            CREATE TABLE message_attachments (
+                message_id TEXT NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE,
+                attachment_id TEXT NOT NULL REFERENCES attachments(attachment_id),
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                run_id TEXT REFERENCES runs(run_id) ON DELETE SET NULL,
+                ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(message_id, attachment_id),
+                UNIQUE(message_id, ordinal)
+            );
+            CREATE TABLE attachment_derivatives (
+                derivative_id TEXT PRIMARY KEY,
+                attachment_id TEXT NOT NULL REFERENCES attachments(attachment_id) ON DELETE CASCADE,
+                handler_id TEXT NOT NULL,
+                handler_version TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                blob_sha256 TEXT REFERENCES attachment_blobs(sha256),
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE run_attachment_snapshots (
+                run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                attachment_id TEXT NOT NULL REFERENCES attachments(attachment_id),
+                sha256 TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                resolver_plan TEXT NOT NULL,
+                model_capability_snapshot TEXT NOT NULL,
+                PRIMARY KEY(run_id, attachment_id)
+            );
+            """
+        )
+
+    @staticmethod
     def _validate_v5_for_migration(connection: sqlite3.Connection) -> None:
         duplicate = connection.execute(
             """SELECT session_id, source_call_id, COUNT(*) AS count
@@ -724,7 +802,7 @@ class SQLiteSessionStore:
             raise ValueError("claimed Run must be pending or running")
         with self._transaction() as connection:
             session = connection.execute(
-                "SELECT revision, status FROM sessions WHERE session_id=?", (record.session_id,)
+                "SELECT revision, status, actor_id FROM sessions WHERE session_id=?", (record.session_id,)
             ).fetchone()
             if session is None or session["revision"] != expected_revision:
                 return False
@@ -760,6 +838,8 @@ class SQLiteSessionStore:
         user_message: MessageRecord | None,
         workspace_root: str,
         selected_skill_ids: tuple[str, ...] = (),
+        attachment_ids: tuple[str, ...] = (),
+        actor_id: str | None = None,
     ) -> bool:
         return await self._write(
             self._claim_run_with_skill_snapshot_sync,
@@ -768,6 +848,8 @@ class SQLiteSessionStore:
             user_message,
             workspace_root,
             selected_skill_ids,
+            attachment_ids,
+            actor_id,
         )
 
     def _claim_run_with_skill_snapshot_sync(
@@ -777,6 +859,8 @@ class SQLiteSessionStore:
         user_message: MessageRecord | None,
         workspace_root: str,
         selected_skill_ids: tuple[str, ...],
+        attachment_ids: tuple[str, ...],
+        actor_id: str | None,
     ) -> bool:
         if record.status not in {RunStatus.PENDING, RunStatus.RUNNING}:
             raise ValueError("claimed Run must be pending or running")
@@ -790,6 +874,18 @@ class SQLiteSessionStore:
             ).fetchone()
             if session is None or session["revision"] != expected_session_revision:
                 return False
+            if len(attachment_ids) != len(set(attachment_ids)) or len(attachment_ids) > 4:
+                return False
+            if attachment_ids:
+                owner = actor_id or str(session["actor_id"])
+                placeholders = ",".join("?" for _ in attachment_ids)
+                rows = connection.execute(
+                    f"SELECT attachment_id FROM attachments WHERE attachment_id IN ({placeholders}) "
+                    "AND actor_id=? AND state='staged' AND (expires_at IS NULL OR expires_at>?)",
+                    (*attachment_ids, owner, _dump_datetime(datetime.now(timezone.utc))),
+                ).fetchall()
+                if {str(row["attachment_id"]) for row in rows} != set(attachment_ids):
+                    return False
             try:
                 connection.execute(
                     """INSERT INTO runs(
@@ -814,6 +910,27 @@ class SQLiteSessionStore:
                     "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     _message_values(user_message),
                 )
+                for ordinal, attachment_id in enumerate(attachment_ids):
+                    connection.execute(
+                        """UPDATE attachments SET state='claimed', session_id=?, draft_id=NULL,
+                        claimed_at=? WHERE attachment_id=? AND state='staged'""",
+                        (record.session_id, _dump_datetime(datetime.now(timezone.utc)), attachment_id),
+                    )
+                    connection.execute(
+                        """INSERT INTO message_attachments(
+                        message_id, attachment_id, session_id, run_id, ordinal, created_at
+                        ) VALUES (?,?,?,?,?,?)""",
+                        (user_message.message_id, attachment_id, record.session_id, record.run_id,
+                         ordinal, _dump_datetime(datetime.now(timezone.utc))),
+                    )
+                    connection.execute(
+                        """INSERT INTO run_attachment_snapshots(
+                        run_id, attachment_id, sha256, media_type, resolver_plan,
+                        model_capability_snapshot
+                        ) SELECT ?, a.attachment_id, a.blob_sha256, a.sniffed_media_type,
+                        'pending', ? FROM attachments a WHERE a.attachment_id=?""",
+                        (record.run_id, _dump_json({"model_id": record.model_id}), attachment_id),
+                    )
             snapshots: list[dict[str, Any]]
             if user_message is None:
                 # Approval continuations preserve the previous frozen catalog;
@@ -1025,6 +1142,35 @@ class SQLiteSessionStore:
 
     async def list_messages(self, session_id: str) -> tuple[MessageRecord, ...]:
         return await self._read(self._list_messages_sync, session_id)
+
+    async def list_message_attachments(self, session_id: str) -> dict[str, tuple[dict[str, object], ...]]:
+        return await self._read(self._list_message_attachments_sync, session_id)
+
+    def _list_message_attachments_sync(self, session_id: str) -> dict[str, tuple[dict[str, object], ...]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT ma.message_id, ma.ordinal, a.attachment_id, a.display_name,
+                a.sniffed_media_type, a.byte_count, a.state
+                FROM message_attachments ma JOIN attachments a ON a.attachment_id=ma.attachment_id
+                WHERE ma.session_id=? ORDER BY ma.message_id, ma.ordinal""",
+                (session_id,),
+            ).fetchall()
+        grouped: dict[str, list[dict[str, object]]] = {}
+        for row in rows:
+            grouped.setdefault(str(row["message_id"]), []).append({
+                "attachment_id": str(row["attachment_id"]),
+                "name": str(row["display_name"]),
+                "media_type": str(row["sniffed_media_type"]),
+                "byte_count": int(row["byte_count"]),
+                "state": str(row["state"]),
+                "kind": "image" if str(row["sniffed_media_type"]).startswith("image/") else "document",
+                "preview_available": str(row["sniffed_media_type"]).startswith("image/"),
+                "preview_url": (
+                    f"/api/attachments/{row['attachment_id']}/preview"
+                    if str(row["sniffed_media_type"]).startswith("image/") else None
+                ),
+            })
+        return {key: tuple(value) for key, value in grouped.items()}
 
     def _list_messages_sync(self, session_id: str) -> tuple[MessageRecord, ...]:
         with self._connection() as connection:
@@ -2141,6 +2287,165 @@ class SQLiteSessionStore:
     async def get_storage_usage(self, session_id: str) -> SessionStorageUsage:
         return await self._read(self._get_storage_usage_sync, session_id)
 
+    async def create_attachment(self, record: AttachmentRecord) -> None:
+        await self._write(self._create_attachment_sync, record)
+
+    def _create_attachment_sync(self, record: AttachmentRecord) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO attachment_blobs(
+                sha256, byte_count, storage_key, reference_count, created_at
+                ) VALUES (?,?,?,?,?)
+                ON CONFLICT(sha256) DO UPDATE SET reference_count=reference_count+1,
+                delete_pending_at=NULL""",
+                (
+                    record.blob_sha256, record.byte_count, record.storage_key,
+                    1, _dump_datetime(record.created_at),
+                ),
+            )
+            # The upsert above inserts count=1 for a new blob and increments an
+            # existing blob.  A failed attachment insert must roll back both.
+            connection.execute(
+                """INSERT INTO attachments(
+                attachment_id, actor_id, draft_id, session_id, state,
+                display_name, declared_media_type, sniffed_media_type, byte_count,
+                blob_sha256, created_at, expires_at, claimed_at, source, idempotency_key
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    record.attachment_id, record.actor_id, record.draft_id,
+                    record.session_id, record.state.value, record.display_name,
+                    record.declared_media_type, record.sniffed_media_type,
+                    record.byte_count, record.blob_sha256, _dump_datetime(record.created_at),
+                    _dump_datetime(record.expires_at) if record.expires_at else None,
+                    _dump_datetime(record.claimed_at) if record.claimed_at else None,
+                    record.source, record.idempotency_key,
+                ),
+            )
+
+    async def get_attachment(self, attachment_id: str) -> AttachmentRecord | None:
+        return await self._read(self._get_attachment_sync, attachment_id)
+
+    def _get_attachment_sync(self, attachment_id: str) -> AttachmentRecord | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT a.*, b.storage_key FROM attachments a "
+                "JOIN attachment_blobs b ON b.sha256=a.blob_sha256 "
+                "WHERE a.attachment_id=?", (attachment_id,),
+            ).fetchone()
+        return _attachment_from_row(row) if row is not None else None
+
+    async def list_attachments(
+        self, *, actor_id: str, draft_id: str | None = None, session_id: str | None = None,
+        include_deleted: bool = False,
+    ) -> tuple[AttachmentRecord, ...]:
+        return await self._read(
+            self._list_attachments_sync, actor_id, draft_id, session_id, include_deleted
+        )
+
+    def _list_attachments_sync(
+        self, actor_id: str, draft_id: str | None, session_id: str | None,
+        include_deleted: bool,
+    ) -> tuple[AttachmentRecord, ...]:
+        query = "SELECT a.*, b.storage_key FROM attachments a JOIN attachment_blobs b ON b.sha256=a.blob_sha256 WHERE a.actor_id=?"
+        values: list[object] = [actor_id]
+        if draft_id is not None:
+            query += " AND a.draft_id=?"
+            values.append(draft_id)
+        if session_id is not None:
+            query += " AND a.session_id=?"
+            values.append(session_id)
+        if not include_deleted:
+            query += " AND a.state != 'deleted'"
+        query += " ORDER BY a.created_at, a.attachment_id"
+        with self._connection() as connection:
+            rows = connection.execute(query, values).fetchall()
+        return tuple(_attachment_from_row(row) for row in rows)
+
+    async def release_staged_attachment(
+        self, attachment_id: str, *, actor_id: str, now: datetime
+    ) -> str | None:
+        return await self._write(
+            self._release_staged_attachment_sync, attachment_id, actor_id, now
+        )
+
+    def _release_staged_attachment_sync(
+        self, attachment_id: str, actor_id: str, now: datetime
+    ) -> str | None:
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT a.state, a.blob_sha256, b.storage_key FROM attachments a "
+                "JOIN attachment_blobs b ON b.sha256=a.blob_sha256 "
+                "WHERE a.attachment_id=? AND a.actor_id=?", (attachment_id, actor_id),
+            ).fetchone()
+            if row is None or row["state"] != AttachmentState.STAGED.value:
+                return None
+            connection.execute(
+                "UPDATE attachments SET state='deleted', expires_at=?, claimed_at=NULL "
+                "WHERE attachment_id=? AND actor_id=? AND state='staged'",
+                (_dump_datetime(now), attachment_id, actor_id),
+            )
+            connection.execute(
+                """UPDATE attachment_blobs SET reference_count=reference_count-1,
+                delete_pending_at=CASE WHEN reference_count-1=0 THEN ? ELSE delete_pending_at END
+                WHERE sha256=? AND reference_count>0""",
+                (_dump_datetime(now), row["blob_sha256"]),
+            )
+            remaining = connection.execute(
+                "SELECT reference_count FROM attachment_blobs WHERE sha256=?",
+                (row["blob_sha256"],),
+            ).fetchone()
+            return str(row["storage_key"]) if remaining is not None and int(remaining["reference_count"]) == 0 else None
+
+    async def expire_staged_attachments(self, *, now: datetime) -> tuple[str, ...]:
+        return await self._write(self._expire_staged_attachments_sync, now)
+
+    def _expire_staged_attachments_sync(self, now: datetime) -> tuple[str, ...]:
+        removed: list[str] = []
+        with self._transaction() as connection:
+            rows = connection.execute(
+                """SELECT a.attachment_id, a.blob_sha256, b.storage_key
+                FROM attachments a JOIN attachment_blobs b ON b.sha256=a.blob_sha256
+                WHERE a.state='staged' AND a.expires_at IS NOT NULL AND a.expires_at<=?""",
+                (_dump_datetime(now),),
+            ).fetchall()
+            for row in rows:
+                connection.execute(
+                    "UPDATE attachments SET state='expired' WHERE attachment_id=? AND state='staged'",
+                    (row["attachment_id"],),
+                )
+                connection.execute(
+                    """UPDATE attachment_blobs SET reference_count=reference_count-1,
+                    delete_pending_at=CASE WHEN reference_count-1=0 THEN ? ELSE delete_pending_at END
+                    WHERE sha256=? AND reference_count>0""",
+                    (_dump_datetime(now), row["blob_sha256"]),
+                )
+                remaining = connection.execute(
+                    "SELECT reference_count FROM attachment_blobs WHERE sha256=?",
+                    (row["blob_sha256"],),
+                ).fetchone()
+                if remaining is not None and int(remaining["reference_count"]) == 0:
+                    removed.append(str(row["storage_key"]))
+        return tuple(removed)
+
+    async def get_attachment_by_idempotency(
+        self, *, actor_id: str, draft_id: str, idempotency_key: str
+    ) -> AttachmentRecord | None:
+        return await self._read(
+            self._get_attachment_by_idempotency_sync, actor_id, draft_id, idempotency_key
+        )
+
+    def _get_attachment_by_idempotency_sync(
+        self, actor_id: str, draft_id: str, idempotency_key: str
+    ) -> AttachmentRecord | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """SELECT a.*, b.storage_key FROM attachments a
+                JOIN attachment_blobs b ON b.sha256=a.blob_sha256
+                WHERE a.actor_id=? AND a.draft_id=? AND a.idempotency_key=?""",
+                (actor_id, draft_id, idempotency_key),
+            ).fetchone()
+        return _attachment_from_row(row) if row is not None else None
+
     def _get_storage_usage_sync(self, session_id: str) -> SessionStorageUsage:
         with self._connection() as connection:
             if connection.execute(
@@ -2168,8 +2473,15 @@ class SQLiteSessionStore:
                 "SELECT COALESCE(SUM(byte_count), 0) AS total FROM artifacts WHERE session_id=?",
                 (session_id,),
             ).fetchone()
+            attachment_usage = connection.execute(
+                """SELECT COUNT(*) AS count, COALESCE(SUM(byte_count), 0) AS total
+                FROM attachments WHERE session_id=? AND state != 'deleted'""",
+                (session_id,),
+            ).fetchone()
         return SessionStorageUsage(
-            **counts, artifact_bytes=int(artifact_bytes["total"])
+            **counts, artifact_bytes=int(artifact_bytes["total"]),
+            attachment_count=int(attachment_usage["count"]),
+            attachment_bytes=int(attachment_usage["total"]),
         )
 
     async def export_session_snapshot(
@@ -2270,6 +2582,21 @@ class SQLiteSessionStore:
                 return False
             if tombstone["completed_at"] is not None:
                 return True
+            attachment_rows = connection.execute(
+                "SELECT attachment_id, blob_sha256 FROM attachments WHERE session_id=? AND state='claimed'",
+                (session_id,),
+            ).fetchall()
+            for row in attachment_rows:
+                connection.execute(
+                    "UPDATE attachments SET state='deleted' WHERE attachment_id=?",
+                    (row["attachment_id"],),
+                )
+                connection.execute(
+                    """UPDATE attachment_blobs SET reference_count=reference_count-1,
+                    delete_pending_at=CASE WHEN reference_count-1=0 THEN ? ELSE delete_pending_at END
+                    WHERE sha256=? AND reference_count>0""",
+                    (_dump_datetime(now), row["blob_sha256"]),
+                )
             connection.execute(
                 "DELETE FROM sessions WHERE session_id=?", (session_id,)
             )
@@ -2821,6 +3148,33 @@ def _load_datetime(value: str) -> datetime:
 
 def _load_optional_datetime(value: str | None) -> datetime | None:
     return None if value is None else _load_datetime(value)
+
+
+def _attachment_from_row(row: sqlite3.Row) -> AttachmentRecord:
+    return AttachmentRecord(
+        attachment_id=str(row["attachment_id"]),
+        actor_id=str(row["actor_id"]),
+        draft_id=str(row["draft_id"]) if row["draft_id"] is not None else None,
+        session_id=str(row["session_id"]) if row["session_id"] is not None else None,
+        state=AttachmentState(str(row["state"])),
+        display_name=str(row["display_name"]),
+        declared_media_type=(
+            str(row["declared_media_type"])
+            if row["declared_media_type"] is not None else None
+        ),
+        sniffed_media_type=str(row["sniffed_media_type"]),
+        byte_count=int(row["byte_count"]),
+        blob_sha256=str(row["blob_sha256"]),
+        storage_key=str(row["storage_key"]),
+        created_at=_load_datetime(str(row["created_at"])),
+        expires_at=_load_optional_datetime(row["expires_at"]),
+        claimed_at=_load_optional_datetime(row["claimed_at"]),
+        source=str(row["source"]),
+        idempotency_key=(
+            str(row["idempotency_key"])
+            if row["idempotency_key"] is not None else None
+        ),
+    )
 
 
 def _skill_import_values(record: SkillImport) -> tuple[Any, ...]:

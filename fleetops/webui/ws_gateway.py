@@ -26,6 +26,7 @@ from fleetops.webui.ws_protocol import (
     StopFrame,
     WorkspaceScopeFrame,
 )
+from fleetops.infrastructure.attachments.service import AttachmentError
 
 
 class WebUIGateway:
@@ -195,12 +196,19 @@ class WebUIGateway:
 
     async def _submit(self, frame: MessageFrame, send) -> object:
         try:
+            if frame.attachment_ids:
+                await self.application.attachments.validate_for_message(
+                    frame.attachment_ids,
+                    actor_id=self.actor_id,
+                    session_id=frame.session_id,
+                )
             result = await self.application.sessions.submit_message(
                 session_id=frame.session_id,
                 user_input=frame.text,
                 actor_id=self.actor_id,
                 expected_revision=frame.revision,
                 selected_skill_ids=frame.selected_skill_ids,
+                attachment_ids=frame.attachment_ids,
             )
             metadata = await self.application.sessions.get_session(
                 session_id=frame.session_id, actor_id=self.actor_id
@@ -217,6 +225,9 @@ class WebUIGateway:
             return result
         except SessionServiceError as exc:
             await send(self._error(exc.code.value, str(exc), session_id=frame.session_id))
+            return exc
+        except AttachmentError as exc:
+            await send(self._error(exc.code, str(exc), session_id=frame.session_id))
             return exc
         except Exception:
             correlation_id = uuid4().hex

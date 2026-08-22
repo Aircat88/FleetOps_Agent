@@ -159,6 +159,7 @@ class SessionReplayEntry(BaseModel):
     interaction: dict[str, object] | None = None
     run_status: str | None = None
     duration_ms: int | None = Field(default=None, ge=0)
+    attachments: tuple[dict[str, object], ...] = ()
     created_at: datetime
 
 

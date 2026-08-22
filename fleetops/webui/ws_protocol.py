@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 
 class _Frame(BaseModel):
@@ -27,9 +27,20 @@ class AttachFrame(_Frame):
 class MessageFrame(_Frame):
     type: Literal["message"]
     session_id: str = Field(min_length=1, max_length=256)
-    text: str = Field(min_length=1, max_length=64_000)
+    text: str = Field(min_length=0, max_length=64_000)
     revision: int = Field(ge=1)
     selected_skill_ids: tuple[str, ...] = ()
+    attachment_ids: tuple[str, ...] = Field(default=(), max_length=4)
+
+    @model_validator(mode="after")
+    def validate_attachments(self) -> "MessageFrame":
+        if len(set(self.attachment_ids)) != len(self.attachment_ids):
+            raise ValueError("attachment_ids must be unique")
+        if any(not item.startswith("att_") or len(item) > 140 for item in self.attachment_ids):
+            raise ValueError("invalid attachment_id")
+        if not self.text.strip() and not self.attachment_ids:
+            raise ValueError("message text or attachment is required")
+        return self
 
 
 class CompactFrame(_Frame):

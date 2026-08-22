@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UIMessage, WorkspaceScopePayload } from "@/lib/types";
+import type { SendAttachment } from "@/hooks/useNanobotStream";
 
 import { FleetOpsApi } from "./api";
 import {
@@ -58,7 +59,8 @@ export function useFleetOps() {
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
   const retryRef = useRef(0);
-  const pendingMessageRef = useRef<{ text: string; selectedSkillIds: string[] } | null>(null);
+  const pendingMessageRef = useRef<{ text: string; selectedSkillIds: string[]; attachmentIds: string[] } | null>(null);
+  const draftIdRef = useRef(`draft_${crypto.randomUUID().replaceAll("-", "")}`);
   const pendingScopeRef = useRef<Record<string, PendingScopeMutation>>({});
   const activeIdRef = useRef<string | null>(initialSessionId());
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -175,6 +177,7 @@ export function useFleetOps() {
           text: pending.text,
           revision: snapshot.session.revision,
           ...(pending.selectedSkillIds.length ? { selected_skill_ids: pending.selectedSkillIds } : {}),
+          ...(pending.attachmentIds.length ? { attachment_ids: pending.attachmentIds } : {}),
         }));
         setViews((current) => updateView(current, snapshot.session.session_id, (view) => ({
           ...view,
@@ -417,19 +420,32 @@ export function useFleetOps() {
     return sent;
   }, [send, sessions, views]);
 
-  const submit = useCallback((text: string, selectedSkillIds: string[] = []) => {
+  const submit = useCallback((text: string, selectedSkillIds: string[] = [], attachments: SendAttachment[] = [], attachmentIds: string[] = []) => {
+    if (attachments.length > 0 && attachmentIds.length === 0) {
+      void Promise.all(attachments.map((item, index) => api.uploadAttachment(
+        item.media.data_url,
+        item.media.name ?? `attachment-${index + 1}`,
+        activeIdRef.current ?? draftIdRef.current,
+        `upload_${crypto.randomUUID().replaceAll("-", "")}`,
+      ))).then((refs) => {
+        const ids = refs.map((item) => String(item.attachment_id || "")).filter(Boolean);
+        if (ids.length !== attachments.length) throw new Error("Attachment upload failed");
+        submit(text, selectedSkillIds, [], ids);
+      }).catch((reason) => setError(errorMessage(reason, "附件导入失败，请重试。")));
+      return true;
+    }
     const trimmed = text.trim();
     if (trimmed === "/new") { newChat(); return true; }
     if (trimmed === "/stop") { cancel(); return true; }
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
-    if (!trimmed) return false;
+    if (!trimmed && attachmentIds.length === 0) return false;
     if (!session) {
       if (creatingSession) return false;
       if (!draftWorkspaceScope) {
         setError("请先选择项目文件夹后再发送消息。");
         return false;
       }
-      pendingMessageRef.current = { text: trimmed, selectedSkillIds };
+      pendingMessageRef.current = { text: trimmed, selectedSkillIds, attachmentIds };
       const sent = send({
         type: "new_chat",
         workspace_root: draftWorkspaceScope.project_path,
@@ -447,6 +463,7 @@ export function useFleetOps() {
     const sent = send({
       type: "message", session_id: session.session_id, text: trimmed, revision: session.revision,
       ...(selectedSkillIds.length ? { selected_skill_ids: selectedSkillIds } : {}),
+      ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
     });
     if (sent) {
       setViews((current) => updateView(current, session.session_id, (view) => ({
@@ -460,7 +477,7 @@ export function useFleetOps() {
       setError(null);
     }
     return sent;
-  }, [cancel, creatingSession, draftWorkspaceScope, newChat, preferredModelId, send, sessions]);
+  }, [api, cancel, creatingSession, draftWorkspaceScope, newChat, preferredModelId, send, sessions]);
 
   const setDraftScope = useCallback((scope: WorkspaceScopePayload) => {
     setDraftWorkspaceScope(scope);

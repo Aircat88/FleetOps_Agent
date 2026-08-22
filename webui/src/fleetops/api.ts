@@ -58,6 +58,30 @@ export class FleetOpsApi {
     });
   }
 
+  async uploadAttachment(
+    dataUrl: string,
+    name: string,
+    draftId: string,
+    idempotencyKey: string,
+  ): Promise<Record<string, unknown>> {
+    const comma = dataUrl.indexOf(",");
+    if (comma < 0) throw new Error("Attachment payload is invalid");
+    const header = dataUrl.slice(0, comma);
+    const raw = dataUrl.slice(comma + 1);
+    const mime = /^data:([^;]+)/i.exec(header)?.[1] || "application/octet-stream";
+    const bytes = Uint8Array.from(atob(raw), (char) => char.charCodeAt(0));
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type: mime }), name);
+    form.append("draft_id", draftId);
+    form.append("source", "browser_dev");
+    const response = await this.request("/api/attachments/staged", {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: form,
+    });
+    return readJson<Record<string, unknown>>(response);
+  }
+
   websocketUrl(bootstrap: Bootstrap): string {
     if (__FLEETOPS_API_URL__) {
       const target = new URL(__FLEETOPS_API_URL__);
@@ -73,25 +97,23 @@ export class FleetOpsApi {
   }
 
   private request(path: string, init: RequestInit = {}): Promise<Response> {
+    const isMultipart = typeof FormData !== "undefined" && init.body instanceof FormData;
+    const headers = {
+      ...(isMultipart ? {} : { "Content-Type": "application/json" }),
+      Authorization: `Bearer ${this.token}`,
+      ...init.headers,
+    };
     return fetch(path, {
       ...init,
       cache: "no-store",
-      headers: {
-        Authorization: `Bearer ${this.token}`,
-        "Content-Type": "application/json",
-        ...init.headers,
-      },
+      headers,
     }).then(async (response) => {
       if (response.status === 401) {
         await this.bootstrap();
         return fetch(path, {
           ...init,
           cache: "no-store",
-          headers: {
-            Authorization: `Bearer ${this.token}`,
-            "Content-Type": "application/json",
-            ...init.headers,
-          },
+          headers: { ...headers, Authorization: `Bearer ${this.token}` },
         });
       }
       return response;

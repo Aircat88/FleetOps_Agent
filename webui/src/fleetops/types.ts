@@ -45,6 +45,7 @@ export interface ReplayEntry {
   interaction?: Record<string, unknown> | null;
   run_status?: string | null;
   duration_ms?: number | null;
+  attachments?: Array<Record<string, unknown>>;
   created_at: string;
 }
 
@@ -99,6 +100,12 @@ export interface Bootstrap {
   environment_id: string;
   model_display_name: string;
   limits: { message_chars: number; frame_bytes: number };
+  attachment_limits?: {
+    max_count: number;
+    max_file_bytes: number;
+    max_total_bytes: number;
+    staging_ttl_seconds: number;
+  };
   capabilities: FleetOpsCapabilities;
   current_model: ModelProfile;
   model_profiles: ModelProfile[];
@@ -138,6 +145,8 @@ export interface SessionInfoSnapshot {
   storage: {
     artifact_count: number;
     artifact_bytes: number;
+    attachment_count?: number;
+    attachment_bytes?: number;
     [key: string]: unknown;
   };
   run_count: number;

@@ -43,6 +43,7 @@ class FleetOpsSettings(BaseSettings):
     skills_root: Path | None = None
     session_db_path: Path | None = None
     artifact_root: Path | None = None
+    attachment_root: Path | None = None
     machine_config_path: Path | None = None
     credential_store_path: Path | None = None
     audit_path: Path | None = None
@@ -61,12 +62,35 @@ class FleetOpsSettings(BaseSettings):
         root = self.app_data_root.expanduser().resolve()
         self.session_db_path = self.session_db_path or root / "sessions.sqlite3"
         self.artifact_root = self.artifact_root or root / "artifacts"
+        self.attachment_root = self.attachment_root or root / "attachments"
         self.machine_config_path = self.machine_config_path or root / "machines.yaml"
         self.credential_store_path = self.credential_store_path or root / "credentials.json"
         self.audit_path = self.audit_path or root / "audit" / "audit.jsonl"
         self.trace_path = self.trace_path or root / "trace" / "runtime.jsonl"
         self.skills_root = self.skills_root or root / "skills"
         return self
+
+
+class AttachmentSettings(BaseSettings):
+    """Server-side limits for the managed attachment ingress.
+
+    These values deliberately have no WebUI control.  The Gateway is the
+    authority for size, count and staging lifetime checks.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="FLEETOPS_ATTACHMENTS_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    max_count: int = Field(default=4, gt=0, le=16)
+    max_file_bytes: int = Field(default=20 * 1024 * 1024, gt=0)
+    max_total_bytes: int = Field(default=40 * 1024 * 1024, gt=0)
+    staging_ttl_seconds: int = Field(default=24 * 60 * 60, gt=0)
+    max_filename_chars: int = Field(default=255, gt=0, le=1024)
+    chunk_bytes: int = Field(default=64 * 1024, gt=0, le=1024 * 1024)
 
 
 class SkillSettings(BaseSettings):
