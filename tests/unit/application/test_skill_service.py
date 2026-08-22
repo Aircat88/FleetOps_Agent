@@ -209,6 +209,56 @@ async def test_skill_project_enablements_replace_global_with_explicit_project_sw
 
 
 @pytest.mark.asyncio
+async def test_skill_delete_requires_all_projects_disabled_and_removes_package_files(tmp_path: Path) -> None:
+    store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
+    await store.initialize()
+    service = SkillService(store, root=tmp_path / "skills")
+    await service.initialize()
+    project = tmp_path / "project"
+    project.mkdir()
+
+    staged = await service.begin_import()
+    await service.preflight_import(
+        import_id=staged.import_id,
+        archive=_archive({"SKILL.md": "# Delete me\n"}),
+        filename="delete-me.zip",
+        content_type="application/zip",
+    )
+    installed = await service.confirm_import(staged.import_id)
+    skill_id = installed["skill_id"]
+    await service.set_enablement(
+        skill_id, scope_kind="workspace", workspace_root=str(project), enabled=True,
+        expected_revision=0, reason=None,
+    )
+    with pytest.raises(SkillServiceError, match="关闭所有项目") as caught:
+        await service.delete(skill_id, expected_revision=installed["revision"])
+    assert caught.value.code == "skill_enabled"
+
+    detail = await service.skill_detail(skill_id, str(project))
+    assert detail is not None
+    await service.set_enablement(
+        skill_id, scope_kind="workspace", workspace_root=str(project), enabled=False,
+        expected_revision=detail["enablements"][0]["revision"], reason=None,
+    )
+    package_dir = service.root / "packages" / installed["content_sha256"]
+    assert package_dir.is_dir()
+    await service.delete(skill_id, expected_revision=installed["revision"])
+    assert not package_dir.exists()
+
+    restored_import = await service.begin_import()
+    await service.preflight_import(
+        import_id=restored_import.import_id,
+        archive=_archive({"SKILL.md": "# Delete me\n"}),
+        filename="delete-me.zip",
+        content_type="application/zip",
+    )
+    restored = await service.confirm_import(restored_import.import_id)
+    assert restored["skill_id"] == skill_id
+    assert restored["retired"] is False
+    assert package_dir.is_dir()
+
+
+@pytest.mark.asyncio
 async def test_run_snapshot_is_frozen_and_read_skill_checks_content_integrity(tmp_path: Path) -> None:
     store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
     await store.initialize()

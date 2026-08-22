@@ -51,7 +51,7 @@ def _service_error(exc: SessionServiceError) -> JSONResponse:
 
 
 def _skill_error(exc: SkillServiceError) -> JSONResponse:
-    status = 409 if exc.code in {"stale_revision", "import_not_confirmable"} else 422
+    status = 409 if exc.code in {"stale_revision", "skill_enabled", "import_not_confirmable"} else 422
     if exc.code in {"import_not_found", "selected_skill_invalid"}:
         status = 404
     if exc.code == "import_expired":
@@ -462,6 +462,21 @@ async def retire_skill(request: Request) -> JSONResponse:
         return _skill_error(exc)
     except (TypeError, ValueError):
         return _json({"error": {"code": "stale_revision", "message": "Invalid retirement request"}}, 422)
+    return _json(result)
+
+
+async def delete_skill(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    try:
+        body = await request.json()
+        result = await request.app.state.gateway.application.skills.delete(
+            request.path_params["skill_id"], expected_revision=int(body.get("expected_revision"))
+        )
+    except SkillServiceError as exc:
+        return _skill_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "stale_revision", "message": "Invalid Skill deletion request"}}, 422)
     return _json(result)
 
 

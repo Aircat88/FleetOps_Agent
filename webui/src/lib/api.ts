@@ -409,6 +409,20 @@ export async function retireSkill(
   );
 }
 
+export async function deleteSkill(
+  token: string,
+  skillId: string,
+  expected_revision: number,
+  base: string = "",
+) {
+  return request<SkillSummary>(
+    `${base}/api/skills/${encodeURIComponent(skillId)}/delete`,
+    token,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_revision }) },
+    API_READ_TIMEOUT_MS,
+  );
+}
+
 export async function deleteSession(
   token: string,
   key: string,

@@ -307,7 +307,7 @@ function FleetOpsThread({
         }))}
         selectedModelId={selectedModelId}
         onModelSelect={(modelId) => { fleet.selectModel(modelId); }}
-        modelSelectionDisabled={expiredSession || fleet.running || Boolean(fleet.interaction)}
+        modelSelectionDisabled={fleet.running || Boolean(fleet.interaction)}
         allowRemoteProviderLogo={false}
         slashCommands={slashCommands}
         skills={skills}

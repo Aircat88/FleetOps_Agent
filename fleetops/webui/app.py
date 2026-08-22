@@ -21,6 +21,7 @@ from fleetops.webui.http_routes import (
     close_session,
     confirm_skill_import,
     commands,
+    delete_skill,
     health,
     replace_skill_project_enablements,
     sessions,
@@ -98,6 +99,7 @@ def create_webui_app(
         Route("/api/skills/{skill_id:str}/disable", update_skill_enablement, methods=["POST"], name="disable_skill"),
         Route("/api/skills/{skill_id:str}/project-enablement", replace_skill_project_enablements, methods=["POST"]),
         Route("/api/skills/{skill_id:str}/retire", retire_skill, methods=["POST"]),
+        Route("/api/skills/{skill_id:str}/delete", delete_skill, methods=["POST"]),
         Route("/api/skills/{skill_id:str}", skill_detail),
         Route("/api/runs/{run_id:str}/skills", run_skills),
         Route("/api/commands", commands),
@@ -107,7 +109,17 @@ def create_webui_app(
     ]
     root = static_dir or Path(__file__).with_name("dist")
     if root.is_dir():
-        routes.append(Route("/", lambda _request: FileResponse(root / "index.html")))
+        routes.append(Route(
+            "/",
+            lambda _request: FileResponse(
+                root / "index.html",
+                headers={
+                    "Cache-Control": "no-store, max-age=0",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
+            ),
+        ))
         routes.append(Route("/{path:path}", _spa_or_static(root)))
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.gateway = gateway
@@ -126,7 +138,18 @@ def _spa_or_static(root: Path):
         except ValueError:
             return Response("Not found", status_code=404)
         if candidate.is_file():
-            return await static.get_response(path, request.scope)
-        return FileResponse(root / "index.html")
+            response = await static.get_response(path, request.scope)
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+            return response
+        return FileResponse(
+            root / "index.html",
+            headers={
+                "Cache-Control": "no-store, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
 
     return serve

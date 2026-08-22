@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Brain, Check, FileArchive, Loader2, Upload } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { ToggleButton } from "@/components/settings/ToggleButton";
 import {
   Dialog,
   DialogContent,
@@ -12,11 +13,11 @@ import {
   ApiError,
   cancelSkillImport,
   confirmSkillImport,
+  deleteSkill,
   fetchSkillDetail,
   fetchSkills,
   previewSkillImport,
   replaceSkillProjectEnablements,
-  retireSkill,
 } from "@/lib/api";
 import type { SkillDetail, SkillSummary } from "@/lib/types";
 import { projectNameFromPath, shortWorkspacePath } from "@/lib/workspace";
@@ -173,7 +174,7 @@ export function SkillsCatalogSettings({
 
 function SkillRow({ skill, onOpen }: { skill: SkillSummary; onOpen: (skill: SkillSummary) => void }) {
   const status = skill.retired
-    ? "已退役"
+    ? "已删除"
     : skill.enabled_project_count
       ? `已在 ${skill.enabled_project_count} 个项目启用`
       : "未在项目启用";
@@ -244,10 +245,11 @@ function SkillDetailDialog({
   const active = detail ?? skill;
   const knownRoots = new Set(projectRoots);
   const legacyGlobalEnabled = detail?.enablements.some((item) => item.scope_kind === "global" && item.enabled) ?? false;
-  const toggleProject = (root: string) => setSelectedRoots((current) => {
+  const enabledAnywhere = detail?.enablements.some((item) => item.enabled) ?? true;
+  const toggleProject = (root: string, checked: boolean) => setSelectedRoots((current) => {
     const next = new Set(current);
-    if (next.has(root)) next.delete(root);
-    else next.add(root);
+    if (checked) next.add(root);
+    else next.delete(root);
     return next;
   });
   const save = async () => {
@@ -273,16 +275,16 @@ function SkillDetailDialog({
       setBusy(false);
     }
   };
-  const retire = async () => {
+  const remove = async () => {
     if (!detail) return;
     setBusy(true);
     setError(null);
     try {
-      await retireSkill(token, active.skill_id, active.revision);
+      await deleteSkill(token, active.skill_id, active.revision);
       await onChanged();
       onOpenChange(false);
     } catch {
-      setError("退役操作失败，请刷新后重试。");
+      setError("删除操作失败，请刷新后重试。");
     } finally {
       setBusy(false);
     }
@@ -290,8 +292,8 @@ function SkillDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[42rem] gap-0 overflow-hidden p-0">
-        <div className="max-h-[min(46rem,calc(100dvh-2rem))] overflow-y-auto px-5 py-5">
+      <DialogContent className="max-w-[38rem] gap-0 overflow-hidden p-0">
+        <div className="max-h-[min(42rem,calc(100dvh-2rem))] overflow-y-auto px-4 py-4 sm:px-5 sm:py-4">
           <div className="flex items-start gap-3 pr-8">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[15px] bg-muted/70 text-muted-foreground">
               <Brain className="h-5 w-5" strokeWidth={1.8} aria-hidden />
@@ -302,16 +304,16 @@ function SkillDetailDialog({
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
                 <Pill>本地导入，未验证发布者</Pill>
                 <Pill tone={active.retired ? "muted" : active.enabled_project_count ? "success" : "muted"}>
-                  {active.retired ? "已退役" : active.enabled_project_count ? `已在 ${active.enabled_project_count} 个项目启用` : "未启用"}
+                  {active.retired ? "已删除" : active.enabled_project_count ? `已在 ${active.enabled_project_count} 个项目启用` : "未启用"}
                 </Pill>
               </div>
             </div>
           </div>
 
-          {!detail && !error ? <div className="mt-8 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />正在读取 Skill 详情…</div> : null}
+          {!detail && !error ? <div className="mt-6 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />正在读取 Skill 详情…</div> : null}
 
           {detail ? (
-            <div className="mt-7 space-y-6">
+            <div className="mt-5 space-y-5">
               <DetailSection title="描述"><p className="text-[14px] leading-6 text-muted-foreground">{active.description}</p></DetailSection>
               <div className="grid grid-cols-2 gap-2">
                 <MetaItem label="版本" value={active.version ?? "未声明版本"} />
@@ -320,18 +322,18 @@ function SkillDetailDialog({
 
               {!active.retired ? (
                 <DetailSection title="启用到项目">
-                  <div className="rounded-[18px] border border-border/45 bg-muted/20">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 px-3.5 py-3">
-                      <p className="text-[13px] text-muted-foreground">逐项点击右侧开关；绿色为启用，红色为关闭。</p>
+                  <div className="rounded-[16px] border border-border/45 bg-muted/20">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 px-3 py-2.5">
+                      <p className="text-[12px] text-muted-foreground">点击右侧开关切换；绿色为启用，红色为关闭。</p>
                       <div className="flex items-center gap-1">
                         <Button type="button" size="sm" variant="ghost" disabled={busy || projectRoots.length === 0} onClick={() => setSelectedRoots(new Set(projectRoots))}>全部启用</Button>
                         <Button type="button" size="sm" variant="ghost" disabled={busy || selectedRoots.size === 0} onClick={() => setSelectedRoots(new Set())}>全部关闭</Button>
                       </div>
                     </div>
-                    {legacyGlobalEnabled ? <p className="mx-3.5 mt-3 rounded-xl bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">检测到旧的全局启用设置。保存后将改为仅按下方项目开关生效。</p> : null}
+                    {legacyGlobalEnabled ? <p className="mx-3 mt-2 rounded-xl bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">检测到旧的全局启用设置。保存后将改为仅按下方项目开关生效。</p> : null}
                     {projectRoots.length ? (
                       <div className="divide-y divide-border/40">
-                        {projectRoots.map((root) => <ProjectRow key={root} root={root} enabled={selectedRoots.has(root)} disabled={busy} onToggle={() => toggleProject(root)} />)}
+                        {projectRoots.map((root) => <ProjectRow key={root} root={root} enabled={selectedRoots.has(root)} disabled={busy} onToggle={(checked) => toggleProject(root, checked)} />)}
                       </div>
                     ) : <p className="px-3.5 py-8 text-center text-sm text-muted-foreground">暂无可管理项目。请先在项目文件夹中创建一个 Session。</p>}
                   </div>
@@ -340,7 +342,7 @@ function SkillDetailDialog({
               ) : null}
 
               {active.requirements.missing_bins.length || active.requirements.missing_env.length ? <p className="rounded-[16px] bg-amber-500/10 px-3 py-3 text-[13px] leading-5 text-amber-800 dark:text-amber-200">依赖缺失仅作提示，不会阻止启用或读取。缺少：{[...active.requirements.missing_bins, ...active.requirements.missing_env].join("、")}</p> : null}
-              {detail.metadata_warning_codes.length ? <p className="rounded-[16px] bg-amber-500/10 px-3 py-3 text-[13px] text-amber-800 dark:text-amber-200">Metadata 警告：{detail.metadata_warning_codes.join("、")}</p> : null}
+              {detail.metadata_warning_codes.length ? <MetadataWarnings codes={detail.metadata_warning_codes} /> : null}
               <DetailSection title="文件清单"><div className="max-h-40 overflow-auto rounded-[14px] border border-border/35 bg-muted/35 px-3.5 py-3 font-mono text-[12px] leading-5 text-foreground/70">{detail.files.map((file) => <div key={file.path}>{file.path}</div>)}</div></DetailSection>
               <details className="group rounded-[18px] border border-border/45 bg-muted/20 px-3 py-3">
                 <summary className="cursor-pointer select-none text-[13px] font-medium text-foreground/90 transition-colors hover:text-foreground">查看 SKILL.md</summary>
@@ -350,10 +352,17 @@ function SkillDetailDialog({
 
               {!active.retired ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/45 pt-5">
-                  <Button type="button" variant="ghost" disabled={busy} onClick={retire}>退役 Skill</Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="text-destructive hover:text-destructive"
+                    disabled={busy || enabledAnywhere}
+                    title={enabledAnywhere ? "请先关闭所有项目中的 Skill" : "删除 Skill 文件"}
+                    onClick={remove}
+                  >删除 Skill</Button>
                   <div className="flex gap-2">
                     <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>取消</Button>
-                    <Button type="button" disabled={busy || projectRoots.length === 0} onClick={save}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}保存更改</Button>
+                    <Button type="button" disabled={busy} onClick={save}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}保存更改</Button>
                   </div>
                 </div>
               ) : null}
@@ -372,19 +381,20 @@ function enabledProjectRoots(detail: SkillDetail): Set<string> {
     .map((item) => item.workspace_root as string));
 }
 
-function ProjectRow({ root, enabled, disabled, onToggle }: { root: string; enabled: boolean; disabled: boolean; onToggle: () => void }) {
+function ProjectRow({ root, enabled, disabled, onToggle }: { root: string; enabled: boolean; disabled: boolean; onToggle: (checked: boolean) => void }) {
   return (
-    <div className="flex min-w-0 items-center gap-3 px-3.5 py-3">
+    <div className="flex min-w-0 items-center gap-3 px-3 py-2.5">
       <div className="min-w-0 flex-1">
         <p className="truncate text-[14px] font-medium text-foreground">{projectNameFromPath(root)}</p>
         <p className="mt-0.5 truncate text-[12px] text-muted-foreground" title={root}>{shortWorkspacePath(root)}</p>
       </div>
-      <button type="button" role="switch" aria-checked={enabled} aria-label={`${enabled ? "关闭" : "启用"} ${projectNameFromPath(root)} 的 Skill`} disabled={disabled} onClick={onToggle} className={cn(
-        "inline-flex h-8 min-w-[4.4rem] shrink-0 items-center rounded-full px-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
-        enabled ? "justify-end bg-emerald-600 text-white" : "justify-start bg-red-500 text-white",
-      )}>
-        <span className="px-1">{enabled ? "启用" : "关闭"}</span><span className="h-6 w-6 rounded-full bg-white shadow-sm" />
-      </button>
+      <ToggleButton
+        checked={enabled}
+        disabled={disabled}
+        onChange={onToggle}
+        ariaLabel={`${enabled ? "关闭" : "启用"} ${projectNameFromPath(root)} 的 Skill`}
+        label={`${enabled ? "关闭" : "启用"} ${projectNameFromPath(root)} 的 Skill`}
+      />
     </div>
   );
 }
@@ -400,3 +410,23 @@ function MetaItem({ label, value }: { label: string; value: string }) {
 function Pill({ children, tone = "muted" }: { children: React.ReactNode; tone?: "muted" | "success" }) {
   return <span className={cn("inline-flex max-w-full items-center rounded-full px-2 py-0.5 text-[11px] font-medium", tone === "success" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-muted text-muted-foreground")}>{children}</span>;
 }
+
+function MetadataWarnings({ codes }: { codes: string[] }) {
+  const explanations: Record<string, string> = {
+    skill_archive_nested_root: "ZIP 中包含外层目录，系统已自动定位其中的 Skill 根目录。",
+    skill_archive_ignored_entries: "ZIP 中 Skill 根目录之外的仓库文件已忽略，不会安装或读取。",
+  };
+  return (
+    <div className="rounded-[16px] bg-amber-500/10 px-3 py-2.5 text-[12px] text-amber-800 dark:text-amber-200">
+      <p className="font-medium">导入说明</p>
+      <ul className="mt-1 space-y-1">
+        {codes.map((code) => <li key={code}>{warningTitles[code] ?? "导入包结构提示"}：{explanations[code] ?? "导入包中的部分元数据已被安全忽略。"}</li>)}
+      </ul>
+    </div>
+  );
+}
+
+const warningTitles: Record<string, string> = {
+  skill_archive_nested_root: "已自动识别 Skill 根目录",
+  skill_archive_ignored_entries: "已忽略根目录之外的文件",
+};

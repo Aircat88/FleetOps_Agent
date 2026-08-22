@@ -4,6 +4,7 @@ import {
   configureChannel,
   createModelConfiguration,
   deleteSession,
+  deleteSkill,
   fetchFilePreview,
   fetchFilePreviewAvailability,
   fetchAutomations,
@@ -297,6 +298,19 @@ describe("webui API helpers", () => {
           workspace_roots: ["D:/projects/alpha"],
           expected_enablements: [{ scope_kind: "global", workspace_root: null, revision: 2 }],
         }),
+      }),
+    );
+  });
+
+  it("posts Skill deletion with the package revision", async () => {
+    await deleteSkill("tok", "skill id", 4);
+
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/skills/skill%20id/delete",
+      expect.objectContaining({
+        method: "POST",
+        headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_revision: 4 }),
       }),
     );
   });

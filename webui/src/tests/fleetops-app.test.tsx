@@ -160,6 +160,9 @@ describe("FleetOps application surface", () => {
     render(<FleetOpsApp />);
 
     expect(screen.getAllByText("历史").length).toBeGreaterThan(0);
+    fireEvent.pointerDown(screen.getByRole("button", { name: /fake-model/i }));
+    fireEvent.click(screen.getByText("other-model"));
+    expect(actions.selectModel).toHaveBeenCalledWith("other-model");
     const input = screen.getByRole("textbox", { name: /message/i });
     expect(input).not.toBeDisabled();
     fireEvent.change(input, { target: { value: "continue from history" } });

@@ -2437,14 +2437,33 @@ class SQLiteSessionStore:
             if item["state"] != "previewed":
                 raise ValueError("import_not_confirmable")
             if package is not None:
-                connection.execute(
-                    """INSERT INTO skill_packages(
-                    skill_id, content_sha256, archive_sha256, display_name, description,
-                    version, manifest_json, metadata_warning_codes_json, files_json,
-                    revision, installed_at, retired_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    _skill_package_values(package),
-                )
+                existing = connection.execute(
+                    "SELECT retired_at FROM skill_packages WHERE skill_id=?", (package.skill_id,)
+                ).fetchone()
+                if existing is not None:
+                    if existing["retired_at"] is None:
+                        raise ValueError("skill_already_installed")
+                    connection.execute(
+                        """UPDATE skill_packages SET content_sha256=?, archive_sha256=?,
+                        display_name=?, description=?, version=?, manifest_json=?,
+                        metadata_warning_codes_json=?, files_json=?, revision=?,
+                        installed_at=?, retired_at=NULL WHERE skill_id=?""",
+                        (
+                            package.content_sha256, package.archive_sha256, package.display_name,
+                            package.description, package.version, _dump_json(package.manifest),
+                            _dump_json(list(package.metadata_warning_codes)), _dump_json(list(package.files)),
+                            package.revision, _dump_datetime(package.installed_at), package.skill_id,
+                        ),
+                    )
+                else:
+                    connection.execute(
+                        """INSERT INTO skill_packages(
+                        skill_id, content_sha256, archive_sha256, display_name, description,
+                        version, manifest_json, metadata_warning_codes_json, files_json,
+                        revision, installed_at, retired_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        _skill_package_values(package),
+                    )
                 row = connection.execute(
                     "SELECT * FROM skill_packages WHERE skill_id=?", (package.skill_id,)
                 ).fetchone()
@@ -2597,6 +2616,42 @@ class SQLiteSessionStore:
         return await self._write(
             self._retire_skill_sync, skill_id, expected_revision, reason, now
         )
+
+    async def delete_skill(
+        self, skill_id: str, *, expected_revision: int, now: datetime,
+    ) -> SkillPackage | None:
+        return await self._write(
+            self._delete_skill_sync, skill_id, expected_revision, now
+        )
+
+    def _delete_skill_sync(
+        self, skill_id: str, expected_revision: int, now: datetime,
+    ) -> SkillPackage | None:
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM skill_packages WHERE skill_id=?", (skill_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            if int(row["revision"]) != expected_revision:
+                raise ValueError("stale_revision")
+            enabled = connection.execute(
+                """SELECT 1 FROM skill_enablements
+                WHERE skill_id=? AND enabled=1 LIMIT 1""",
+                (skill_id,),
+            ).fetchone()
+            if enabled is not None:
+                raise ValueError("skill_enabled")
+            if row["retired_at"] is None:
+                connection.execute(
+                    """UPDATE skill_packages SET retired_at=?, revision=revision+1
+                    WHERE skill_id=? AND revision=?""",
+                    (_dump_datetime(now), skill_id, expected_revision),
+                )
+                row = connection.execute(
+                    "SELECT * FROM skill_packages WHERE skill_id=?", (skill_id,)
+                ).fetchone()
+            return _skill_package_from_row(row)
 
     def _retire_skill_sync(
         self, skill_id: str, expected_revision: int, reason: str | None,

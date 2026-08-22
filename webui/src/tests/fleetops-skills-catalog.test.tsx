@@ -7,6 +7,7 @@ import type { SkillDetail, SkillSummary } from "@/lib/types";
 const api = vi.hoisted(() => ({
   cancelSkillImport: vi.fn(),
   confirmSkillImport: vi.fn(),
+  deleteSkill: vi.fn(),
   fetchSkillDetail: vi.fn(),
   fetchSkills: vi.fn(),
   previewSkillImport: vi.fn(),
@@ -46,6 +47,7 @@ const detail: SkillDetail = {
 describe("SkillsCatalogSettings", () => {
   beforeEach(() => {
     api.cancelSkillImport.mockResolvedValue(undefined);
+    api.deleteSkill.mockResolvedValue(skill);
     api.fetchSkillDetail.mockResolvedValue(detail);
     api.fetchSkills.mockResolvedValue({ skills: [skill] });
     api.replaceSkillProjectEnablements.mockResolvedValue({ skill_id: skill.skill_id, enablements: [] });

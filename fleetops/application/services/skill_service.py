@@ -150,6 +150,9 @@ class SkillStore(Protocol):
     async def retire_skill(
         self, skill_id: str, *, expected_revision: int, reason: str | None, now: datetime,
     ) -> SkillPackage | None: ...
+    async def delete_skill(
+        self, skill_id: str, *, expected_revision: int, now: datetime,
+    ) -> SkillPackage | None: ...
     async def skill_enablements(self, skill_id: str) -> tuple[dict[str, Any], ...]: ...
     async def list_effective_skills(self, workspace_root: str) -> tuple[dict[str, Any], ...]: ...
     async def get_run_skill_snapshots(self, run_id: str) -> tuple[SkillSnapshot, ...]: ...
@@ -481,7 +484,7 @@ class SkillService:
         staging = self._staging_root / import_id / "package"
         moved = False
         try:
-            if existing is None:
+            if existing is None or existing.retired_at is not None:
                 if not staging.is_dir():
                     raise SkillServiceError("import_not_confirmable", "Staged package is unavailable")
                 if final.exists():
@@ -499,7 +502,7 @@ class SkillService:
                     manifest=dict(preview.get("manifest") or {}),
                     metadata_warning_codes=tuple(preview.get("metadata_warning_codes") or ()),
                     files=tuple(preview.get("files") or ()),
-                    revision=1,
+                    revision=(existing.revision + 1) if existing is not None else 1,
                     installed_at=datetime.now(timezone.utc),
                     retired_at=None,
                 )
@@ -556,6 +559,8 @@ class SkillService:
         }
         results = []
         for package in packages:
+            if package.retired_at is not None:
+                continue
             status = effective.get(package.skill_id, {})
             enablements = await self._store.skill_enablements(package.skill_id)
             if normalized is None:
@@ -591,7 +596,9 @@ class SkillService:
         if package is None:
             return None
         values = await self.list_skills(workspace_root)
-        summary = next(item for item in values if item["skill_id"] == skill_id)
+        summary = next((item for item in values if item["skill_id"] == skill_id), None)
+        if summary is None:
+            return None
         root = self._package_root(package.content_sha256)
         skill_file = next((item for item in package.files if item["path"] == "SKILL.md"), None)
         try:
@@ -680,6 +687,26 @@ class SkillService:
             raise SkillServiceError("stale_revision", "Skill setting changed; refresh and retry") from exc
         if package is None:
             raise SkillServiceError("selected_skill_invalid", "Skill is unavailable")
+        return self.package_payload(package)
+
+    async def delete(self, skill_id: str, *, expected_revision: int) -> dict[str, Any]:
+        try:
+            package = await self._store.delete_skill(
+                skill_id, expected_revision=expected_revision,
+                now=datetime.now(timezone.utc),
+            )
+        except ValueError as exc:
+            if str(exc) == "skill_enabled":
+                raise SkillServiceError("skill_enabled", "请先关闭所有项目中的 Skill，再删除") from exc
+            raise SkillServiceError("stale_revision", "Skill setting changed; refresh and retry") from exc
+        if package is None:
+            raise SkillServiceError("selected_skill_invalid", "Skill is unavailable")
+        package_root = self._package_root(package.content_sha256)
+        try:
+            if package_root.exists():
+                await asyncio.to_thread(shutil.rmtree, package_root)
+        except OSError as exc:
+            raise SkillServiceError("skill_delete_failed", "Skill 文件删除失败，请稍后重试") from exc
         return self.package_payload(package)
 
     @staticmethod

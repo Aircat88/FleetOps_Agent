@@ -307,6 +307,76 @@ def test_websocket_session_model_profile_can_change_while_idle(tmp_path) -> None
             assert updated["session"]["model_id"] == "model-a"
 
 
+def test_websocket_expired_history_reactivates_when_model_changes_before_message(tmp_path) -> None:
+    hub = SessionEventHub()
+    capabilities = ModelCapabilities(True, False, True, None)
+    primary = FakeLLM((), model_id="model-a", capabilities=capabilities)
+    secondary = FakeLLM(
+        (_completion("continued with model b"),),
+        model_id="model-b",
+        capabilities=capabilities,
+    )
+    settings = _settings(tmp_path)
+    application = build_fleetops_application(
+        primary,
+        llm_clients={"model-a": primary, "model-b": secondary},
+        model_profiles=(
+            LLMProfile("model-a", "model-a", "provider-a", "Provider A", "Model A", True),
+            LLMProfile("model-b", "model-b", "provider-b", "Provider B", "Model B", False),
+        ),
+        application_settings=settings,
+        product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        with client.websocket_connect(
+            f"{bootstrap['ws_path']}?token={bootstrap['token']}"
+        ) as socket:
+            socket.send_json({"type": "new_chat"})
+            session = socket.receive_json()["session"]
+
+        with sqlite3.connect(settings.session_db_path) as connection:
+            connection.execute(
+                """UPDATE sessions SET status='expired', revision=revision+1
+                WHERE session_id=?""",
+                (session["session_id"],),
+            )
+
+        with client.websocket_connect(
+            f"{bootstrap['ws_path']}?token={bootstrap['token']}"
+        ) as socket:
+            socket.send_json({"type": "attach", "session_id": session["session_id"]})
+            attached = socket.receive_json()
+            assert attached["session"]["status"] == "expired"
+            socket.send_json({
+                "type": "set_model",
+                "session_id": session["session_id"],
+                "revision": attached["session"]["revision"],
+                "model_id": "model-b",
+            })
+            updated = socket.receive_json()
+            assert updated["type"] == "session_updated"
+            assert updated["session"]["status"] == "open"
+            assert updated["session"]["model_id"] == "model-b"
+            socket.send_json({
+                "type": "message",
+                "session_id": session["session_id"],
+                "revision": updated["session"]["revision"],
+                "text": "continue this history",
+            })
+            frames = _collect_frames(socket, lambda frame: frame["type"] == "turn_end")
+
+    assert frames[-1]["status"] == "completed"
+    with sqlite3.connect(settings.session_db_path) as connection:
+        run = connection.execute(
+            "SELECT model_id FROM runs WHERE session_id=? ORDER BY started_at DESC LIMIT 1",
+            (session["session_id"],),
+        ).fetchone()
+    assert run == ("model-b",)
+
+
 def test_closed_session_is_omitted_from_session_list(tmp_path) -> None:
     hub = SessionEventHub()
     application = build_fleetops_application(
@@ -746,6 +816,40 @@ def test_skill_routes_use_preview_confirm_and_enablement_facts(tmp_path) -> None
         ).json()["skills"]
         assert project_catalog[0]["effective_enabled"] is True
         assert project_catalog[0]["enabled_project_count"] == 1
+
+        blocked_delete = client.post(
+            f"/api/skills/{skill['skill_id']}/delete",
+            headers={"Authorization": headers["Authorization"]},
+            json={"expected_revision": skill["revision"]},
+        )
+        assert blocked_delete.status_code == 409
+        assert blocked_delete.json()["error"]["code"] == "skill_enabled"
+
+        detail = client.get(
+            f"/api/skills/{skill['skill_id']}", headers={"Authorization": headers["Authorization"]}
+        ).json()
+        disabled = client.post(
+            f"/api/skills/{skill['skill_id']}/project-enablement",
+            headers={"Authorization": headers["Authorization"]},
+            json={
+                "workspace_roots": [],
+                "expected_enablements": [
+                    {key: item[key] for key in ("scope_kind", "workspace_root", "revision")}
+                    for item in detail["enablements"]
+                ],
+            },
+        )
+        assert disabled.status_code == 200
+        deleted = client.post(
+            f"/api/skills/{skill['skill_id']}/delete",
+            headers={"Authorization": headers["Authorization"]},
+            json={"expected_revision": skill["revision"]},
+        )
+        assert deleted.status_code == 200
+        assert deleted.json()["retired"] is True
+        assert client.get(
+            "/api/skills", headers={"Authorization": headers["Authorization"]}
+        ).json()["skills"] == []
 
 
 def test_expired_session_remains_in_sidebar_and_reopens_safely_on_next_message(tmp_path) -> None:

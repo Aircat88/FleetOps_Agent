@@ -261,21 +261,35 @@ class PersistentFleetOpsSessionService:
     async def set_model(
         self, *, session_id: str, model_id: str, actor_id: str, expected_revision: int
     ) -> SessionMetadata:
-        """Select the registered model used by the next Run of an idle Session."""
+        """Select the registered model used by the next Run of an idle Session.
 
-        record = await self._require(session_id, actor_id, expected_revision)
+        An expired Session is dormant history, not a deleted conversation.  Model
+        selection is an explicit intent to continue it, so reactivate it in the
+        same optimistic update that records the selection.
+        """
+
+        record = await self._require_history(session_id, actor_id)
+        if record.revision != expected_revision:
+            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         if record.status is SessionStatus.RUNNING or record.phase is SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.BUSY)
         if self._model_ids and model_id not in self._model_ids:
             raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
-        if record.model_id == model_id:
+        reactivate = record.status is SessionStatus.EXPIRED
+        if record.model_id == model_id and not reactivate:
             return self._metadata(record)
+        now = datetime.now(timezone.utc)
         updated = replace(
             record,
             model_id=model_id,
-            config_revision=record.config_revision + 1,
+            config_revision=(
+                record.config_revision + 1
+                if record.model_id != model_id else record.config_revision
+            ),
+            status=SessionStatus.OPEN if reactivate else record.status,
             revision=record.revision + 1,
-            updated_at=datetime.now(timezone.utc),
+            updated_at=now,
+            expires_at=now + self._idle_ttl if reactivate else record.expires_at,
         )
         if not await self._store.compare_and_set_session(
             updated, expected_revision=record.revision
