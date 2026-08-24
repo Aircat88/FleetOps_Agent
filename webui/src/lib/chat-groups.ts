@@ -1,6 +1,5 @@
 import { deriveTitle } from "@/lib/format";
-import type { ChatSummary, SidebarSortMode } from "@/lib/types";
-import { normalizeWorkspacePath, projectNameFromPath } from "@/lib/workspace";
+import type { ChatSummary, ProjectIdentity, SidebarSortMode } from "@/lib/types";
 
 export const COLLAPSED_CHATS_VISIBLE_COUNT = 8;
 
@@ -9,8 +8,7 @@ export interface SessionGroup {
   label: string;
   sessions: ChatSummary[];
   kind?: "project";
-  projectPath?: string;
-  projectKey?: string;
+  project?: ProjectIdentity;
   updatedAt?: string | null;
 }
 
@@ -29,10 +27,9 @@ export interface ChatGroupingOptions {
   pinnedKeys: string[];
   archivedKeys: string[];
   titleOverrides: Record<string, string>;
-  projectNameOverrides: Record<string, string>;
   showArchived: boolean;
   sort: SidebarSortMode;
-  defaultWorkspacePath?: string | null;
+  projects?: ProjectIdentity[];
 }
 
 export function groupSessions(
@@ -40,7 +37,7 @@ export function groupSessions(
   labels: ChatGroupLabels,
   options: ChatGroupingOptions,
 ): SessionGroup[] {
-  if (sessions.some((session) => session.workspaceScope?.project_path)) {
+  if (sessions.some((session) => session.project) || options.projects?.length) {
     return groupSessionsByProject(sessions, labels, options);
   }
 
@@ -151,7 +148,7 @@ export function limitGroups(
     if (activeKey && visible.some((session) => session.key === activeKey)) {
       activeVisible = true;
     }
-    if (visible.length > 0) {
+    if (visible.length > 0 || group.kind === "project") {
       out.push({ ...group, sessions: visible });
     }
   }
@@ -182,7 +179,7 @@ export function isCollapsedProject(
 }
 
 export function isFoldableChatsGroup(group: SessionGroup): boolean {
-  return group.id === "workspace:chats" || group.id === "date:all";
+  return group.id === "unassigned:chats" || group.id === "date:all";
 }
 
 export function isFoldedChatsGroup(
@@ -232,8 +229,7 @@ function groupSessionsByProject(
   const archived = new Set(options.archivedKeys);
   const conversations: ChatSummary[] = [];
   const buckets = new Map<string, {
-    path?: string;
-    label: string;
+    project: ProjectIdentity;
     sessions: ChatSummary[];
     updatedAt: string | null;
   }>();
@@ -242,19 +238,17 @@ function groupSessionsByProject(
     if (archived.has(session.key) && !options.showArchived) {
       continue;
     }
-    const scope = session.workspaceScope;
-    const path = scope?.project_path || "";
-    if (!path) {
+    const project = session.project;
+    if (!project) {
       conversations.push(session);
       continue;
     }
-    const key = normalizeWorkspacePath(path);
-    const label = options.projectNameOverrides[key]?.trim()
-      || scope?.project_name?.trim()
-      || projectNameFromPath(path);
+    if (project.status === "archived" && !options.showArchived) {
+      continue;
+    }
+    const key = project.project_id;
     const bucket = buckets.get(key) ?? {
-      path,
-      label,
+      project,
       sessions: [],
       updatedAt: null,
     };
@@ -266,13 +260,22 @@ function groupSessionsByProject(
     buckets.set(key, bucket);
   }
 
+  for (const project of options.projects ?? []) {
+    if (project.status === "archived" && !options.showArchived) continue;
+    if (buckets.has(project.project_id)) continue;
+    buckets.set(project.project_id, {
+      project,
+      sessions: [],
+      updatedAt: project.updated_at,
+    });
+  }
+
   const pinned = new Set(options.pinnedKeys);
   const groups: SessionGroup[] = Array.from(buckets.entries()).map(([key, bucket]) => ({
     id: `project:${key}`,
-    label: bucket.label,
+    label: bucket.project.display_name,
     kind: "project" as const,
-    projectPath: bucket.path,
-    projectKey: key,
+    project: bucket.project,
     updatedAt: bucket.updatedAt,
     sessions: sortProjectSessions(
       bucket.sessions,
@@ -292,7 +295,7 @@ function groupSessionsByProject(
       null,
     );
     groups.push({
-      id: "workspace:chats",
+      id: "unassigned:chats",
       label: labels.all,
       updatedAt: chatsUpdatedAt,
       sessions: sortProjectSessions(

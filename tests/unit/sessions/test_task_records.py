@@ -18,6 +18,7 @@ from fleetops.agents.fleetops.session_store import (
     SessionStatus,
 )
 from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
+from fleetops.domain.project import ProjectRecord, ProjectStatus
 
 
 def _session(now: datetime) -> SessionRecord:
@@ -44,7 +45,16 @@ def _session(now: datetime) -> SessionRecord:
         created_at=now,
         updated_at=now,
         expires_at=now + timedelta(hours=1),
+        project_id="project-1",
     )
+
+
+async def _create_project(store: SQLiteSessionStore, now: datetime) -> None:
+    await store.create_project(ProjectRecord(
+        project_id="project-1", actor_id="actor-1", display_name="workspace",
+        workspace_root="D:\\workspace", status=ProjectStatus.ACTIVE, revision=1,
+        created_at=now, updated_at=now,
+    ))
 
 
 def _content(status: str = "in_progress") -> UpdateTaskRecordInput:
@@ -72,6 +82,7 @@ async def test_sqlite_task_record_revision_is_runtime_owned(tmp_path):
     store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
     await store.initialize()
     now = datetime.now(timezone.utc)
+    await _create_project(store, now)
     await store.create_session(_session(now))
     assert await store.claim_run(
         RunRecord(
@@ -123,7 +134,9 @@ async def test_sqlite_task_record_revision_is_runtime_owned(tmp_path):
 async def test_task_record_requires_authoritative_root_user_message(tmp_path):
     store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
     await store.initialize()
-    await store.create_session(_session(datetime.now(timezone.utc)))
+    now = datetime.now(timezone.utc)
+    await _create_project(store, now)
+    await store.create_session(_session(now))
 
     with pytest.raises(ValueError, match="root user message"):
         await store.update_task_record("session-1", "missing", _content())

@@ -40,6 +40,7 @@ def _message(
 def _compactor(**overrides) -> ContextCompactor:
     values = {
         "max_input_tokens": 6000,
+        "trigger_percent": 80,
         "buffer_tokens": 1024,
         "summary_output_tokens": 512,
         "preserve_recent_min_tokens": 2000,
@@ -63,8 +64,11 @@ def test_compaction_budget_uses_model_limit_buffer_and_dynamic_recent_budget():
     assert large.preserve_recent_tokens == 8000
     assert constrained.usable_input_tokens == 3976
     assert constrained.preserve_recent_tokens == 994
-    assert compactor.is_overflow(
-        3976, context_window_tokens=5000, max_output_tokens=1024
+    assert not compactor.should_compact(
+        3180, context_window_tokens=5000, max_output_tokens=1024
+    )
+    assert compactor.should_compact(
+        3181, context_window_tokens=5000, max_output_tokens=1024
     )
 
 

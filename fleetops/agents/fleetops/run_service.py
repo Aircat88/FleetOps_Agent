@@ -30,6 +30,8 @@ from fleetops.infrastructure.attachments.resolver import (
     PreparedAttachment,
     wrap_untrusted_text,
 )
+from fleetops.application.ports.project import project_access_context
+from fleetops.domain.project import ProjectAccessContext
 
 
 _CANCELLED_ASSISTANT_CONTENT = (
@@ -46,7 +48,7 @@ class PersistentRunCoordinator:
         *,
         agent: FleetOpsAgent,
         store: SessionStore,
-        context_factory: Callable[[str, RunSpec, str, int, str], RunContext],
+        context_factory: Callable[[str, RunSpec, str, int, str, ProjectAccessContext], RunContext],
         active_runs: ActiveRunRegistry,
         attachment_resolver: AttachmentResolver | None = None,
     ) -> None:
@@ -69,23 +71,20 @@ class PersistentRunCoordinator:
     ) -> tuple[RunOutcome[FleetOpsAgentState], SessionRecord, RunPresentation]:
         now = datetime.now(timezone.utc)
         run_id = f"r-{uuid4().hex}"
-        run = RunRecord(
-            run_id=run_id, session_id=session.session_id, trigger="user_message",
-            status=RunStatus.RUNNING, model_id=spec.model_id,
-            agent_snapshot={"id": spec.agent_id, "version": spec.agent_version},
-            workflow_snapshot={"id": spec.workflow_id, "version": spec.workflow_version},
-            prompt_snapshot={"version": spec.prompt_version},
-            toolset_snapshot={"names": spec.tool_names},
-            policy_snapshot={"version": spec.policy_version},
-            started_at=now, completed_at=None,
+        run = _new_run_record(
+            run_id=run_id,
+            session=session,
+            trigger="user_message",
+            spec=spec,
+            started_at=now,
         )
         existing = await self._store.list_messages(session.session_id)
         # Construct the context before claiming persistent state. Runtime/spec
         # incompatibilities are deterministic and must not leave a running Run.
         context = self._context_factory(
-            actor_id, spec, session.session_id, session.revision + 1, run_id
+            actor_id, spec, session.session_id, session.revision + 1, run_id,
+            await self._project_access(session, actor_id),
         )
-        context.workspace_root = session.workspace_root
         trigger = (
             MessageRecord(
                 message_id=f"m-{uuid4().hex}", session_id=session.session_id,
@@ -104,7 +103,7 @@ class PersistentRunCoordinator:
             run,
             expected_session_revision=session.revision,
             user_message=trigger,
-            workspace_root=session.workspace_root,
+            project_id=session.project_id,
             selected_skill_ids=selected_skill_ids,
             attachment_ids=attachment_ids,
             actor_id=actor_id,
@@ -293,6 +292,19 @@ class PersistentRunCoordinator:
             raise RuntimeError(code)
         return prepared
 
+    async def _project_access(
+        self, session: SessionRecord, actor_id: str,
+    ) -> ProjectAccessContext:
+        project = await self._store.get_project(session.project_id)
+        if project is None or project.actor_id != actor_id:
+            raise RuntimeError("Session Project is unavailable")
+        access = project_access_context(
+            project, session_id=session.session_id, environment_id=session.environment_id,
+        )
+        if access.workspace_root != session.workspace_root:
+            raise RuntimeError("Session workspace does not match its Project")
+        return access
+
     async def compact(
         self,
         session: SessionRecord,
@@ -304,30 +316,23 @@ class PersistentRunCoordinator:
 
         now = datetime.now(timezone.utc)
         run_id = f"r-{uuid4().hex}"
-        run = RunRecord(
+        run = _new_run_record(
             run_id=run_id,
-            session_id=session.session_id,
+            session=session,
             trigger="manual_compaction",
-            status=RunStatus.RUNNING,
-            model_id=spec.model_id,
-            agent_snapshot={"id": spec.agent_id, "version": spec.agent_version},
-            workflow_snapshot={"id": spec.workflow_id, "version": spec.workflow_version},
-            prompt_snapshot={"version": spec.prompt_version},
-            toolset_snapshot={"names": spec.tool_names},
-            policy_snapshot={"version": spec.policy_version},
+            spec=spec,
             started_at=now,
-            completed_at=None,
         )
         existing = await self._store.list_messages(session.session_id)
         context = self._context_factory(
-            actor_id, spec, session.session_id, session.revision + 1, run_id
+            actor_id, spec, session.session_id, session.revision + 1, run_id,
+            await self._project_access(session, actor_id),
         )
-        context.workspace_root = session.workspace_root
         if not await self._store.claim_run_with_skill_snapshot(
             run,
             expected_session_revision=session.revision,
             user_message=None,
-            workspace_root=session.workspace_root,
+            project_id=session.project_id,
         ):
             raise RuntimeError("Session already has an active Run or its revision is stale")
 
@@ -547,6 +552,43 @@ def _message_to_llm(
         parts=((LLMTextPart(text=record.content), *parts) if record.content and parts else parts),
         tool_calls=calls,
         tool_call_id=record.protocol.get("tool_call_id"),
+    )
+
+
+def _new_run_record(
+    *,
+    run_id: str,
+    session: SessionRecord,
+    trigger: str,
+    spec: RunSpec,
+    started_at: datetime,
+) -> RunRecord:
+    """Persist the exact capability contract used by either Run entry path."""
+
+    return RunRecord(
+        run_id=run_id,
+        session_id=session.session_id,
+        trigger=trigger,
+        status=RunStatus.RUNNING,
+        model_id=spec.model_id,
+        agent_snapshot={
+            "id": spec.agent_id,
+            "version": spec.agent_version,
+            "project_snapshot": spec.project_snapshot,
+        },
+        workflow_snapshot={"id": spec.workflow_id, "version": spec.workflow_version},
+        prompt_snapshot={
+            "version": spec.prompt_version,
+            "plugin_instructions": list(spec.plugin_instructions),
+        },
+        toolset_snapshot={
+            "snapshot_schema_version": 1,
+            "tools": [item.as_dict() for item in spec.tool_snapshot],
+            "plugins": list(spec.plugin_snapshot),
+        },
+        policy_snapshot={"version": spec.policy_version},
+        started_at=started_at,
+        completed_at=None,
     )
 
 

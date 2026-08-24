@@ -458,3 +458,7 @@ Phase 8.1 完成必须同时满足：
 本节原先的“恢复即撤销授权、重置模式与 Scope revision”方案已废止。完整产品与技术决定见 `PHASE8_1_1_SESSION_CONTINUITY_AND_SKILL_RUNTIME_COMPATIBILITY_DEVELOPMENT_GUIDE.md`。
 
 当前行为是：历史 Session 使用同一 ID 续聊；每个新 Run 从当前运行时重新解析 Agent、Prompt、静态 Tool、Policy 和 Skill catalog，并保存自己的不可变 snapshot。重新打开 Session 只恢复活动状态与 TTL，不批量撤销 grant、authorization、Interaction 或 `full_auto`；授权事实只在实际消费时按当前 Policy、Tool schema、Scope、目标和期限复核。中断或未知副作用的旧 Run 绝不自动重放。
+
+## 12. 完成记录
+
+Phase 8.1 已完成 Skill ZIP 预检、原子安装、应用数据目录 SSOT、元数据与文件哈希校验、启用范围、Run snapshot、read_skill、依赖提示、详情 API 和安全错误码闭环。Skill 包目录缺失时可通过同一 ZIP 重新物化恢复，不需要先删除数据库记录。

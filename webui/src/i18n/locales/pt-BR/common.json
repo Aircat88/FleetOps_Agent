@@ -1,13 +1,13 @@
 {
   "app": {
-    "brand": "nanobot",
+    "brand": "FleetOps",
     "loading": {
-      "connecting": "Conectando-se ao nanobot…",
-      "boot": "Carregando nanobot…"
+      "connecting": "Conectando-se ao FleetOps…",
+      "boot": "Carregando FleetOps…"
     },
     "error": {
-      "title": "Não foi possível conectar-se com o nanobot",
-      "gatewayHint": "Verifique se o gateway está em execução (`nanobot gateway`) e se esta página está aberta na mesma máquina."
+      "title": "Não foi possível conectar-se com o FleetOps",
+      "gatewayHint": "Verifique se o gateway está em execução (`FleetOps gateway`) e se esta página está aberta na mesma máquina."
     },
     "auth": {
       "title": "Autenticação necessária",
@@ -23,9 +23,9 @@
     },
     "system": {
       "section": "Sistema",
-      "restartHint": "Reinicie o nanobot para aplicar as alterações de runtime.",
-      "restart": "Reiniciar nanobot",
-      "restarting": "Reiniciando nanobot...",
+      "restartHint": "Reinicie o FleetOps para aplicar as alterações de runtime.",
+      "restart": "Reiniciar FleetOps",
+      "restarting": "Reiniciando FleetOps...",
       "restartEngine": "Reiniciar motor",
       "restartingEngine": "Reiniciando motor..."
     },
@@ -33,11 +33,11 @@
       "completed": "Reinício concluído em {{seconds}}s."
     },
     "documentTitle": {
-      "base": "nanobot",
-      "chat": "{{title}} · nanobot"
+      "base": "FleetOps",
+      "chat": "{{title}} · FleetOps"
     },
     "meta": {
-      "description": "Interface web do nanobot — converse com o seu workspace do nanobot."
+      "description": "Interface web do FleetOps — converse com o seu workspace do FleetOps."
     }
   },
   "sidebar": {
@@ -131,7 +131,7 @@
       "language": "Idioma",
       "provider": "Provedor",
       "model": "Modelo",
-      "restart": "Reiniciar nanobot",
+      "restart": "Reiniciar FleetOps",
       "configPath": "Caminho da configuração",
       "activePreset": "Predefinição ativa",
       "gateway": "Gateway",
@@ -180,7 +180,7 @@
       "theme": "Alterna entre aparência clara e escura.",
       "language": "Escolha o idioma usado pela WebUI.",
       "provider": "Selecione o provedor que atenderá as novas requisições de modelo.",
-      "model": "Defina o nome do modelo padrão usado pelo nanobot.",
+      "model": "Defina o nome do modelo padrão usado pelo FleetOps.",
       "configPath": "O arquivo de configuração do gateway em uso.",
       "currentModel": "Usado para novas respostas.",
       "selectedModelProvider": "Definido pelo modelo selecionado.",
@@ -202,10 +202,10 @@
       "defaultAspectRatio": "Usado quando o prompt não escolhe uma proporção.",
       "defaultImageSize": "Dica de tamanho enviada a provedores compatíveis.",
       "maxImagesPerTurn": "Limite superior para uma requisição de generate_image.",
-      "botName": "Exibido sempre que o nanobot usa um nome visível.",
+      "botName": "Exibido sempre que o FleetOps usa um nome visível.",
       "botIcon": "Emoji ou texto curto exibido junto ao nome do bot.",
       "timezone": "Usado para agendamentos e respostas sensíveis ao horário.",
-      "cliAppsCatalog": "Instale apenas os adaptadores CLI de apps que o nanobot pode executar localmente; apps nativos permanecem intactos.",
+      "cliAppsCatalog": "Instale apenas os adaptadores CLI de apps que o FleetOps pode executar localmente; apps nativos permanecem intactos.",
       "cliAppsFilter": "Busque por app, categoria ou capacidade.",
       "localServiceAccess": "Permite que comandos shell com Acesso Total alcancem serviços localhost.",
       "webuiDefaultAccess": "Usado por chats web sem permissão específica de projeto.",
@@ -251,7 +251,7 @@
       "readyStatus": "Pronto",
       "readyTry": "Experimentar @{{name}}",
       "readyCopied": "Copiado",
-      "readyPrompt": "Peça ao nanobot para usar @{{name}} nesta tarefa.",
+      "readyPrompt": "Peça ao FleetOps para usar @{{name}} nesta tarefa.",
       "openChat": "Abrir conversa",
       "unsupported": "Não compatível",
       "unavailable": "Indisponível",
@@ -290,7 +290,7 @@
       "saveCustom": "Salvar MCP",
       "configImport": "Importar mcp.json",
       "importConfig": "Importar",
-      "restartRequired": "Reinicie o nanobot para conectar as ferramentas MCP atualizadas.",
+      "restartRequired": "Reinicie o FleetOps para conectar as ferramentas MCP atualizadas.",
       "toolsFound": "{{count}} ferramentas",
       "loading": "Carregando predefinições MCP...",
       "empty": "Nenhuma predefinição MCP corresponde a este filtro.",
@@ -349,11 +349,11 @@
       "loadError": "Não foi possível carregar as configurações",
       "unsaved": "Alterações não salvas.",
       "upToDate": "Atualizado.",
-      "savedRestart": "Salvo. Reinicie o nanobot para aplicar.",
+      "savedRestart": "Salvo. Reinicie o FleetOps para aplicar.",
       "restartAfterSaving": "Salve as alterações e reinicie quando estiver pronto.",
       "savedRestartApply": "Salvo. Reinicie quando estiver pronto.",
       "imageProviderRestart": "Alterações do provedor de imagem salvas. Reinicie quando estiver pronto.",
-      "hostRestartAfterSaving": "Ao salvar, o nanobot reiniciará o motor.",
+      "hostRestartAfterSaving": "Ao salvar, o FleetOps reiniciará o motor.",
       "hostRestartPending": "Salvo. O motor será reiniciado quando estiver pronto.",
       "hostApiUnavailable": "As ações do host só estão disponíveis dentro do app nativo.",
       "logsOpened": "Pasta de logs aberta.",
@@ -372,7 +372,7 @@
       "exporting": "Exportando..."
     },
     "byok": {
-      "description": "Traga suas próprias chaves de provedor. O nanobot lê esses valores da configuração atual e apenas provedores configurados podem ser selecionados em Geral.",
+      "description": "Traga suas próprias chaves de provedor. O FleetOps lê esses valores da configuração atual e apenas provedores configurados podem ser selecionados em Geral.",
       "configured": "Configurado",
       "notConfigured": "Não configurado",
       "configuredSection": "Configurados",
@@ -486,12 +486,12 @@
     },
     "observability": {
       "title": "Observabilidade",
-      "configured": "Credenciais de tracing estão disponíveis para o nanobot.",
-      "environment": "Defina LANGFUSE_SECRET_KEY e LANGFUSE_PUBLIC_KEY e reinicie o nanobot.",
+      "configured": "Credenciais de tracing estão disponíveis para o FleetOps.",
+      "environment": "Defina LANGFUSE_SECRET_KEY e LANGFUSE_PUBLIC_KEY e reinicie o FleetOps.",
       "enable": "Habilitar suporte a tracing"
     },
     "apps": {
-      "description": "Adicione ferramentas ao nanobot e mencione-as com @ na conversa.",
+      "description": "Adicione ferramentas ao FleetOps e mencione-as com @ na conversa.",
       "cliLabel": "App",
       "mcpLabel": "Integração",
       "channelLabel": "Canal",
@@ -506,21 +506,21 @@
       "featured": "Ferramentas",
       "loading": "Carregando Apps...",
       "empty": "Nenhuma ferramenta corresponde a esta visualização.",
-      "restartRequired": "Reinicie o nanobot para aplicar os apps e integrações atualizados."
+      "restartRequired": "Reinicie o FleetOps para aplicar os apps e integrações atualizados."
     },
     "channels": {
-      "description": "Conecte apps de chat, e-mail e WebUI ao nanobot.",
+      "description": "Conecte apps de chat, e-mail e WebUI ao FleetOps.",
       "caption": "{{enabled}} habilitados · {{total}} canais",
       "searchPlaceholder": "Buscar canais",
       "backToChannels": "Todos os canais",
       "catalog": "Canais",
       "loading": "Carregando Canais...",
       "empty": "Nenhum canal corresponde a este filtro.",
-      "restartRequired": "Reinicie o nanobot para aplicar o suporte de canais atualizado.",
+      "restartRequired": "Reinicie o FleetOps para aplicar o suporte de canais atualizado.",
       "requires": "Requer: {{requirements}}",
       "setUp": "Configurar",
       "setupGuide": "Guia de configuração",
-      "setupSummary": "Habilitar apenas ativa o suporte no nanobot. Adicione as credenciais da plataforma e reinicie o nanobot.",
+      "setupSummary": "Habilitar apenas ativa o suporte no FleetOps. Adicione as credenciais da plataforma e reinicie o FleetOps.",
       "configKeys": "Chaves de configuração",
       "enable": "Habilitar canal",
       "disable": "Desabilitar canal",
@@ -529,25 +529,11 @@
       "reconnect": "Reconectar",
       "feishuQrAlt": "QR code de conexão do Feishu",
       "feishuScanTitle": "Escaneie com o Feishu",
-      "feishuScanDescription": "Use o Feishu ou o Lark no seu celular para escanear este código. O nanobot concluirá a configuração automaticamente após a autorização.",
+      "feishuScanDescription": "Use o Feishu ou o Lark no seu celular para escanear este código. O FleetOps concluirá a configuração automaticamente após a autorização.",
       "feishuWaiting": "Aguardando autorização...",
       "feishuConnected": "Feishu está conectado.",
       "feishuConnectStopped": "Conexão interrompida.",
       "feishuConnecting": "Conectando..."
-    },
-    "nanobotFeatures": {
-      "enabled": "Habilitado",
-      "enable": "Habilitar",
-      "disable": "Desabilitar",
-      "ready": "Pronto",
-      "missingDependency": "Suporte ausente",
-      "installSupport": "Instalar suporte",
-      "installConfirmTitle": "Instalar suporte para {{name}}?",
-      "installConfirmDescription": "O nanobot adicionará o que {{name}} precisa e depois o ativará. Continuar?",
-      "installConfirmAction": "Instalar e habilitar",
-      "websocketRequired": "Necessário para a WebUI",
-      "channelDisabled": "Canal desabilitado",
-      "notEnabled": "Não habilitado"
     },
     "automations": {
       "filters": {
@@ -568,7 +554,7 @@
       "loading": "Carregando automações...",
       "noMatches": "Nenhuma automação corresponde a esta visualização.",
       "empty": "Nenhuma automação ainda.",
-      "emptyHint": "Crie uma de onde ela deve rodar para que o nanobot mantenha o contexto correto.",
+      "emptyHint": "Crie uma de onde ela deve rodar para que o FleetOps mantenha o contexto correto.",
       "oneShot": "Uma vez",
       "systemTask": "Automação gerenciada pelo sistema",
       "localTrigger": "Gatilho local",
@@ -829,7 +815,7 @@
       "imageQuickActions": {
         "icon": {
           "title": "Desenhar um ícone de app",
-          "prompt": "Gere um ícone de app 1:1 limpo para o nanobot: robô amigável, estilo vetorial simples, paleta suave em azul e branco, sem texto."
+          "prompt": "Gere um ícone de app 1:1 limpo para o FleetOps: robô amigável, estilo vetorial simples, paleta suave em azul e branco, sem texto."
         },
         "sticker": {
           "title": "Criar um sticker",
@@ -972,7 +958,7 @@
             "description": "Cancela o turno ativo do agente nesta conversa."
           },
           "restart": {
-            "title": "Reiniciar nanobot",
+            "title": "Reiniciar FleetOps",
             "description": "Reinicia o processo do bot no mesmo lugar."
           },
           "status": {
@@ -1125,7 +1111,7 @@
     "close": "Fechar pré-visualização de arquivo",
     "loading": "Carregando pré-visualização...",
     "failed": "Não foi possível pré-visualizar este arquivo.",
-    "routeMissing": "A pré-visualização de arquivo precisa do gateway mais recente. Reinicie o nanobot gateway e tente novamente.",
+    "routeMissing": "A pré-visualização de arquivo precisa do gateway mais recente. Reinicie o FleetOps gateway e tente novamente.",
     "resize": "Redimensionar pré-visualização de arquivo",
     "truncated": "A pré-visualização foi truncada porque este arquivo é grande."
   },
@@ -1143,9 +1129,9 @@
       "title": "Mensagem grande demais",
       "body": "O servidor rejeitou sua última mensagem porque ela excedeu o limite de tamanho. Remova algumas imagens ou tente arquivos menores e envie novamente."
     },
-    "workspaceScopeRejected": {
+    "projectSelectionRejected": {
       "title": "O workspace não foi alterado",
-      "body": "O nanobot manteve o workspace anterior porque o projeto ou modo de acesso solicitado foi rejeitado pelo gateway."
+      "body": "O FleetOps manteve o workspace anterior porque o projeto ou modo de acesso solicitado foi rejeitado pelo gateway."
     }
   },
   "workspace": {

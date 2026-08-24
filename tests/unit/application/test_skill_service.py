@@ -21,6 +21,7 @@ from fleetops.agents.fleetops.session_store import (
     SessionStatus,
 )
 from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
+from fleetops.domain.project import ProjectRecord, ProjectStatus
 
 
 def _archive(entries: dict[str, str | bytes]) -> bytes:
@@ -29,6 +30,17 @@ def _archive(entries: dict[str, str | bytes]) -> bytes:
         for path, content in entries.items():
             value.writestr(path, content)
     return output.getvalue()
+
+
+async def _project(
+    store: SQLiteSessionStore, *, project_id: str, actor_id: str, workspace_root: Path,
+) -> None:
+    now = datetime.now(timezone.utc)
+    await store.create_project(ProjectRecord(
+        project_id=project_id, actor_id=actor_id, display_name=workspace_root.name,
+        workspace_root=str(workspace_root.resolve()), status=ProjectStatus.ACTIVE,
+        revision=1, created_at=now, updated_at=now,
+    ))
 
 
 @pytest.mark.asyncio
@@ -183,7 +195,7 @@ async def test_skill_import_rejects_multiple_top_level_skill_roots_as_ambiguous(
 
 
 @pytest.mark.asyncio
-async def test_skill_project_enablements_replace_global_with_explicit_project_switches(tmp_path: Path) -> None:
+async def test_skill_enablements_save_global_and_project_switches_atomically(tmp_path: Path) -> None:
     store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
     await store.initialize()
     service = SkillService(store, root=tmp_path / "skills")
@@ -192,6 +204,8 @@ async def test_skill_project_enablements_replace_global_with_explicit_project_sw
     beta = tmp_path / "beta"
     alpha.mkdir()
     beta.mkdir()
+    await _project(store, project_id="p-alpha", actor_id="actor", workspace_root=alpha)
+    await _project(store, project_id="p-beta", actor_id="actor", workspace_root=beta)
 
     staged = await service.begin_import()
     await service.preflight_import(
@@ -202,38 +216,38 @@ async def test_skill_project_enablements_replace_global_with_explicit_project_sw
     )
     installed = await service.confirm_import(staged.import_id)
 
-    enablements = await service.replace_project_enablements(
+    enablements = await service.replace_enablements(
         installed["skill_id"],
-        workspace_roots=[str(alpha)],
-        expected_enablements=[],
+        global_enabled=False,
+        global_revision=0,
+        project_enablements=(("p-alpha", True, 0), ("p-beta", False, 0)),
         reason=None,
     )
-    assert {(item["scope_kind"], item["workspace_root"], item["enabled"]) for item in enablements} == {
-        ("global", None, False),
-        ("workspace", str(alpha.resolve()), True),
+    assert enablements[0] == {
+        "scope_kind": "global", "project_id": None, "enabled": False, "revision": 1,
     }
-    alpha_skill = (await service.list_skills(str(alpha)))[0]
-    beta_skill = (await service.list_skills(str(beta)))[0]
+    alpha_skill = (await service.list_skills("p-alpha"))[0]
+    beta_skill = (await service.list_skills("p-beta"))[0]
     assert alpha_skill["effective_enabled"] is True
     assert alpha_skill["enabled_project_count"] == 1
     assert beta_skill["effective_enabled"] is False
 
-    detail = await service.skill_detail(installed["skill_id"])
-    assert detail is not None
-    await service.replace_project_enablements(
+    await service.replace_enablements(
         installed["skill_id"],
-        workspace_roots=[str(beta)],
-        expected_enablements=detail["enablements"],
+        global_enabled=False,
+        global_revision=1,
+        project_enablements=(("p-alpha", False, 1), ("p-beta", True, 1)),
         reason=None,
     )
-    assert (await service.list_skills(str(alpha)))[0]["effective_enabled"] is False
-    assert (await service.list_skills(str(beta)))[0]["effective_enabled"] is True
+    assert (await service.list_skills("p-alpha"))[0]["effective_enabled"] is False
+    assert (await service.list_skills("p-beta"))[0]["effective_enabled"] is True
 
     with pytest.raises(SkillServiceError) as caught:
-        await service.replace_project_enablements(
+        await service.replace_enablements(
             installed["skill_id"],
-            workspace_roots=[],
-            expected_enablements=[],
+            global_enabled=False,
+            global_revision=2,
+            project_enablements=(("p-alpha", False, 2), ("p-beta", False, 0)),
             reason=None,
         )
     assert caught.value.code == "stale_revision"
@@ -247,6 +261,7 @@ async def test_skill_delete_requires_all_projects_disabled_and_removes_package_f
     await service.initialize()
     project = tmp_path / "project"
     project.mkdir()
+    await _project(store, project_id="p-delete", actor_id="actor", workspace_root=project)
 
     staged = await service.begin_import()
     await service.preflight_import(
@@ -257,19 +272,25 @@ async def test_skill_delete_requires_all_projects_disabled_and_removes_package_f
     )
     installed = await service.confirm_import(staged.import_id)
     skill_id = installed["skill_id"]
-    await service.set_enablement(
-        skill_id, scope_kind="workspace", workspace_root=str(project), enabled=True,
-        expected_revision=0, reason=None,
+    await service.replace_enablements(
+        skill_id,
+        global_enabled=False,
+        global_revision=0,
+        project_enablements=(("p-delete", True, 0),),
+        reason=None,
     )
     with pytest.raises(SkillServiceError, match="关闭所有项目") as caught:
         await service.delete(skill_id, expected_revision=installed["revision"])
     assert caught.value.code == "skill_enabled"
 
-    detail = await service.skill_detail(skill_id, str(project))
+    detail = await service.skill_detail(skill_id, "p-delete")
     assert detail is not None
-    await service.set_enablement(
-        skill_id, scope_kind="workspace", workspace_root=str(project), enabled=False,
-        expected_revision=detail["enablements"][0]["revision"], reason=None,
+    await service.replace_enablements(
+        skill_id,
+        global_enabled=False,
+        global_revision=next(item["revision"] for item in detail["enablements"] if item["scope_kind"] == "global"),
+        project_enablements=(("p-delete", False, next(item["revision"] for item in detail["enablements"] if item["project_id"] == "p-delete")),),
+        reason=None,
     )
     package_dir = service.root / "packages" / installed["content_sha256"]
     assert package_dir.is_dir()
@@ -307,15 +328,15 @@ async def test_run_snapshot_is_frozen_and_read_skill_checks_content_integrity(tm
     )
     installed = await service.confirm_import(staged.import_id)
     skill_id = installed["skill_id"]
-    await service.set_enablement(
+    await service.replace_enablements(
         skill_id,
-        scope_kind="global",
-        workspace_root=None,
-        enabled=True,
-        expected_revision=0,
+        global_enabled=True,
+        global_revision=0,
+        project_enablements=(),
         reason=None,
     )
     now = datetime.now(timezone.utc)
+    await _project(store, project_id="p-skill", actor_id="actor", workspace_root=tmp_path)
     await store.create_session(SessionRecord(
         session_id="s-skill", actor_id="actor", environment_id="demo",
         agent_id="fleetops", agent_version="v1", workflow_id="workflow",
@@ -325,6 +346,7 @@ async def test_run_snapshot_is_frozen_and_read_skill_checks_content_integrity(tm
         workspace_root=str(tmp_path), machine_scope=(), scope_revision=1,
         config_revision=1, revision=1, created_at=now, updated_at=now,
         expires_at=now + timedelta(hours=1),
+        project_id="p-skill",
     ))
     run = RunRecord(
         run_id="r-skill", session_id="s-skill", trigger="user_message",
@@ -340,7 +362,7 @@ async def test_run_snapshot_is_frozen_and_read_skill_checks_content_integrity(tm
     )
     assert await store.claim_run_with_skill_snapshot(
         run, expected_session_revision=1, user_message=message,
-        workspace_root=str(tmp_path), selected_skill_ids=(skill_id,),
+        project_id="p-skill", selected_skill_ids=(skill_id,), actor_id="actor",
     )
     snapshot = await service.catalog_for_run("r-skill")
     assert snapshot[0].selected_by_user

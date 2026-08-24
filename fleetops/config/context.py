@@ -17,6 +17,7 @@ class ContextSettings(BaseSettings):
     max_packet_bytes: int = Field(default=16 * 1024, gt=256)
     max_packet_chars: int = Field(default=16 * 1024, gt=256)
     compaction_auto: bool = True
+    compaction_trigger_percent: int = Field(default=80, ge=1, le=100)
     compaction_buffer_tokens: int = Field(default=1024, ge=0)
     compaction_output_tokens: int = Field(default=4096, gt=0)
     preserve_recent_min_tokens: int = Field(default=2000, gt=0)

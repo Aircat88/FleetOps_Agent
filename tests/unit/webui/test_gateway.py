@@ -25,6 +25,7 @@ from fleetops.llm.types import (
     TokenUsage,
 )
 from fleetops.testing.fake_llm import FakeLLM, response_events
+from tests.fixtures.projects import create_project
 from fleetops.webui.app import create_webui_app
 from fleetops.webui.auth import WebUITokenManager
 from fleetops.webui.event_hub import SessionEventHub
@@ -73,7 +74,7 @@ class _ToolThenCompletionLLM:
     """Emits one governed Tool call, then resolves the follow-up to completion."""
 
     model_id = "fake-model"
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
 
     def __init__(self, call: LLMToolCall, answer: str) -> None:
         self.call = call
@@ -164,17 +165,63 @@ def _collect_frames(socket, predicate, limit: int = 200) -> tuple[dict[str, obje
     raise AssertionError("WebSocket frame predicate was not satisfied")
 
 
+def _create_project(client: TestClient, token: str, name: str = "Test project") -> str:
+    response = client.post(
+        "/api/projects",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "display_name": name,
+            "workspace_root": str(client.app.state.gateway.application.default_workspace_root),
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["project_id"]
+
+
+def test_project_delete_removes_local_sessions_without_touching_workspace_files(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        project_id = _create_project(client, bootstrap["token"])
+        project = next(item for item in client.get("/api/projects", headers=headers).json()["projects"] if item["project_id"] == project_id)
+        marker = application.default_workspace_root / "keep-me.txt"
+        marker.write_text("source data", encoding="utf-8")
+        created = client.post(
+            f"/api/projects/{project_id}/sessions", headers=headers,
+            json={"mode": "approval_required"},
+        )
+        assert created.status_code == 201, created.text
+
+        deleted = client.request(
+            "DELETE", f"/api/projects/{project_id}", headers=headers,
+            json={"expected_revision": project["revision"]},
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted_session_count"] == 1
+        assert client.get("/api/projects", headers=headers).json() == {"projects": []}
+        assert client.get("/api/sessions", headers=headers).json() == {"sessions": []}
+        assert marker.read_text(encoding="utf-8") == "source data"
+
+
 @pytest.mark.asyncio
 async def test_application_events_reach_session_hub(tmp_path) -> None:
     hub = SessionEventHub()
     application = build_fleetops_application(
-        FakeLLM((_completion("ready"),), model_id="fake-model", capabilities=ModelCapabilities(True, False, True, None)),
+        FakeLLM((_completion("ready"),), model_id="fake-model", capabilities=ModelCapabilities(True, False, True, 128_000)),
         application_settings=_settings(tmp_path),
         product_event_sink=hub,
     )
     await application.start()
     try:
-        metadata = await application.sessions.create_session(environment_id="demo", actor_id="fleetops-webui")
+        project = await create_project(application, actor_id="fleetops-webui")
+        metadata = await application.sessions.create_session(
+            environment_id="demo", actor_id="fleetops-webui", project_id=project.project_id,
+        )
         subscription = hub.subscribe(metadata.session_id)
         task = asyncio.create_task(application.sessions.submit_message(session_id=metadata.session_id, user_input="hello", actor_id="fleetops-webui", expected_revision=metadata.revision))
         event = await asyncio.wait_for(subscription.queue.get(), timeout=2)
@@ -195,7 +242,7 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
         FakeLLM(
             (_completion("FleetOps is ready."),),
             model_id="fake-model",
-            capabilities=ModelCapabilities(True, False, True, None),
+            capabilities=ModelCapabilities(True, False, True, 128_000),
         ),
         application_settings=_settings(tmp_path),
         product_event_sink=hub,
@@ -223,9 +270,10 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
         }
         headers = {"Authorization": f"Bearer {bootstrap['token']}"}
         assert client.get("/api/sessions", headers=headers).json() == {"sessions": []}
+        project_id = _create_project(client, bootstrap["token"])
 
         with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project_id})
             attached = socket.receive_json()
             assert attached["type"] == "attached"
             session = attached["session"]
@@ -269,7 +317,7 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
 
 def test_websocket_session_model_profile_can_change_while_idle(tmp_path) -> None:
     hub = SessionEventHub()
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
     primary = FakeLLM((), model_id="model-a", capabilities=capabilities)
     secondary = FakeLLM((), model_id="model-b", capabilities=capabilities)
     application = build_fleetops_application(
@@ -290,10 +338,11 @@ def test_websocket_session_model_profile_can_change_while_idle(tmp_path) -> None
         assert [item["provider_id"] for item in bootstrap["model_profiles"]] == [
             "provider-a", "provider-b"
         ]
+        project_id = _create_project(client, bootstrap["token"])
         with client.websocket_connect(
             f"{bootstrap['ws_path']}?token={bootstrap['token']}"
         ) as socket:
-            socket.send_json({"type": "new_chat", "model_id": "model-b"})
+            socket.send_json({"type": "new_chat", "project_id": project_id, "model_id": "model-b"})
             attached = socket.receive_json()
             assert attached["session"]["model_id"] == "model-b"
             socket.send_json({
@@ -309,7 +358,7 @@ def test_websocket_session_model_profile_can_change_while_idle(tmp_path) -> None
 
 def test_websocket_expired_history_reactivates_when_model_changes_before_message(tmp_path) -> None:
     hub = SessionEventHub()
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
     primary = FakeLLM((), model_id="model-a", capabilities=capabilities)
     secondary = FakeLLM(
         (_completion("continued with model b"),),
@@ -331,10 +380,11 @@ def test_websocket_expired_history_reactivates_when_model_changes_before_message
 
     with TestClient(app) as client:
         bootstrap = client.get("/webui/bootstrap").json()
+        project_id = _create_project(client, bootstrap["token"])
         with client.websocket_connect(
             f"{bootstrap['ws_path']}?token={bootstrap['token']}"
         ) as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project_id})
             session = socket.receive_json()["session"]
 
         with sqlite3.connect(settings.session_db_path) as connection:
@@ -387,10 +437,11 @@ def test_closed_session_is_omitted_from_session_list(tmp_path) -> None:
     with TestClient(app) as client:
         bootstrap = client.get("/webui/bootstrap").json()
         headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        project_id = _create_project(client, bootstrap["token"])
         with client.websocket_connect(
             f"{bootstrap['ws_path']}?token={bootstrap['token']}"
         ) as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project_id})
             session = socket.receive_json()["session"]
 
         closed = client.post(
@@ -475,7 +526,7 @@ def test_websocket_commands_require_an_attached_session(tmp_path) -> None:
             assert socket.receive_json()["error"]["code"] == "invalid_frame"
             socket.send_json(
                 {
-                    "type": "set_workspace_scope",
+                    "type": "set_session_controls",
                     "session_id": "not-attached",
                     "revision": 1,
                     "mode": "full_auto",
@@ -491,7 +542,7 @@ def test_websocket_stop_cancels_an_active_run(tmp_path) -> None:
         FakeLLM(
             (_completion("later"),),
             model_id="fake-model",
-            capabilities=ModelCapabilities(True, False, True, None),
+            capabilities=ModelCapabilities(True, False, True, 128_000),
             gate=gate,
         ),
         application_settings=_settings(tmp_path),
@@ -501,8 +552,9 @@ def test_websocket_stop_cancels_an_active_run(tmp_path) -> None:
 
     with TestClient(app) as client:
         bootstrap = client.get("/webui/bootstrap").json()
+        project_id = _create_project(client, bootstrap["token"])
         with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project_id})
             session = socket.receive_json()["session"]
             socket.send_json(
                 {
@@ -538,8 +590,9 @@ def test_websocket_approval_uses_prepared_action_and_resumes(tmp_path) -> None:
     with TestClient(app) as client:
         bootstrap = client.get("/webui/bootstrap").json()
         headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        project_id = _create_project(client, bootstrap["token"])
         with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project_id})
             attached = socket.receive_json()
             session = attached["session"]
             socket.send_json(
@@ -603,7 +656,7 @@ def test_websocket_approval_uses_prepared_action_and_resumes(tmp_path) -> None:
         assert "storage_key" not in completed_tool["tool_summary"]["artifacts"][0]
 
 
-def test_websocket_user_input_resumes_and_workspace_scope_updates(tmp_path) -> None:
+def test_websocket_user_input_resumes_and_session_controls_update(tmp_path) -> None:
     hub = SessionEventHub()
     application = build_fleetops_application(
         _user_input_llm(),
@@ -611,14 +664,12 @@ def test_websocket_user_input_resumes_and_workspace_scope_updates(tmp_path) -> N
         product_event_sink=hub,
     )
     app = create_webui_app(application, event_hub=hub)
-    other_workspace = tmp_path / "other-workspace"
-    other_workspace.mkdir()
-
     with TestClient(app) as client:
         bootstrap = client.get("/webui/bootstrap").json()
         headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        project_id = _create_project(client, bootstrap["token"])
         with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project_id})
             attached = socket.receive_json()
             session = attached["session"]
             socket.send_json(
@@ -665,10 +716,9 @@ def test_websocket_user_input_resumes_and_workspace_scope_updates(tmp_path) -> N
 
             socket.send_json(
                 {
-                    "type": "set_workspace_scope",
+                    "type": "set_session_controls",
                     "session_id": session["session_id"],
                     "revision": latest_session["revision"],
-                    "workspace_root": str(other_workspace),
                     "mode": "full_auto",
                 }
             )
@@ -676,7 +726,7 @@ def test_websocket_user_input_resumes_and_workspace_scope_updates(tmp_path) -> N
                 socket, lambda frame: frame["type"] == "session_updated"
             )[-1]
             assert updated["session"]["mode"] == "full_auto"
-            assert updated["session"]["workspace_root"] == str(other_workspace)
+            assert updated["session"]["workspace_root"] == session["workspace_root"]
 
         thread = client.get(
             f"/api/sessions/{session['session_id']}/webui-thread", headers=headers
@@ -696,7 +746,7 @@ def test_websocket_manual_compaction_reports_when_history_is_too_short(tmp_path)
     hub = SessionEventHub()
     application = build_fleetops_application(
         FakeLLM(
-            (), capabilities=ModelCapabilities(True, False, True, None)
+            (), capabilities=ModelCapabilities(True, False, True, 128_000)
         ),
         application_settings=_settings(tmp_path),
         product_event_sink=hub,
@@ -705,10 +755,11 @@ def test_websocket_manual_compaction_reports_when_history_is_too_short(tmp_path)
 
     with TestClient(app) as client:
         bootstrap = client.get("/webui/bootstrap").json()
+        project_id = _create_project(client, bootstrap["token"])
         with client.websocket_connect(
             f"{bootstrap['ws_path']}?token={bootstrap['token']}"
         ) as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project_id})
             attached = socket.receive_json()
             session = attached["session"]
             socket.send_json({
@@ -786,10 +837,16 @@ def test_skill_routes_use_preview_confirm_and_enablement_facts(tmp_path) -> None
         )
         assert installed.status_code == 200
         skill = installed.json()
+        project_id = _create_project(client, bootstrap["token"])
         enabled = client.post(
-            f"/api/skills/{skill['skill_id']}/enable",
+            f"/api/skills/{skill['skill_id']}/enablement",
             headers={"Authorization": headers["Authorization"]},
-            json={"scope_kind": "global", "expected_revision": 0},
+            json={
+                "global_enablement": {"enabled": True, "revision": 0},
+                "project_enablements": [
+                    {"project_id": project_id, "enabled": True, "revision": 0},
+                ],
+            },
         )
         assert enabled.status_code == 200
         catalog = client.get("/api/skills", headers={"Authorization": headers["Authorization"]}).json()["skills"]
@@ -800,22 +857,21 @@ def test_skill_routes_use_preview_confirm_and_enablement_facts(tmp_path) -> None
             f"/api/skills/{skill['skill_id']}", headers={"Authorization": headers["Authorization"]}
         ).json()
         project_enabled = client.post(
-            f"/api/skills/{skill['skill_id']}/project-enablement",
+            f"/api/skills/{skill['skill_id']}/enablement",
             headers={"Authorization": headers["Authorization"]},
             json={
-                "workspace_roots": [str(tmp_path)],
-                "expected_enablements": [
-                    {key: item[key] for key in ("scope_kind", "workspace_root", "revision")}
-                    for item in detail["enablements"]
+                "global_enablement": {"enabled": True, "revision": 1},
+                "project_enablements": [
+                    {"project_id": project_id, "enabled": False, "revision": 1},
                 ],
             },
         )
         assert project_enabled.status_code == 200
         project_catalog = client.get(
-            f"/api/skills?workspace_root={tmp_path}", headers={"Authorization": headers["Authorization"]}
+            f"/api/skills?project_id={project_id}", headers={"Authorization": headers["Authorization"]}
         ).json()["skills"]
-        assert project_catalog[0]["effective_enabled"] is True
-        assert project_catalog[0]["enabled_project_count"] == 1
+        assert project_catalog[0]["effective_enabled"] is False
+        assert project_catalog[0]["effective_scope_kind"] == "project"
 
         blocked_delete = client.post(
             f"/api/skills/{skill['skill_id']}/delete",
@@ -825,21 +881,17 @@ def test_skill_routes_use_preview_confirm_and_enablement_facts(tmp_path) -> None
         assert blocked_delete.status_code == 409
         assert blocked_delete.json()["error"]["code"] == "skill_enabled"
 
-        detail = client.get(
-            f"/api/skills/{skill['skill_id']}", headers={"Authorization": headers["Authorization"]}
-        ).json()
-        disabled = client.post(
-            f"/api/skills/{skill['skill_id']}/project-enablement",
+        global_disabled = client.post(
+            f"/api/skills/{skill['skill_id']}/enablement",
             headers={"Authorization": headers["Authorization"]},
             json={
-                "workspace_roots": [],
-                "expected_enablements": [
-                    {key: item[key] for key in ("scope_kind", "workspace_root", "revision")}
-                    for item in detail["enablements"]
+                "global_enablement": {"enabled": False, "revision": 2},
+                "project_enablements": [
+                    {"project_id": project_id, "enabled": False, "revision": 2},
                 ],
             },
         )
-        assert disabled.status_code == 200
+        assert global_disabled.status_code == 200
         deleted = client.post(
             f"/api/skills/{skill['skill_id']}/delete",
             headers={"Authorization": headers["Authorization"]},
@@ -858,7 +910,7 @@ def test_expired_session_remains_in_sidebar_and_reopens_safely_on_next_message(t
     application = build_fleetops_application(
         FakeLLM(
             (_completion("continued safely"),),
-            capabilities=ModelCapabilities(True, False, True, None),
+            capabilities=ModelCapabilities(True, False, True, 128_000),
         ),
         application_settings=settings,
         product_event_sink=hub,
@@ -868,10 +920,11 @@ def test_expired_session_remains_in_sidebar_and_reopens_safely_on_next_message(t
     with TestClient(app) as client:
         bootstrap = client.get("/webui/bootstrap").json()
         headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        project_id = _create_project(client, bootstrap["token"])
         with client.websocket_connect(
             f"{bootstrap['ws_path']}?token={bootstrap['token']}"
         ) as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project_id})
             source = socket.receive_json()["session"]
 
         with sqlite3.connect(settings.session_db_path) as connection:

@@ -29,7 +29,12 @@ from fleetops.application.services.policy_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
 from fleetops.application.services.skill_service import SkillService
 from fleetops.application.services.local_process_service import LocalExecutionService
-from fleetops.bootstrap.runtime import RuntimeBundle, build_runtime, new_run_context
+from fleetops.bootstrap.runtime import (
+    BootstrapConfigurationError,
+    RuntimeBundle,
+    build_runtime,
+    new_run_context,
+)
 from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.application import EnvironmentProfile, FleetOpsSettings
 from fleetops.config.application import SkillSettings
@@ -60,6 +65,15 @@ from fleetops.config.llm import LLMProfile
 from fleetops.security.redaction import SecretRedactor
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
+from fleetops.plugins.catalog import PluginCatalog
+from fleetops.plugins.registry import PluginRegistry
+from fleetops.plugins.audit import AuditPluginLifecycleObserver
+from fleetops.config.plugins import load_plugin_settings
+from fleetops.application.services.project_service import ProjectService
+from fleetops.domain.project import ProjectAccessContext
+from fleetops.agents.fleetops.agent_loop import completion_tool_spec
+from fleetops.agents.fleetops.prompts import SYSTEM_PROMPT
+from fleetops.llm.types import LLMMessage, LLMRole
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,14 +96,25 @@ class FleetOpsApplication:
     default_workspace_root: Path
     model_profiles: tuple[LLMProfile, ...] = ()
     attachments: AttachmentService | None = None
+    plugin_registry: PluginRegistry | None = None
+    projects: ProjectService | None = None
 
     async def start(self) -> None:
-        await self.session_store.initialize()
-        if self.attachments is not None:
-            await self.attachments.expire_staged()
-        await self.skills.initialize()
-        await self.session_store.recover_orphaned_runs()
-        await self.session_expiry.start()
+        try:
+            await self.session_store.initialize()
+            if self.attachments is not None:
+                await self.attachments.expire_staged()
+            await self.skills.initialize()
+            if self.plugin_registry is not None:
+                await self.plugin_registry.initialize()
+            await self.session_store.recover_orphaned_runs()
+            await self.session_expiry.start()
+        except BaseException:
+            try:
+                await self.close()
+            except BaseException:
+                pass
+            raise
 
     async def close(self) -> None:
         await self.sessions.stop_accepting()
@@ -97,6 +122,8 @@ class FleetOpsApplication:
         await self.sessions.cancel_active_runs()
         remaining_audit_issues = ()
         try:
+            if self.plugin_registry is not None:
+                await self.plugin_registry.close()
             await self.local_execution.cleanup_all()
             remaining_audit_issues = await self.local_execution.health_issues()
             for _ in range(3):
@@ -127,6 +154,8 @@ def build_fleetops_application(
     runtime_event_sink: EventSink | None = None,
     session_run_observer: SessionRunObserver | None = None,
     environment_id: str | None = None,
+    plugin_catalog: PluginCatalog | None = None,
+    plugin_configs: dict[str, object] | None = None,
 ) -> FleetOpsApplication:
     runtime_config = runtime_settings or RuntimeSettings()
     context_config = context_settings or ContextSettings()
@@ -216,7 +245,26 @@ def build_fleetops_application(
         task_records=session_store,
         skills=skills,
     )
-    registry = ToolLoader().load(agent_config.tools, tool_deps)
+    plugin_settings = load_plugin_settings(app_config.plugin_config_path)
+    configured_plugins = (
+        plugin_configs
+        if plugin_configs is not None
+        else {item.plugin_id: item.config for item in plugin_settings.plugins}
+    )
+    plugin_registry = PluginRegistry(
+        plugin_catalog or PluginCatalog(),
+        configs=configured_plugins,
+        data_root=app_config.app_data_root / "plugins",
+        lifecycle_observer=AuditPluginLifecycleObserver(audit),
+    )
+    plugin_registry.configure().freeze()
+    registry = ToolLoader().load(
+        agent_config.tools, tool_deps,
+        plugin_tools=plugin_registry.tool_contributions,
+        plugin_resolution_hashes={
+            item.plugin_id: item.resolution_hash for item in plugin_registry.snapshots
+        },
+    )
     if any(not item.read_only for item in registry.snapshot().definitions):
         if not policy_config.has_write_approval_rule:
             raise ValueError("Write Tool requires an approval-required policy rule")
@@ -239,16 +287,32 @@ def build_fleetops_application(
         tool_call_transitions=session_store,
         persistence=session_store,
         llm_clients=llm_clients,
+        plugin_snapshots=tuple(item.as_dict() for item in plugin_registry.snapshots),
+        plugin_instructions=tuple(
+            {
+                "plugin_id": plugin_id,
+                "id": instruction.instruction_id,
+                "text": instruction.text,
+                "tool_names": instruction.tool_names,
+            }
+            for plugin_id, instruction in plugin_registry.instructions
+        ),
+        plugin_availability=plugin_registry,
     )
     agent = FleetOpsAgent.create(
         runtime=runtime.runtime,
         tools=runtime.tools,
-        tool_names=agent_config.tools,
+        tool_names=runtime.toolset.names,
         tool_registry=registry,
         assembler=FleetOpsContextAssembler(context_config),
         run_audit=RunAuditService(audit),
         session_store=session_store,
         skills=skills,
+    )
+    _validate_fixed_context_capacity(
+        assembler=agent.loop.assembler,
+        registry=registry,
+        runtime=runtime,
     )
     event_sink: EventSink = (
         BestEffortEventSink(JsonlEventSink(app_config.trace_path))
@@ -268,9 +332,11 @@ def build_fleetops_application(
             workflow_version=WORKFLOW_VERSION,
             environment_id=environment_id,
             model_id=runtime.model_id,
-            tool_names=runtime.toolset.names,
+            tool_snapshot=runtime.toolset.contracts,
             prompt_version=PROMPT_VERSION,
             policy_version=runtime.policy_version,
+            plugin_snapshot=runtime.plugin_snapshots,
+            plugin_instructions=runtime.plugin_instructions,
         )
 
     def context_factory(
@@ -279,6 +345,7 @@ def build_fleetops_application(
         session_id: str,
         session_revision: int,
         run_id: str,
+        project_access: ProjectAccessContext,
     ) -> RunContext:
         run_sink = event_sink
         if product_event_sink is not None:
@@ -296,6 +363,7 @@ def build_fleetops_application(
             run_id=run_id,
             session_id=session_id,
             session_revision=session_revision,
+            project_access=project_access,
         )
 
     active_runs = ActiveRunRegistry()
@@ -345,6 +413,12 @@ def build_fleetops_application(
         skills=skills,
         default_workspace_root=default_workspace_root,
         model_profiles=safe_profiles,
+        plugin_registry=plugin_registry,
+        projects=ProjectService(
+            session_store,
+            artifacts=artifacts,
+            sweep_attachment_blobs=attachments.sweep_blobs,
+        ),
     )
 
 
@@ -362,3 +436,59 @@ def new_fleetops_context(
         application.event_sink,
         run_id=run_id,
     )
+
+
+def _validate_fixed_context_capacity(
+    *,
+    assembler: FleetOpsContextAssembler,
+    registry,
+    runtime,
+) -> None:
+    """Reject a deployment whose static request prefix cannot fit a Tool model."""
+
+    contributions: list[tuple[str, str, int]] = [
+        (
+            "fleetops.core",
+            "system_prompt",
+            assembler.fixed_input_tokens(
+                (LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT),), ()
+            ),
+        ),
+        (
+            "fleetops.core",
+            "completion_tool",
+            assembler.fixed_input_tokens((), (completion_tool_spec(),)),
+        ),
+    ]
+    for registration in registry.snapshot().registrations:
+        contributions.append((
+            registration.owner_plugin_id,
+            f"tool:{registration.definition.name}",
+            assembler.fixed_input_tokens((), (registration.definition.to_llm_spec(),)),
+        ))
+    for instruction in runtime.plugin_instructions:
+        contributions.append((
+            str(instruction["plugin_id"]),
+            f"instruction:{instruction['id']}",
+            assembler.fixed_input_tokens(
+                (LLMMessage(role=LLMRole.SYSTEM, content=str(instruction["text"])),), ()
+            ),
+        ))
+    fixed_tokens = sum(item[2] for item in contributions)
+    contribution_summary = ", ".join(
+        f"{owner}/{component}={tokens}"
+        for owner, component, tokens in sorted(contributions)
+    )
+    for model_id in runtime.model_ids:
+        capabilities = runtime.runtime.llm_for(model_id).capabilities
+        if not capabilities.tool_calling:
+            continue
+        usable_tokens = assembler.usable_input_tokens(
+            context_window_tokens=capabilities.context_window_tokens,
+        )
+        if fixed_tokens >= usable_tokens:
+            raise BootstrapConfigurationError(
+                "Fixed LLM context exceeds usable input budget for "
+                f"{model_id}: fixed={fixed_tokens}, usable={usable_tokens}; "
+                f"contributors: {contribution_summary}"
+            )

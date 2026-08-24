@@ -123,6 +123,7 @@ describe("FleetOps browser adapter", () => {
         },
       });
       if (path === "/api/sessions") return response({ sessions: [session()] });
+      if (path === "/api/projects") return response({ projects: [] });
       if (path === "/api/workspaces") return response({
         default_workspace_root: "D:/workspace",
         machines: [],
@@ -216,6 +217,7 @@ describe("FleetOps browser adapter", () => {
         status: 500,
         text: async () => "Internal Server Error",
       } as Response;
+      if (path === "/api/projects") return response({ projects: [] });
       if (path === "/api/workspaces") return response({ machines: [], controls: {} });
       if (path === "/api/settings") return response({});
       if (path === "/api/commands") return response({ commands: [] });
@@ -299,7 +301,7 @@ describe("FleetOps browser adapter", () => {
     unmount();
   });
 
-  it("refreshes and retries a stale workspace scope mutation exactly once", async () => {
+  it("refreshes and retries a stale Session controls mutation exactly once", async () => {
     const { result, unmount } = renderHook(() => useFleetOps());
     await waitFor(() => expect(result.current.connection).toBe("connected"));
     const socket = MockWebSocket.instances[0];
@@ -310,7 +312,7 @@ describe("FleetOps browser adapter", () => {
 
     act(() => result.current.setScope({ mode: "full_auto" }));
     expect(JSON.parse(socket.sent.at(-1) || "{}")).toMatchObject({
-      type: "set_workspace_scope",
+      type: "set_session_controls",
       session_id: "session-one",
       revision: 2,
       mode: "full_auto",
@@ -332,7 +334,7 @@ describe("FleetOps browser adapter", () => {
     await waitFor(() => {
       const scopeFrames = socket.sent
         .map((value) => JSON.parse(value) as Record<string, unknown>)
-        .filter((frame) => frame.type === "set_workspace_scope");
+        .filter((frame) => frame.type === "set_session_controls");
       expect(scopeFrames).toHaveLength(2);
       expect(scopeFrames[1]).toMatchObject({
         session_id: "session-one",
@@ -348,7 +350,7 @@ describe("FleetOps browser adapter", () => {
     }));
     expect(result.current.activeSession).toMatchObject({ revision: 4, mode: "full_auto" });
     expect(socket.sent.map((value) => JSON.parse(value) as Record<string, unknown>)
-      .filter((frame) => frame.type === "set_workspace_scope")).toHaveLength(2);
+      .filter((frame) => frame.type === "set_session_controls")).toHaveLength(2);
     unmount();
   });
 });

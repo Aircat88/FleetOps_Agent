@@ -9,16 +9,12 @@ import {
 } from "react";
 
 type Theme = "light" | "dark";
-const STORAGE_KEY = "nanobot-webui.theme";
+const STORAGE_KEY = "fleetops-webui.theme";
 const ThemeContext = createContext<Theme>("light");
 
 function readStored(): Theme | null {
   try {
-    const legacy = localStorage.getItem("fleetops-webui.theme");
-    const v = localStorage.getItem(STORAGE_KEY) ?? legacy;
-    if (!localStorage.getItem(STORAGE_KEY) && (legacy === "light" || legacy === "dark")) {
-      localStorage.setItem(STORAGE_KEY, legacy);
-    }
+    const v = localStorage.getItem(STORAGE_KEY);
     return v === "light" || v === "dark" ? v : null;
   } catch {
     return null;

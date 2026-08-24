@@ -9,8 +9,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from fleetops.agents.fleetops.session_schemas import SessionErrorCode, SessionServiceError
-from fleetops.agents.fleetops.session_store import SessionStatus
+from fleetops.agents.fleetops.session_store import SessionStatus, SessionMode
 from fleetops.application.services.skill_service import SkillServiceError
+from fleetops.application.services.project_service import ProjectServiceError
 from fleetops.infrastructure.attachments.service import AttachmentError
 from fleetops.webui.auth import bearer_token, is_local_origin
 from fleetops.webui.projections import session_display_payload, thread_payload
@@ -61,7 +62,11 @@ def _skill_error(exc: SkillServiceError) -> JSONResponse:
 
 
 async def health(_request: Request) -> JSONResponse:
-    return _json({"status": "ok", "service": "fleetops-webui"})
+    gateway = _request.app.state.gateway
+    registry = gateway.application.plugin_registry
+    values = await registry.health() if registry is not None else ()
+    status = "ok" if all(item.status in {"ready", "degraded", "stopped"} for _, item in values) else "degraded"
+    return _json({"status": status, "service": "fleetops-webui"})
 
 
 async def bootstrap(request: Request) -> JSONResponse:
@@ -74,8 +79,15 @@ async def bootstrap(request: Request) -> JSONResponse:
     model_capabilities = gateway.application.runtime.model_capabilities
     capabilities = {
         **WEBUI_CAPABILITIES,
+        "attachments": model_capabilities.attachments,
         "model_selection": len(profiles) > 1,
     }
+    plugin_registry = gateway.application.plugin_registry
+    if plugin_registry is not None:
+        await plugin_registry.health()
+        plugins = [item.as_dict() for item in plugin_registry.inventory()]
+    else:
+        plugins = []
     return _json(
         {
             "token": issued.value,
@@ -94,6 +106,7 @@ async def bootstrap(request: Request) -> JSONResponse:
                 "staging_ttl_seconds": gateway.application.attachments.settings.staging_ttl_seconds,
             },
             "capabilities": capabilities,
+            "plugins": plugins,
             "model_capabilities": {
                 "attachments": model_capabilities.attachments,
                 "input": model_capabilities.input,
@@ -110,6 +123,10 @@ async def sessions(request: Request) -> JSONResponse:
         return _reject_auth()
     gateway = request.app.state.gateway
     values = await gateway.application.sessions.list_sessions(actor_id=gateway.actor_id)
+    projects_by_id = {
+        item.project_id: item
+        for item in await gateway.application.session_store.list_projects(gateway.actor_id)
+    }
     results = []
     for item in values:
         if item.status is SessionStatus.CLOSED:
@@ -127,7 +144,15 @@ async def sessions(request: Request) -> JSONResponse:
             if exc.code is SessionErrorCode.CLOSED:
                 continue
             raise
-    return _json({"sessions": [session_display_payload(item) for item in results]})
+    payloads = []
+    for item in results:
+        payload = session_display_payload(item)
+        project = projects_by_id.get(item.metadata.project_id)
+        if project is not None:
+            payload["project_display_name"] = project.display_name
+            payload["project_status"] = project.status.value
+        payloads.append(payload)
+    return _json({"sessions": payloads})
 
 
 async def thread(request: Request) -> JSONResponse:
@@ -152,7 +177,14 @@ async def thread(request: Request) -> JSONResponse:
         )
     except SessionServiceError as exc:
         return _service_error(exc)
-    return _json(thread_payload(result, limit=limit, before=before))
+    payload = thread_payload(result, limit=limit, before=before)
+    project_id = result.metadata.project_id
+    if project_id:
+        project = await gateway.application.session_store.get_project(project_id)
+        if project is not None and project.actor_id == gateway.actor_id:
+            payload["session"]["project_display_name"] = project.display_name
+            payload["session"]["project_status"] = project.status.value
+    return _json(payload)
 
 
 async def close_session(request: Request) -> JSONResponse:
@@ -193,12 +225,105 @@ async def workspaces(request: Request) -> JSONResponse:
     )
 
 
+async def projects(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = request.app.state.gateway.application.projects
+    if service is None:
+        return _json({"projects": []})
+    values = await service.list_projects(actor_id=request.app.state.gateway.actor_id)
+    return _json({"projects": [_project_payload(item) for item in values]})
+
+
+async def project_mutation(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = request.app.state.gateway.application.projects
+    if service is None:
+        return _json({"error": {"code": "unavailable", "message": "Projects are unavailable"}}, 503)
+    try:
+        body = await request.json()
+        actor_id = request.app.state.gateway.actor_id
+        project_id = request.path_params.get("project_id")
+        if request.method == "POST" and project_id is None:
+            result = await service.create_project(
+                actor_id=actor_id,
+                display_name=str(body.get("display_name", "")),
+                workspace_root=str(body.get("workspace_root", "")),
+            )
+        elif request.method == "PATCH" and project_id is not None:
+            revision = int(body.get("expected_revision", 0))
+            if "archived" in body:
+                result = await service.set_archived(
+                    project_id=project_id, actor_id=actor_id,
+                    archived=bool(body["archived"]), expected_revision=revision,
+                )
+            else:
+                result = await service.rename_project(
+                    project_id=project_id, actor_id=actor_id,
+                    display_name=str(body.get("display_name", "")), expected_revision=revision,
+                )
+        elif request.method == "DELETE" and project_id is not None:
+            result = await service.delete_project(
+                project_id=project_id,
+                actor_id=actor_id,
+                expected_revision=int(body.get("expected_revision", 0)),
+            )
+            return _json({
+                "deleted": True,
+                "project_id": result.project_id,
+                "deleted_session_count": len(result.deleted_session_ids),
+            })
+        else:
+            return _json({"error": {"code": "invalid_request", "message": "Invalid project request"}}, 422)
+    except ProjectServiceError as exc:
+        status = 404 if exc.code == "project_not_found" else 409 if exc.code in {"stale_revision", "project_busy"} else 422
+        return _json({"error": {"code": exc.code, "message": exc.safe_message}}, status)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid project request"}}, 422)
+    return _json(_project_payload(result), 201 if request.method == "POST" else 200)
+
+
+async def create_project_session(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    try:
+        body = await request.json()
+        metadata = await request.app.state.gateway.application.sessions.create_session(
+            actor_id=request.app.state.gateway.actor_id,
+            environment_id=request.app.state.gateway.environment_id,
+            project_id=request.path_params["project_id"],
+            mode=SessionMode(body.get("mode", "approval_required")),
+            model_id=body.get("model_id"),
+        )
+    except SessionServiceError as exc:
+        return _service_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid session request"}}, 422)
+    return _json(metadata.model_dump(mode="json"), 201)
+
+
+def _project_payload(item) -> dict[str, object]:
+    return {
+        "project_id": item.project_id, "actor_id": item.actor_id,
+        "display_name": item.display_name, "workspace_root": item.workspace_root,
+        "status": item.status.value, "revision": item.revision,
+        "created_at": item.created_at.isoformat(), "updated_at": item.updated_at.isoformat(),
+    }
+
+
 async def settings(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _reject_auth()
     gateway = request.app.state.gateway
     profiles = [_model_profile_payload(item) for item in gateway.application.model_profiles]
     default_profile = next(item for item in profiles if item["is_default"])
+    plugin_registry = gateway.application.plugin_registry
+    if plugin_registry is not None:
+        await plugin_registry.health()
+        plugins = [item.as_dict() for item in plugin_registry.inventory()]
+    else:
+        plugins = []
     return _json(
         {
             "supported": True,
@@ -212,6 +337,7 @@ async def settings(request: Request) -> JSONResponse:
             "persistence": "sqlite",
             "local_only": True,
             "ssh_host_key_verified": False,
+            "plugins": plugins,
         }
     )
 
@@ -454,8 +580,12 @@ async def skills(request: Request) -> JSONResponse:
         return _reject_auth()
     gateway = request.app.state.gateway
     try:
-        workspace_root = request.query_params.get("workspace_root")
-        values = await gateway.application.skills.list_skills(workspace_root)
+        project_id = request.query_params.get("project_id")
+        if project_id:
+            project = await gateway.application.session_store.get_project(project_id)
+            if project is None or project.actor_id != gateway.actor_id:
+                return _json({"error": {"code": "project_not_found", "message": "Project was not found"}}, 404)
+        values = await gateway.application.skills.list_skills(project_id)
     except SkillServiceError as exc:
         return _skill_error(exc)
     return _json({"skills": list(values)})
@@ -466,13 +596,26 @@ async def skill_detail(request: Request) -> JSONResponse:
         return _reject_auth()
     gateway = request.app.state.gateway
     try:
+        project_id = request.query_params.get("project_id")
+        if project_id:
+            project = await gateway.application.session_store.get_project(project_id)
+            if project is None or project.actor_id != gateway.actor_id:
+                return _json({"error": {"code": "project_not_found", "message": "Project was not found"}}, 404)
         detail = await gateway.application.skills.skill_detail(
-            request.path_params["skill_id"], request.query_params.get("workspace_root")
+            request.path_params["skill_id"], project_id
         )
     except SkillServiceError as exc:
         return _skill_error(exc)
     if detail is None:
         return _json({"error": {"code": "selected_skill_invalid", "message": "Skill is unavailable"}}, 404)
+    owned_project_ids = {
+        item.project_id
+        for item in await gateway.application.session_store.list_projects(gateway.actor_id)
+    }
+    detail["enablements"] = [
+        item for item in detail["enablements"]
+        if item["scope_kind"] == "global" or item.get("project_id") in owned_project_ids
+    ]
     return _json(detail)
 
 
@@ -524,42 +667,70 @@ async def cancel_skill_import(request: Request) -> Response:
     return Response(status_code=204)
 
 
-async def update_skill_enablement(request: Request) -> JSONResponse:
+async def replace_skill_enablements(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _reject_auth()
     try:
         body = await request.json()
-        revision = await request.app.state.gateway.application.skills.set_enablement(
+        gateway = request.app.state.gateway
+        global_setting = body.get("global_enablement")
+        project_settings = body.get("project_enablements")
+        if not isinstance(global_setting, dict) or not isinstance(project_settings, list):
+            raise ValueError("enablement snapshot is required")
+        global_enabled = global_setting.get("enabled")
+        global_revision = global_setting.get("revision")
+        if (
+            not isinstance(global_enabled, bool)
+            or not isinstance(global_revision, int)
+            or isinstance(global_revision, bool)
+            or global_revision < 0
+        ):
+            raise ValueError("global setting is invalid")
+        owned_project_ids = {
+            item.project_id
+            for item in await gateway.application.session_store.list_projects(gateway.actor_id)
+        }
+        settings: list[tuple[str, bool, int]] = []
+        setting_project_ids: set[str] = set()
+        for item in project_settings:
+            if not isinstance(item, dict):
+                raise ValueError("project setting is invalid")
+            project_id = item.get("project_id")
+            enabled = item.get("enabled")
+            revision = item.get("revision")
+            if (
+                not isinstance(project_id, str)
+                or not isinstance(enabled, bool)
+                or not isinstance(revision, int)
+                or isinstance(revision, bool)
+                or revision < 0
+                or project_id in setting_project_ids
+            ):
+                raise ValueError("project setting is invalid")
+            setting_project_ids.add(project_id)
+            settings.append((project_id, enabled, revision))
+        if setting_project_ids != owned_project_ids:
+            # A project may have been created or removed since the dialog was
+            # loaded.  Treat the submitted object as a stale snapshot rather
+            # than accepting a partial global propagation.
+            return _json({
+                "error": {
+                    "code": "stale_revision",
+                    "message": "Project list changed; refresh and retry",
+                },
+            }, 409)
+        updated = await gateway.application.skills.replace_enablements(
             request.path_params["skill_id"],
-            scope_kind=str(body.get("scope_kind") or ""),
-            workspace_root=body.get("workspace_root"),
-            enabled=request.url.path.endswith("/enable"),
-            expected_revision=int(body.get("expected_revision")),
+            global_enabled=global_enabled,
+            global_revision=global_revision,
+            project_enablements=tuple(settings),
             reason=body.get("reason"),
         )
-    except SkillServiceError as exc:
-        return _skill_error(exc)
-    except (TypeError, ValueError):
-        return _json({"error": {"code": "scope_invalid", "message": "Invalid Skill scope request"}}, 422)
-    return _json({"skill_id": request.path_params["skill_id"], "revision": revision})
-
-
-async def replace_skill_project_enablements(request: Request) -> JSONResponse:
-    if not _authorized(request):
-        return _reject_auth()
-    try:
-        body = await request.json()
-        enablements = await request.app.state.gateway.application.skills.replace_project_enablements(
-            request.path_params["skill_id"],
-            workspace_roots=body.get("workspace_roots"),
-            expected_enablements=body.get("expected_enablements"),
-            reason=body.get("reason"),
-        )
+        return _json({"skill_id": request.path_params["skill_id"], "enablements": list(updated)})
     except SkillServiceError as exc:
         return _skill_error(exc)
     except (AttributeError, TypeError, ValueError):
-        return _json({"error": {"code": "scope_invalid", "message": "Invalid Skill project request"}}, 422)
-    return _json({"skill_id": request.path_params["skill_id"], "enablements": list(enablements)})
+        return _json({"error": {"code": "scope_invalid", "message": "Invalid Skill enablement snapshot"}}, 422)
 
 
 async def retire_skill(request: Request) -> JSONResponse:

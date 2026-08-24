@@ -51,6 +51,8 @@ class ToolAudit:
             authorization_id=authorization_id,
             session_id=run.session_id,
             session_revision=run.session_revision,
+            project_id=(run.project_access.project_id if run.project_access else None),
+            workspace_root=(run.project_access.workspace_root if run.project_access else None),
         )
         try:
             await self._port.append(record)

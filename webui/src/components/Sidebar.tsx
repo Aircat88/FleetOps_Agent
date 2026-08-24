@@ -18,12 +18,14 @@ import { Separator } from "@/components/ui/separator";
 import type {
   ChatSummary,
   ConnectionStatus,
+  ProjectIdentity,
   SidebarViewState,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface SidebarProps {
   sessions: ChatSummary[];
+  projects?: ProjectIdentity[];
   activeKey: string | null;
   loading: boolean;
   onNewChat: () => void;
@@ -34,7 +36,9 @@ interface SidebarProps {
   onToggleArchive: (key: string) => void;
   onToggleGroup: (groupId: string) => void;
   onRequestRenameProject: (projectKey: string, label: string) => void;
-  onNewChatInProject: (projectPath: string, projectName: string) => void;
+  onRequestDeleteProject?: (projectKey: string, label: string) => void;
+  onArchiveProject?: (projectKey: string, archived: boolean) => void;
+  onNewChatInProject: (projectId: string) => void;
   onOpenSettings: () => void;
   onOpenApps: () => void;
   onOpenSkills: () => void;
@@ -49,14 +53,12 @@ interface SidebarProps {
   pinnedKeys?: string[];
   archivedKeys?: string[];
   titleOverrides?: Record<string, string>;
-  projectNameOverrides?: Record<string, string>;
   collapsedGroups?: Record<string, boolean>;
   runningChatIds?: string[];
   updatedChatIds?: string[];
   viewState?: SidebarViewState;
   showArchived?: boolean;
   archivedCount?: number;
-  defaultWorkspacePath?: string | null;
   hostChromeInset?: boolean;
   connectionStatus?: ConnectionStatus;
   sessionActionCapabilities?: {
@@ -122,7 +124,7 @@ export function Sidebar(props: SidebarProps) {
           )}
         >
           <img
-            src="/brand/nanobot_icon.png"
+            src="/brand/fleetops_icon.png"
             alt=""
             className="h-8 w-8 select-none object-contain"
             draggable={false}
@@ -200,6 +202,7 @@ export function Sidebar(props: SidebarProps) {
         {!collapsed && (
           <ChatList
             sessions={props.sessions}
+            projects={props.projects}
             activeKey={props.activeKey}
             loading={props.loading}
             emptyLabel={t("chat.noSessions")}
@@ -210,11 +213,12 @@ export function Sidebar(props: SidebarProps) {
             onToggleArchive={props.onToggleArchive}
             onToggleGroup={props.onToggleGroup}
             onRequestRenameProject={props.onRequestRenameProject}
+            onRequestDeleteProject={props.onRequestDeleteProject}
+            onArchiveProject={props.onArchiveProject}
             onNewChatInProject={props.onNewChatInProject}
             pinnedKeys={props.pinnedKeys}
             archivedKeys={props.archivedKeys}
             titleOverrides={props.titleOverrides}
-            projectNameOverrides={props.projectNameOverrides}
             collapsedGroups={props.collapsedGroups}
             runningChatIds={props.runningChatIds}
             updatedChatIds={props.updatedChatIds}
@@ -223,7 +227,6 @@ export function Sidebar(props: SidebarProps) {
             showTimestamps={props.viewState?.show_timestamps}
             sort={props.viewState?.sort}
             showArchived={props.showArchived}
-            defaultWorkspacePath={props.defaultWorkspacePath}
             actionMenuPortalContainer={
               props.containActionMenus ? menuPortalContainer : undefined
             }

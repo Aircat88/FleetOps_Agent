@@ -35,6 +35,7 @@ from fleetops.application.services.permission_service import FleetOpsPermissionR
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
 from tests.conftest import make_context
+from tests.fixtures.projects import create_project
 
 
 class RecordingRemote:
@@ -100,7 +101,7 @@ def build_agent(responses):
     )
     llm = FakeLLM(
         responses,
-        capabilities=ModelCapabilities(True, False, False, None),
+        capabilities=ModelCapabilities(True, False, False, 128_000),
     )
     policy = StaticPolicy()
     tools = ToolRuntime(
@@ -133,7 +134,7 @@ def build_agent(responses):
         workflow_version=WORKFLOW_VERSION,
         environment_id="demo",
         model_id="fake-model",
-        tool_names=registry.snapshot().names,
+        tool_snapshot=registry.snapshot().contracts,
         prompt_version=PROMPT_VERSION,
         policy_version="test-policy-v1",
     )
@@ -333,7 +334,7 @@ async def test_request_user_input_pauses_and_resumes_through_persisted_interacti
             ),)),
             response(text="Thanks, I can continue now."),
         ],
-        capabilities=ModelCapabilities(True, False, False, None),
+        capabilities=ModelCapabilities(True, False, False, 128_000),
     )
     settings = FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
@@ -348,8 +349,10 @@ async def test_request_user_input_pauses_and_resumes_through_persisted_interacti
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
+        project = await create_project(application, actor_id="operator")
         first = await application.sessions.start_session(
-            query="inspect it", environment_id="demo", actor_id="operator"
+            query="inspect it", environment_id="demo", actor_id="operator",
+            project_id=project.project_id,
         )
         request = first.response.interaction_request
         assert first.response.status is FleetOpsResponseStatus.NEEDS_USER_INPUT

@@ -35,6 +35,7 @@ from fleetops.application.ports.policy import (
     ResourceKind,
     ResourceRef,
 )
+from fleetops.application.ports.plugin import PluginAvailabilityPort
 from fleetops.application.ports.local_execution import (
     FrozenLocalExecution,
     LocalExecutionAction,
@@ -173,6 +174,7 @@ class ToolRuntime:
         tool_call_transitions: ToolCallTransitionPort | None = None,
         persistence: Phase6ToolPersistence | None = None,
         prepared_actions: PreparedActionService | None = None,
+        plugin_availability: PluginAvailabilityPort | None = None,
     ) -> None:
         if not registry.frozen:
             raise ValueError("Tool registry must be frozen")
@@ -186,6 +188,7 @@ class ToolRuntime:
         self._transitions = tool_call_transitions or persistence
         self._persistence = persistence
         self._prepared_actions = prepared_actions or PreparedActionService()
+        self._plugin_availability = plugin_availability
         self._interactions = InteractionService(persistence) if persistence else None
         self._audit = ToolAudit(audit)
         self._executor = HandlerExecutor(max_concurrent_tools)
@@ -387,7 +390,10 @@ class ToolRuntime:
                     retry_policy=RetryPolicy.AFTER_INPUT_CHANGE,
                 ), ToolCallIntent(action.source_call_id, action.tool_name, "{}", False), run,
             )
-        if registration.definition.schema_hash != action.tool_schema_hash:
+        if (
+            registration.definition.schema_hash != action.tool_schema_hash
+            or registration.binding_hash != action.tool_binding_hash
+        ):
             raise ValueError("PreparedAction Tool snapshot changed")
         value = registration.definition.input_model.model_validate(action.normalized_arguments)
         call = ValidatedCall(
@@ -623,6 +629,7 @@ class ToolRuntime:
                 actor_id=run.actor_id, policy_version=permission.policy_version,
                 identity_refs=permission.service_ids,
                 effect_class=operation.effect.effect_class,
+                tool_binding_hash=permission.tool_binding_hash,
             )
         return await self._execute(
             call, operation, run, digest, action=action, grant_id=grant_id
@@ -667,6 +674,7 @@ class ToolRuntime:
                     actor_id=run.actor_id, policy_version=permission.policy_version,
                     identity_refs=permission.service_ids,
                     effect_class=effect_class,
+                    tool_binding_hash=permission.tool_binding_hash,
             ) if self._session_authorizer else None
             )
             if session_decision is SessionAuthorizationDecision.ALLOW:
@@ -676,6 +684,7 @@ class ToolRuntime:
                     actor_id=run.actor_id, policy_version=permission.policy_version,
                     identity_refs=permission.service_ids,
                     effect_class=effect_class,
+                    tool_binding_hash=permission.tool_binding_hash,
                 ) if self._session_authorizer else None
                 if grant_id is None:
                     if (
@@ -783,6 +792,7 @@ class ToolRuntime:
             risk=call.registration.definition.risk.value,
             tool_version="1",
             tool_schema_hash=call.registration.definition.schema_hash,
+            tool_binding_hash=call.registration.binding_hash,
             parser_id=permission.parser_id, parser_version=permission.parser_version,
             executor_version=permission.executor_version, adapter_version=None,
             normalized_arguments=operation.normalized_arguments,
@@ -840,6 +850,7 @@ class ToolRuntime:
             session_id=action.session_id,
             tool_name=action.tool_name,
             tool_schema_hash=action.tool_schema_hash,
+            tool_binding_hash=action.tool_binding_hash,
             operation_family=definition.operation_family,
             workspace_root=action.workspace_root,
             path_scope=paths,
@@ -1113,7 +1124,8 @@ class ToolRuntime:
                 assert isinstance(processed, ProcessedHandlerOutput)
                 outcome = ToolOutcome(await self._outputs.build_result(
                     call.intent, operation.resolved_targets, processed.output,
-                    execution.timing, run,
+                    execution.timing, run, call.registration.definition,
+                    operation.normalized_arguments,
                 ))
                 verification = processed.output.verification
         if action is not None:
@@ -1153,6 +1165,10 @@ class ToolRuntime:
             "status": outcome.result.status.value,
             "summary": outcome.result.summary,
             "data": dict(outcome.result.data),
+            "presentation": (
+                outcome.result.presentation.model_dump(mode="json")
+                if outcome.result.presentation is not None else None
+            ),
         }
         error_payload = (
             self._error_payload(outcome.result.error)
@@ -1203,6 +1219,10 @@ class ToolRuntime:
             "status": outcome.result.status.value,
             "summary": outcome.result.summary,
             "data": projected_data,
+            "presentation": (
+                outcome.result.presentation.model_dump(mode="json")
+                if outcome.result.presentation is not None else None
+            ),
         }
         receipt = receipt.model_copy(update={
             "result_digest": hashlib.sha256(json.dumps(
@@ -1246,7 +1266,11 @@ class ToolRuntime:
                 run.session_id, intent.call_id, status=status,
                 result={"status": outcome.result.status.value,
                         "summary": outcome.result.summary,
-                        "data": dict(outcome.result.data)},
+                        "data": dict(outcome.result.data),
+                        "presentation": (
+                            outcome.result.presentation.model_dump(mode="json")
+                            if outcome.result.presentation is not None else None
+                        )},
                 error=error, artifact_ids=outcome.result.artifact_refs,
             )
         await run.events.emit(RuntimeEventType.TOOL_COMPLETED, {
@@ -1287,6 +1311,20 @@ class ToolRuntime:
                 "Tool is not registered.", failed_precondition="registered_tool",
                 required_change="Choose a registered Tool.",
             )
+        if self._plugin_availability is not None:
+            availability = self._plugin_availability.availability(
+                registration.owner_plugin_id
+            )
+            if availability is None or availability.status != "ready":
+                return self._failure(
+                    "plugin_unavailable",
+                    ToolErrorCategory.INTERNAL,
+                    "This Tool's capability provider is temporarily unavailable.",
+                    failed_precondition="plugin_ready",
+                    repair_owner=RepairOwner.RUNTIME,
+                    retry_policy=RetryPolicy.AFTER_FACT_CHANGE,
+                    required_change="Retry only after the runtime reports the provider ready.",
+                )
         try:
             raw = json.loads(intent.arguments_json)
             if not isinstance(raw, dict):
@@ -1403,7 +1441,9 @@ class ToolRuntime:
             read_only=definition.read_only, risk=definition.risk.value,
             timeout_seconds=definition.timeout_seconds,
             concurrency_safe=definition.concurrency_safe, tool_name=definition.name,
-            tool_schema_hash=definition.schema_hash, workspace_root=run.workspace_root,
+            tool_schema_hash=definition.schema_hash,
+            tool_binding_hash=call.registration.binding_hash,
+            workspace_root=run.workspace_root,
             session_id=run.session_id, source_run_id=run.run_id,
             source_call_id=call.intent.call_id,
         )
@@ -1451,6 +1491,7 @@ class ToolRuntime:
             concurrency_safe=definition.concurrency_safe,
             tool_name=action.tool_name,
             tool_schema_hash=action.tool_schema_hash,
+            tool_binding_hash=action.tool_binding_hash,
             parser_id=action.parser_id,
             parser_version=action.parser_version,
             policy_version=action.policy_snapshot.policy_version,
@@ -1476,6 +1517,7 @@ class ToolRuntime:
             source_call_id=call.intent.call_id,
             environment_id=run.spec.environment_id,
             workspace_root=run.workspace_root, resolved_targets=targets,
+            project_access=run.project_access,
         )
 
     def _failure(

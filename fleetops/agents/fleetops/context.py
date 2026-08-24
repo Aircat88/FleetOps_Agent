@@ -27,6 +27,7 @@ class FleetOpsContextAssembler:
         self._compactor = ContextCompactor(
             self._estimator,
             max_input_tokens=settings.max_tokens,
+            trigger_percent=settings.compaction_trigger_percent,
             buffer_tokens=settings.compaction_buffer_tokens,
             summary_output_tokens=settings.compaction_output_tokens,
             preserve_recent_min_tokens=settings.preserve_recent_min_tokens,
@@ -77,7 +78,7 @@ class FleetOpsContextAssembler:
         if context_window_tokens is not None:
             token_count += self._message_tokens(fixed_messages)
             token_count += self._tool_tokens(tools)
-        return self._settings.compaction_auto and self._compactor.is_overflow(
+        return self._settings.compaction_auto and self._compactor.should_compact(
             token_count,
             context_window_tokens=context_window_tokens,
             max_output_tokens=max_output_tokens,
@@ -171,6 +172,26 @@ class FleetOpsContextAssembler:
             if context_window_tokens is not None else None
         )
         return fixed, history_tokens, tool_tokens, usable
+
+    def fixed_input_tokens(
+        self,
+        messages: tuple[LLMMessage, ...],
+        tools: tuple[LLMToolSpec, ...],
+    ) -> int:
+        """Estimate a startup-fixed request prefix with the runtime estimator."""
+
+        return self._message_tokens(messages) + self._tool_tokens(tools)
+
+    def usable_input_tokens(
+        self,
+        *,
+        context_window_tokens: int,
+        max_output_tokens: int | None = None,
+    ) -> int:
+        return self._compactor.budget(
+            context_window_tokens=context_window_tokens,
+            max_output_tokens=max_output_tokens,
+        ).usable_input_tokens
 
     def _message_tokens(self, messages: tuple[LLMMessage, ...]) -> int:
         return sum(

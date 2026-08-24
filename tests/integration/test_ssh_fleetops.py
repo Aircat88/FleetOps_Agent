@@ -78,7 +78,7 @@ def response(
 
 class ScriptedFleetOpsLLM:
     model_id = "fake-fleetops-model"
-    capabilities = ModelCapabilities(True, False, False, None)
+    capabilities = ModelCapabilities(True, False, False, 128_000)
 
     def __init__(self) -> None:
         target_ids = ["gateway-01", "app-01", "app-02", "data-01"]
@@ -144,7 +144,7 @@ class ScriptedFleetOpsLLM:
 
 class ControlledApprovalLLM:
     model_id = "fake-model"
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
 
     def __init__(self, call: LLMToolCall, service_id: str) -> None:
         self.call = call
@@ -198,7 +198,7 @@ async def test_real_four_node_governed_agent_loop(tmp_path):
         workflow_version=WORKFLOW_VERSION,
         environment_id="demo",
         model_id=application.runtime.model_id,
-        tool_names=application.runtime.toolset.names,
+        tool_snapshot=application.runtime.toolset.contracts,
         prompt_version=PROMPT_VERSION,
         policy_version=application.runtime.policy_version,
     )

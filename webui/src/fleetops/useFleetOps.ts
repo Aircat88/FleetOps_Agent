@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { UIMessage, WorkspaceScopePayload } from "@/lib/types";
-import type { SendAttachment } from "@/hooks/useNanobotStream";
+import type { UIMessage } from "@/lib/types";
+import { projectNameFromPath } from "@/lib/workspace";
+import type { SendAttachment } from "./attachments";
 
 import { FleetOpsApi } from "./api";
 import {
@@ -18,11 +19,13 @@ import type {
   FleetOpsCapabilities,
   FleetOpsCommand,
   FleetOpsSession,
+  FleetOpsProject,
   Interaction,
   ServerFrame,
   SettingsSnapshot,
   ThreadSnapshot,
   WorkspaceSnapshot,
+  ProjectSelection,
 } from "./types";
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "offline";
@@ -67,6 +70,7 @@ export function useFleetOps() {
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
   const [commands, setCommands] = useState<FleetOpsCommand[]>([]);
   const [sessions, setSessions] = useState<FleetOpsSession[]>([]);
+  const [projects, setProjects] = useState<FleetOpsProject[]>([]);
   const [activeId, setActiveIdState] = useState<string | null>(activeIdRef.current);
   const [views, setViews] = useState<Record<string, SessionView>>({});
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +78,7 @@ export function useFleetOps() {
   const [workspaces, setWorkspaces] = useState<WorkspaceSnapshot | null>(null);
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [preferredModelId, setPreferredModelId] = useState<string | null>(null);
-  const [draftWorkspaceScope, setDraftWorkspaceScope] = useState<WorkspaceScopePayload | null>(null);
+  const [draftProjectSelection, setDraftProjectSelection] = useState<ProjectSelection | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
 
   const setActiveId = useCallback((id: string | null) => {
@@ -143,7 +147,7 @@ export function useFleetOps() {
         return;
       }
       socket.send(JSON.stringify({
-        type: "set_workspace_scope",
+        type: "set_session_controls",
         session_id: sessionId,
         revision: snapshot.session.revision,
         ...pending.changes,
@@ -169,7 +173,7 @@ export function useFleetOps() {
       const pending = pendingMessageRef.current;
       if (pending && socketRef.current?.readyState === WebSocket.OPEN) {
         pendingMessageRef.current = null;
-        setDraftWorkspaceScope(null);
+        setDraftProjectSelection(null);
         setCreatingSession(false);
         socketRef.current.send(JSON.stringify({
           type: "message",
@@ -333,6 +337,7 @@ export function useFleetOps() {
       socket.onerror = () => socket.close();
       const [listedSessions] = await Promise.all([
         refreshSessions(),
+        api.projects().then(setProjects),
         api.workspaces().then(setWorkspaces),
         api.settings().then(setSettings),
         nextBootstrap.capabilities.slash_commands
@@ -376,18 +381,18 @@ export function useFleetOps() {
     return true;
   }, []);
 
-  const newChat = useCallback((workspaceScope: WorkspaceScopePayload | null = null) => {
+  const newChat = useCallback((selection: ProjectSelection | null = null) => {
     if (creatingSession) return;
     pendingMessageRef.current = null;
     setActiveId(null);
-    setDraftWorkspaceScope(workspaceScope);
+    setDraftProjectSelection(selection);
     setError(null);
   }, [creatingSession, setActiveId]);
 
   const attach = useCallback((sessionId: string) => {
     if (creatingSession) return;
     setActiveId(sessionId);
-    setDraftWorkspaceScope(null);
+    setDraftProjectSelection(null);
     setError(null);
     send({ type: "attach", session_id: sessionId });
   }, [creatingSession, send, setActiveId]);
@@ -446,24 +451,52 @@ export function useFleetOps() {
     if (!trimmed && attachmentIds.length === 0) return false;
     if (!session) {
       if (creatingSession) return false;
-      if (!draftWorkspaceScope) {
-        setError("请先选择项目文件夹后再发送消息。");
+      const selection = draftProjectSelection;
+      if (!selection) {
+        setError("请先选择已有项目，或选择目录新建项目后再发送消息。");
         return false;
       }
       pendingMessageRef.current = { text: trimmed, selectedSkillIds, attachmentIds };
-      const sent = send({
-        type: "new_chat",
-        workspace_root: draftWorkspaceScope.project_path,
-        mode: draftWorkspaceScope.access_mode === "full" ? "full_auto" : "approval_required",
-        ...(preferredModelId ? { model_id: preferredModelId } : {}),
-      });
-      if (sent) {
-        setCreatingSession(true);
-        setError(null);
-      } else {
-        pendingMessageRef.current = null;
-      }
-      return sent;
+      setCreatingSession(true);
+      setError(null);
+      void (async () => {
+        try {
+          const projectId = selection.kind === "existing"
+            ? selection.projectId
+            : await (async () => {
+              const sameRootCount = projects.filter((item) =>
+                item.workspace_root.localeCompare(selection.workspaceRoot, undefined, { sensitivity: "accent" }) === 0,
+              ).length;
+              if (sameRootCount > 0 && !window.confirm(
+                `已有 ${sameRootCount} 个项目使用该目录。创建独立项目仍会共享文件状态。继续吗？`,
+              )) {
+                throw new Error("已取消创建共享目录项目");
+              }
+              return (await api.createProject(
+                selection.displayName || projectNameFromPath(selection.workspaceRoot),
+                selection.workspaceRoot,
+              )).project_id;
+            })();
+          if (selection.kind === "create") {
+            const project = await api.projects();
+            setProjects(project);
+          }
+          const created = await api.createProjectSession(
+            projectId,
+            "approval_required",
+            preferredModelId,
+          );
+          if (!send({ type: "attach", session_id: created.session_id })) {
+            pendingMessageRef.current = null;
+            setCreatingSession(false);
+          }
+        } catch (reason) {
+          pendingMessageRef.current = null;
+          setCreatingSession(false);
+          setError(errorMessage(reason, "无法创建项目 Session"));
+        }
+      })();
+      return true;
     }
     const sent = send({
       type: "message", session_id: session.session_id, text: trimmed, revision: session.revision,
@@ -482,10 +515,10 @@ export function useFleetOps() {
       setError(null);
     }
     return sent;
-  }, [api, cancel, creatingSession, draftWorkspaceScope, newChat, preferredModelId, send, sessions]);
+  }, [api, cancel, creatingSession, draftProjectSelection, newChat, preferredModelId, projects, send, sessions]);
 
-  const setDraftScope = useCallback((scope: WorkspaceScopePayload) => {
-    setDraftWorkspaceScope(scope);
+  const setDraftProject = useCallback((selection: ProjectSelection) => {
+    setDraftProjectSelection(selection);
     setError(null);
   }, []);
 
@@ -523,10 +556,13 @@ export function useFleetOps() {
     }
   }, [send, sessions, views]);
 
-  const setScope = useCallback((changes: Record<string, unknown>) => {
+  const setScope = useCallback((changes: {
+    mode?: FleetOpsSession["mode"];
+    machine_scope?: string[];
+  }) => {
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
     if (session && send({
-      type: "set_workspace_scope", session_id: session.session_id,
+      type: "set_session_controls", session_id: session.session_id,
       revision: session.revision, ...changes,
     })) {
       pendingScopeRef.current[session.session_id] = {
@@ -539,8 +575,7 @@ export function useFleetOps() {
       setSessions((current) => current.map((item) => item.session_id === session.session_id
         ? {
             ...item,
-            ...(typeof changes.workspace_root === "string" ? { workspace_root: changes.workspace_root } : {}),
-            ...(typeof changes.mode === "string" ? { mode: changes.mode as FleetOpsSession["mode"] } : {}),
+            ...(typeof changes.mode === "string" ? { mode: changes.mode } : {}),
             ...(Array.isArray(changes.machine_scope) ? { machine_scope: changes.machine_scope.map(String) } : {}),
           }
         : item));
@@ -585,15 +620,61 @@ export function useFleetOps() {
 
   const loadSessionInfo = useCallback((sessionId: string) => api.sessionInfo(sessionId), [api]);
   const loadRunSkills = useCallback((runId: string) => api.runSkills(runId), [api]);
+  const renameProject = useCallback(async (projectId: string, displayName: string) => {
+    const current = projects.find((item) => item.project_id === projectId);
+    if (!current || !displayName.trim()) return;
+    try {
+      const updated = await api.updateProject(projectId, {
+        display_name: displayName.trim(), expected_revision: current.revision,
+      });
+      setProjects((values) => values.map((item) => item.project_id === projectId ? updated : item));
+    } catch (reason) {
+      setError(errorMessage(reason, "项目重命名失败"));
+    }
+  }, [api, projects]);
+  const setProjectArchived = useCallback(async (projectId: string, archived: boolean) => {
+    const current = projects.find((item) => item.project_id === projectId);
+    if (!current) return;
+    try {
+      const updated = await api.updateProject(projectId, {
+        archived, expected_revision: current.revision,
+      });
+      setProjects((values) => values.map((item) => item.project_id === projectId ? updated : item));
+    } catch (reason) {
+      setError(errorMessage(reason, "项目状态更新失败"));
+    }
+  }, [api, projects]);
+  const deleteProject = useCallback(async (projectId: string) => {
+    const project = projects.find((item) => item.project_id === projectId);
+    if (!project) return;
+    const deletedSessionIds = new Set(
+      sessions.filter((item) => item.project_id === projectId).map((item) => item.session_id),
+    );
+    try {
+      await api.deleteProject(projectId, project.revision);
+      setProjects((current) => current.filter((item) => item.project_id !== projectId));
+      setSessions((current) => current.filter((item) => item.project_id !== projectId));
+      setViews((current) => Object.fromEntries(
+        Object.entries(current).filter(([sessionId]) => !deletedSessionIds.has(sessionId)),
+      ));
+      if (activeIdRef.current && deletedSessionIds.has(activeIdRef.current)) {
+        setActiveId(null);
+        setDraftProjectSelection(null);
+      }
+    } catch (reason) {
+      setError(errorMessage(reason, "项目删除失败"));
+      throw reason;
+    }
+  }, [api, projects, sessions, setActiveId]);
 
   const activeSession = sessions.find((item) => item.session_id === activeId) ?? null;
   const activeView = activeId ? views[activeId] ?? EMPTY_VIEW : EMPTY_VIEW;
   return {
     connection, bootstrap, capabilities: bootstrap?.capabilities ?? DEFAULT_CAPABILITIES,
-    commands, sessions, activeSession, ...activeView, error, notice, workspaces, settings,
-    draftWorkspaceScope, creatingSession,
+    commands, sessions, projects, activeSession, ...activeView, error, notice, workspaces, settings,
+    draftProjectSelection, creatingSession,
     preferredModelId, selectModel,
-    newChat, attach, submit, cancel, compact, reply, setScope, setDraftScope, loadOlder, closeSession, loadSessionInfo, loadRunSkills,
+    newChat, attach, submit, cancel, compact, reply, setScope, setDraftProject, loadOlder, closeSession, loadSessionInfo, loadRunSkills, renameProject, setProjectArchived, deleteProject,
     clearError: () => setError(null),
     clearNotice: () => setNotice(null),
   };
@@ -652,14 +733,12 @@ function fleetOpsErrorMessage(code?: string, message?: string): string {
 function mergePendingScope(session: FleetOpsSession, changes: Record<string, unknown>): FleetOpsSession {
   return {
     ...session,
-    ...(typeof changes.workspace_root === "string" ? { workspace_root: changes.workspace_root } : {}),
     ...(typeof changes.mode === "string" ? { mode: changes.mode as FleetOpsSession["mode"] } : {}),
     ...(Array.isArray(changes.machine_scope) ? { machine_scope: changes.machine_scope.map(String) } : {}),
   };
 }
 
 function scopeMatches(session: FleetOpsSession, changes: Record<string, unknown>): boolean {
-  if (typeof changes.workspace_root === "string" && session.workspace_root !== changes.workspace_root) return false;
   if (typeof changes.mode === "string" && session.mode !== changes.mode) return false;
   if (Array.isArray(changes.machine_scope)) {
     const expected = changes.machine_scope.map(String);

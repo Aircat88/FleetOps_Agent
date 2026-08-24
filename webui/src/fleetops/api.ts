@@ -2,6 +2,7 @@ import type {
   Bootstrap,
   FleetOpsCommand,
   FleetOpsSession,
+  FleetOpsProject,
   SettingsSnapshot,
   SessionInfoSnapshot,
   RunSkillsSnapshot,
@@ -22,6 +23,43 @@ export class FleetOpsApi {
   async sessions(): Promise<FleetOpsSession[]> {
     const value = await this.get<{ sessions: FleetOpsSession[] }>("/api/sessions");
     return value.sessions;
+  }
+
+  async projects(): Promise<FleetOpsProject[]> {
+    const value = await this.get<{ projects: FleetOpsProject[] }>("/api/projects");
+    return value.projects;
+  }
+
+  createProject(displayName: string, workspaceRoot: string): Promise<FleetOpsProject> {
+    return this.get("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ display_name: displayName, workspace_root: workspaceRoot }),
+    });
+  }
+
+  updateProject(projectId: string, body: Record<string, unknown>): Promise<FleetOpsProject> {
+    return this.get(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteProject(projectId: string, expectedRevision: number): Promise<{
+    deleted: true;
+    project_id: string;
+    deleted_session_count: number;
+  }> {
+    return this.get(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: "DELETE",
+      body: JSON.stringify({ expected_revision: expectedRevision }),
+    });
+  }
+
+  createProjectSession(projectId: string, mode: "approval_required" | "full_auto", modelId: string | null): Promise<FleetOpsSession> {
+    return this.get(`/api/projects/${encodeURIComponent(projectId)}/sessions`, {
+      method: "POST",
+      body: JSON.stringify({ mode, ...(modelId ? { model_id: modelId } : {}) }),
+    });
   }
 
   thread(sessionId: string, before?: number | null, limit = 500): Promise<ThreadSnapshot> {

@@ -20,11 +20,12 @@ from fleetops.llm.types import (
     TokenUsage,
 )
 from fleetops.testing.fake_llm import response_events
+from tests.fixtures.projects import create_project
 
 
 class AppendThenCompleteLLM:
     model_id = "fake-model"
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
 
     def __init__(self, expected_hash: str) -> None:
         self.expected_hash = expected_hash
@@ -65,7 +66,7 @@ class AppendThenCompleteLLM:
 
 class TwoAppendsLLM:
     model_id = "fake-model"
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
 
     def __init__(self, first_hash: str, second_hash: str) -> None:
         self.first_hash = first_hash
@@ -143,6 +144,11 @@ def _response(call: LLMToolCall) -> LLMResponse:
     )
 
 
+async def _start_session(application, **values):
+    project = await create_project(application, actor_id=values["actor_id"])
+    return await application.sessions.start_session(project_id=project.project_id, **values)
+
+
 @pytest.mark.asyncio
 async def test_append_file_uses_one_prepared_action_without_plan_revision(tmp_path):
     class ParserMustNotRunAfterApproval:
@@ -167,7 +173,7 @@ async def test_append_file_uses_one_prepared_action_without_plan_revision(tmp_pa
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        proposed = await application.sessions.start_session(
+        proposed = await _start_session(application,
             query="Append content to test01.md.",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -242,7 +248,7 @@ async def test_session_grant_reauthorizes_only_new_exact_prepared_actions(tmp_pa
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        proposed = await application.sessions.start_session(
+        proposed = await _start_session(application,
             query="Append the first line.",
             environment_id="demo",
             actor_id="fleetops-console",

@@ -82,6 +82,16 @@ def _answer(
         reason = "本次运行因预算不足而安全停止，未继续启动新的模型调用。"
     elif error_code == "model_retry_exhausted":
         reason = "模型服务重试已耗尽，本次运行已安全停止。"
+    elif error_code == "model_quota_exhausted":
+        reason = (
+            "当前模型服务的余额、套餐或调用配额不足。"
+            "请在模型设置中检查账户余额、订阅与配额后再试；系统未自动重试。"
+        )
+    elif error_code == "model_authentication_failed":
+        reason = (
+            "当前模型的 API 凭证或服务端点认证失败。"
+            "请在模型设置中检查 API Key、服务端点和模型访问权限后重试；系统未自动重试。"
+        )
     elif error_code == "model_request_rejected":
         reason = "模型服务拒绝了本次请求；该错误不可重试，系统未重复发送相同请求。"
     elif error_code == "write_command_not_allowed":

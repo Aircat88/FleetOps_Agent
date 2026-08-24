@@ -7,8 +7,10 @@ import {
 import {
   Archive,
   ArchiveRestore,
-  ChevronRight,
+  Copy,
   Folder,
+  FolderOpen,
+  Info,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -22,8 +24,10 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { ProjectDetailsDialog } from "@/components/projects/ProjectDetailsDialog";
 import { deriveTitle, relativeTime } from "@/lib/format";
 import {
   COLLAPSED_CHATS_VISIBLE_COUNT,
@@ -37,15 +41,19 @@ import {
   type ChatGroupLabels,
 } from "@/lib/chat-groups";
 import { cn } from "@/lib/utils";
-import type { ChatSummary, SidebarDensity, SidebarSortMode } from "@/lib/types";
+import { normalizeWorkspacePath, shortWorkspacePath } from "@/lib/workspace";
+import type { ChatSummary, ProjectIdentity, SidebarDensity, SidebarSortMode } from "@/lib/types";
 
 const INITIAL_VISIBLE_SESSIONS = 160;
 const VISIBLE_SESSIONS_INCREMENT = 160;
-const ACTION_MENU_CONTENT_CLASS = "w-[8.5rem] min-w-[8.5rem]";
-const ACTION_MENU_ITEM_CLASS = "grid w-[7.75rem] grid-cols-[1rem_minmax(0,1fr)] items-center gap-2";
+const SESSION_ACTION_MENU_CONTENT_CLASS = "w-[8.5rem] min-w-[8.5rem]";
+const SESSION_ACTION_MENU_ITEM_CLASS = "grid w-[7.75rem] grid-cols-[1rem_minmax(0,1fr)] items-center gap-2";
+const PROJECT_ACTION_MENU_CONTENT_CLASS = "w-80 max-w-[calc(100vw-2rem)]";
+const PROJECT_ACTION_MENU_ITEM_CLASS = "grid w-full grid-cols-[1rem_minmax(0,1fr)] items-center gap-2";
 
 interface ChatListProps {
   sessions: ChatSummary[];
+  projects?: ProjectIdentity[];
   activeKey: string | null;
   onSelect: (key: string) => void;
   onRequestDelete: (key: string, label: string) => void;
@@ -54,11 +62,12 @@ interface ChatListProps {
   onToggleArchive: (key: string) => void;
   onToggleGroup?: (groupId: string) => void;
   onRequestRenameProject?: (projectKey: string, label: string) => void;
-  onNewChatInProject?: (projectPath: string, projectName: string) => void;
+  onRequestDeleteProject?: (projectKey: string, label: string) => void;
+  onArchiveProject?: (projectKey: string, archived: boolean) => void;
+  onNewChatInProject?: (projectId: string) => void;
   pinnedKeys?: string[];
   archivedKeys?: string[];
   titleOverrides?: Record<string, string>;
-  projectNameOverrides?: Record<string, string>;
   collapsedGroups?: Record<string, boolean>;
   runningChatIds?: string[];
   updatedChatIds?: string[];
@@ -67,7 +76,6 @@ interface ChatListProps {
   showTimestamps?: boolean;
   sort?: SidebarSortMode;
   showArchived?: boolean;
-  defaultWorkspacePath?: string | null;
   actionMenuPortalContainer?: HTMLElement | null;
   loading?: boolean;
   emptyLabel?: string;
@@ -80,6 +88,7 @@ interface ChatListProps {
 
 export const ChatList = memo(function ChatList({
   sessions,
+  projects = [],
   activeKey,
   onSelect,
   onRequestDelete,
@@ -88,11 +97,12 @@ export const ChatList = memo(function ChatList({
   onToggleArchive,
   onToggleGroup,
   onRequestRenameProject,
+  onRequestDeleteProject,
+  onArchiveProject,
   onNewChatInProject,
   pinnedKeys = [],
   archivedKeys = [],
   titleOverrides = {},
-  projectNameOverrides = {},
   collapsedGroups = {},
   runningChatIds = [],
   updatedChatIds = [],
@@ -101,7 +111,6 @@ export const ChatList = memo(function ChatList({
   showTimestamps = false,
   sort = "updated_desc",
   showArchived = false,
-  defaultWorkspacePath,
   actionMenuPortalContainer,
   loading,
   emptyLabel,
@@ -119,15 +128,22 @@ export const ChatList = memo(function ChatList({
     projects: t("chat.groups.projects"),
     fallbackTitle: t("chat.newChat"),
   }), [t]);
+  const sharedDirectoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const project of projects) {
+      const key = normalizeWorkspacePath(project.workspace_root);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [projects]);
   const groups = useMemo(
     () => groupSessions(sessions, labels, {
       pinnedKeys,
       archivedKeys,
       titleOverrides,
-      projectNameOverrides,
       showArchived,
       sort,
-      defaultWorkspacePath,
+      projects,
     }),
     [
       archivedKeys,
@@ -137,8 +153,7 @@ export const ChatList = memo(function ChatList({
       showArchived,
       sort,
       titleOverrides,
-      projectNameOverrides,
-      defaultWorkspacePath,
+      projects,
     ],
   );
   const limitedGroups = useMemo(
@@ -171,7 +186,7 @@ export const ChatList = memo(function ChatList({
     );
   }
 
-  if (sessions.length === 0) {
+  if (sessions.length === 0 && projects.length === 0) {
     return (
       <div className="px-3 py-6 text-[12px] leading-5 text-muted-foreground/80">
         {emptyLabel ?? t("chat.noSessions")}
@@ -188,8 +203,9 @@ export const ChatList = memo(function ChatList({
 
   return (
     <div className="h-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain scrollbar-thin scrollbar-track-transparent">
-      <div className="min-w-0 space-y-3 px-2 py-1.5">
+      <div className="min-w-0 space-y-2 px-2 py-1.5">
         {limitedGroups.map((group, index) => {
+          const project = group.project;
           const foldableChatsGroup = isFoldableChatsGroup(group);
           const foldedChatsGroup = isFoldedChatsGroup(group, collapsedGroups);
           const visibleSessions = visibleSessionsForGroup(
@@ -202,7 +218,15 @@ export const ChatList = memo(function ChatList({
           const canToggleFold = group.sessions.length > COLLAPSED_CHATS_VISIBLE_COUNT;
 
           return (
-            <section key={group.id} aria-label={group.label}>
+            <section
+              key={group.id}
+              aria-label={group.label}
+              className={cn(
+                group.kind === "project" && index > firstProjectGroupIndex
+                  ? "border-t border-sidebar-border/45 pt-1.5"
+                  : undefined,
+              )}
+            >
               {index === firstProjectGroupIndex ? (
                 <div className="px-2 pb-1 text-[12px] font-medium text-muted-foreground/65">
                   {labels.projects}
@@ -210,18 +234,30 @@ export const ChatList = memo(function ChatList({
               ) : null}
               {group.kind === "project" ? (
                 <ProjectGroupHeader
-                  label={group.label}
-                  path={group.projectPath}
+                  project={project}
+                  sharedDirectoryCount={project
+                    ? sharedDirectoryCounts.get(normalizeWorkspacePath(project.workspace_root)) ?? 0
+                    : 0}
                   collapsed={Boolean(collapsedGroups[group.id])}
                   onToggle={() => onToggleGroup?.(group.id)}
                   onRequestRename={
-                    group.projectKey && onRequestRenameProject
-                      ? () => onRequestRenameProject(group.projectKey ?? "", group.label)
+                    project && onRequestRenameProject
+                      ? () => onRequestRenameProject(project.project_id, group.label)
                       : undefined
                   }
                   onNewChat={
-                    group.projectPath && onNewChatInProject
-                      ? () => onNewChatInProject(group.projectPath ?? "", group.label)
+                    project && onNewChatInProject
+                      ? () => onNewChatInProject(project.project_id)
+                      : undefined
+                  }
+                  onDelete={
+                    project && onRequestDeleteProject
+                      ? () => onRequestDeleteProject(project.project_id, project.display_name)
+                      : undefined
+                  }
+                  onArchive={
+                    project && onArchiveProject
+                      ? () => onArchiveProject(project.project_id, project.status !== "archived")
                       : undefined
                   }
                   actionMenuPortalContainer={actionMenuPortalContainer}
@@ -333,14 +369,14 @@ export const ChatList = memo(function ChatList({
                             </DropdownMenuTrigger>
                             <DropdownMenuContent
                               align="end"
-                              className={ACTION_MENU_CONTENT_CLASS}
+                              className={SESSION_ACTION_MENU_CONTENT_CLASS}
                               portalContainer={actionMenuPortalContainer}
                               onCloseAutoFocus={(event) => event.preventDefault()}
                             >
                               <DropdownMenuItem
                                 onSelect={() => onTogglePin(s.key)}
                                 disabled={!actionCapabilities.pin}
-                                className={ACTION_MENU_ITEM_CLASS}
+                                className={SESSION_ACTION_MENU_ITEM_CLASS}
                               >
                                 {isPinned ? (
                                   <PinOff className="h-4 w-4 shrink-0" />
@@ -352,7 +388,7 @@ export const ChatList = memo(function ChatList({
                               <DropdownMenuItem
                                 onSelect={() => onRequestRename(s.key, title)}
                                 disabled={!actionCapabilities.rename}
-                                className={ACTION_MENU_ITEM_CLASS}
+                                className={SESSION_ACTION_MENU_ITEM_CLASS}
                               >
                                 <Pencil className="h-4 w-4 shrink-0" />
                                 {t("chat.rename")}
@@ -360,7 +396,7 @@ export const ChatList = memo(function ChatList({
                               <DropdownMenuItem
                                 onSelect={() => onToggleArchive(s.key)}
                                 disabled={!actionCapabilities.archive}
-                                className={ACTION_MENU_ITEM_CLASS}
+                                className={SESSION_ACTION_MENU_ITEM_CLASS}
                               >
                                 {isArchived ? (
                                   <ArchiveRestore className="h-4 w-4 shrink-0" />
@@ -374,7 +410,7 @@ export const ChatList = memo(function ChatList({
                                   window.setTimeout(() => onRequestDelete(s.key, title), 0);
                                 }}
                                 className={cn(
-                                  ACTION_MENU_ITEM_CLASS,
+                                  SESSION_ACTION_MENU_ITEM_CLASS,
                                   "text-destructive focus:text-destructive",
                                 )}
                               >
@@ -421,46 +457,60 @@ export const ChatList = memo(function ChatList({
 });
 
 function ProjectGroupHeader({
-  label,
-  path,
+  project,
+  sharedDirectoryCount,
   collapsed,
   onToggle,
   onRequestRename,
   onNewChat,
+  onDelete,
+  onArchive,
   actionMenuPortalContainer,
   updatedAt,
 }: {
-  label: string;
-  path?: string;
+  project?: ProjectIdentity;
+  sharedDirectoryCount: number;
   collapsed: boolean;
   onToggle: () => void;
   onRequestRename?: () => void;
   onNewChat?: () => void;
+  onDelete?: () => void;
+  onArchive?: () => void;
   actionMenuPortalContainer?: HTMLElement | null;
   updatedAt?: string | null;
 }) {
   const { t } = useTranslation();
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  if (!project) return null;
+  const { display_name: label, project_id: projectId, workspace_root: path, status: projectStatus } = project;
 
   return (
     <div
-      title={path}
-      className="group flex min-w-0 items-center gap-1 px-1 pb-1 pt-1 text-[12px] font-medium text-muted-foreground/78"
+      title={`${projectId}\n${path}`}
+      className="group flex min-w-0 items-center gap-1 px-1 py-1 text-[12px] font-medium text-muted-foreground/78"
     >
       <button
         type="button"
+        aria-label={label}
         aria-expanded={!collapsed}
         onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-accent/45 hover:text-sidebar-foreground"
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-2 text-left transition-colors",
+          "hover:bg-sidebar-accent/55 hover:text-sidebar-foreground focus-visible:bg-sidebar-accent/55",
+          !collapsed && "bg-sidebar-accent/[0.26] text-sidebar-foreground",
+        )}
       >
-        <ChevronRight
-          className={cn(
-            "h-3.5 w-3.5 shrink-0 transition-transform duration-300 ease-out motion-reduce:transition-none",
-            collapsed ? "rotate-0" : "rotate-90",
-          )}
-          aria-hidden
-        />
-        <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {collapsed ? (
+          <Folder className="h-4 w-4 shrink-0" aria-hidden />
+        ) : (
+          <FolderOpen className="h-4 w-4 shrink-0" aria-hidden />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-semibold leading-5">{label}</span>
+          <span className="block truncate text-[11px] font-normal leading-4 text-muted-foreground/62" title={path}>
+            {shortWorkspacePath(path)}
+          </span>
+        </span>
       </button>
       {updatedAt ? (
         <span className="shrink-0 text-[11px] text-muted-foreground/55">
@@ -480,15 +530,53 @@ function ProjectGroupHeader({
             <MoreHorizontal className="h-3.5 w-3.5" />
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            align="end"
-            className={ACTION_MENU_CONTENT_CLASS}
+            side="right"
+            align="start"
+            sideOffset={56}
+            className={PROJECT_ACTION_MENU_CONTENT_CLASS}
             portalContainer={actionMenuPortalContainer}
             onCloseAutoFocus={(event) => event.preventDefault()}
           >
-            <DropdownMenuItem onSelect={onRequestRename} className={ACTION_MENU_ITEM_CLASS}>
+            <div className="min-w-0 px-2.5 pb-1.5 pt-1">
+              <p className="truncate text-[13px] font-semibold text-foreground">{label}</p>
+              <p className="mt-0.5 truncate text-[11px] font-normal text-muted-foreground" title={path}>{shortWorkspacePath(path)}</p>
+            </div>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => window.setTimeout(() => setDetailsOpen(true), 0)}
+              className={PROJECT_ACTION_MENU_ITEM_CLASS}
+            >
+              <Info className="h-4 w-4 shrink-0" />
+              项目详情
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={onRequestRename} className={PROJECT_ACTION_MENU_ITEM_CLASS}>
               <Pencil className="h-4 w-4 shrink-0" />
               {t("chat.rename")}
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(projectId)} className={PROJECT_ACTION_MENU_ITEM_CLASS}>
+              <Copy className="h-4 w-4 shrink-0" />
+              复制项目 ID
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(path)} className={PROJECT_ACTION_MENU_ITEM_CLASS}>
+              <Folder className="h-4 w-4 shrink-0" />
+              复制目录
+            </DropdownMenuItem>
+            {onNewChat ? <DropdownMenuItem onSelect={onNewChat} className={PROJECT_ACTION_MENU_ITEM_CLASS}>
+              <Plus className="h-4 w-4 shrink-0" />
+              {t("chat.newChat")}
+            </DropdownMenuItem> : null}
+            {onArchive || onDelete ? <DropdownMenuSeparator /> : null}
+            {onArchive ? <DropdownMenuItem onSelect={onArchive} className={PROJECT_ACTION_MENU_ITEM_CLASS}>
+              {projectStatus === "archived" ? <ArchiveRestore className="h-4 w-4 shrink-0" /> : <Archive className="h-4 w-4 shrink-0" />}
+              {projectStatus === "archived" ? "恢复项目" : "归档项目"}
+            </DropdownMenuItem> : null}
+            {onDelete ? <DropdownMenuItem
+              onSelect={onDelete}
+              className={cn(PROJECT_ACTION_MENU_ITEM_CLASS, "text-destructive focus:text-destructive")}
+            >
+              <Trash2 className="h-4 w-4 shrink-0" />
+              删除项目
+            </DropdownMenuItem> : null}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
@@ -509,6 +597,12 @@ function ProjectGroupHeader({
           <Plus className="h-3.5 w-3.5" />
         </button>
       ) : null}
+      <ProjectDetailsDialog
+        project={project}
+        sharedDirectoryCount={sharedDirectoryCount}
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
+      />
     </div>
   );
 }

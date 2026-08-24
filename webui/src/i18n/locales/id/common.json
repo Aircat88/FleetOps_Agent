@@ -1,13 +1,13 @@
 {
   "app": {
-    "brand": "nanobot",
+    "brand": "FleetOps",
     "loading": {
-      "connecting": "Menghubungkan ke nanobot…",
-      "boot": "Memuat nanobot…"
+      "connecting": "Menghubungkan ke FleetOps…",
+      "boot": "Memuat FleetOps…"
     },
     "error": {
-      "title": "Tidak dapat menjangkau nanobot",
-      "gatewayHint": "Pastikan gateway sedang berjalan (`nanobot gateway`) dan halaman ini dibuka pada mesin yang sama."
+      "title": "Tidak dapat menjangkau FleetOps",
+      "gatewayHint": "Pastikan gateway sedang berjalan (`FleetOps gateway`) dan halaman ini dibuka pada mesin yang sama."
     },
     "auth": {
       "title": "Autentikasi diperlukan",
@@ -23,8 +23,8 @@
     },
     "system": {
       "section": "Sistem",
-      "restartHint": "Mulai ulang nanobot untuk menerapkan perubahan runtime.",
-      "restart": "Mulai ulang nanobot",
+      "restartHint": "Mulai ulang FleetOps untuk menerapkan perubahan runtime.",
+      "restart": "Mulai ulang FleetOps",
       "restarting": "Memulai ulang...",
       "restartEngine": "Mulai ulang engine",
       "restartingEngine": "Memulai ulang engine..."
@@ -33,11 +33,11 @@
       "completed": "Mulai ulang selesai dalam {{seconds}} dtk."
     },
     "documentTitle": {
-      "base": "nanobot",
-      "chat": "{{title}} · nanobot"
+      "base": "FleetOps",
+      "chat": "{{title}} · FleetOps"
     },
     "meta": {
-      "description": "UI web nanobot — ngobrol dengan workspace nanobot Anda."
+      "description": "UI web FleetOps — ngobrol dengan workspace FleetOps Anda."
     }
   },
   "sidebar": {
@@ -112,7 +112,7 @@
       "language": "Bahasa",
       "provider": "Penyedia",
       "model": "Model",
-      "restart": "Mulai ulang nanobot",
+      "restart": "Mulai ulang FleetOps",
       "configPath": "Path konfigurasi",
       "activePreset": "Preset aktif",
       "gateway": "Gerbang",
@@ -161,7 +161,7 @@
       "theme": "Beralih antara tampilan terang dan gelap.",
       "language": "Pilih bahasa yang digunakan WebUI.",
       "provider": "Selecciona el proveedor para nuevas solicitudes de modelo.",
-      "model": "Define el nombre de modelo predeterminado de nanobot.",
+      "model": "Define el nombre de modelo predeterminado de FleetOps.",
       "configPath": "Archivo de configuración que usa actualmente el gateway.",
       "selectedPreset": "Los preajustes con nombre son de solo lectura aquí; edítalos en config.json.",
       "presetModel": "Beralih ke Default untuk mengedit model dan penyedia dari WebUI.",
@@ -179,7 +179,7 @@
       "defaultAspectRatio": "Se usa cuando el prompt no elige una proporción.",
       "defaultImageSize": "Petunjuk ukuran yang dikirim ke penyedia yang mendukungnya.",
       "maxImagesPerTurn": "Batas atas untuk satu permintaan generate_image.",
-      "botName": "Se muestra donde nanobot usa un nombre visible.",
+      "botName": "Se muestra donde FleetOps usa un nombre visible.",
       "botIcon": "Emoji o texto corto junto al nombre del bot.",
       "timezone": "Se usa para horarios y respuestas con conciencia temporal.",
       "localServiceAccess": "Izinkan perintah shell Full Access menjangkau layanan localhost.",
@@ -189,7 +189,7 @@
       "selectedModelProvider": "Definido por el modelo seleccionado.",
       "selectedModelValue": "Definido por el modelo seleccionado.",
       "brandLogos": "Tampilkan logo penyedia pihak ketiga dan CLI di Pengaturan.",
-      "cliAppsCatalog": "Instala solo adaptadores CLI de apps que nanobot puede ejecutar localmente; las apps nativas no se modifican.",
+      "cliAppsCatalog": "Instala solo adaptadores CLI de apps que FleetOps puede ejecutar localmente; las apps nativas no se modifican.",
       "cliAppsFilter": "Busca por app, categoría o capacidad.",
       "logs": "Abre la carpeta de registros del motor nativo.",
       "diagnostics": "Exporta un pequeño informe de runtime para soporte.",
@@ -234,11 +234,11 @@
       "loadError": "Tidak dapat memuat pengaturan",
       "unsaved": "Perubahan belum disimpan.",
       "upToDate": "Sudah terbaru.",
-      "savedRestart": "Guardado. Reinicia nanobot para aplicar.",
+      "savedRestart": "Guardado. Reinicia FleetOps para aplicar.",
       "restartAfterSaving": "Guarda los cambios y reinicia cuando puedas.",
       "savedRestartApply": "Guardado. Reinicia cuando puedas.",
       "imageProviderRestart": "Cambios del proveedor de imagen guardados. Reinicia cuando puedas.",
-      "hostRestartAfterSaving": "Al guardar, nanobot reiniciará su motor.",
+      "hostRestartAfterSaving": "Al guardar, FleetOps reiniciará su motor.",
       "hostRestartPending": "Guardado. El motor se reiniciará cuando esté listo.",
       "hostApiUnavailable": "Las acciones del host solo están disponibles en la app nativa.",
       "logsOpened": "Carpeta de registros abierta.",
@@ -257,7 +257,7 @@
       "exporting": "Mengekspor..."
     },
     "byok": {
-      "description": "Gunakan kunci provider Anda sendiri. Nanobot membaca nilai ini dari config saat ini, dan hanya provider yang sudah dikonfigurasi yang bisa dipilih di Umum.",
+      "description": "Gunakan kunci provider Anda sendiri. FleetOps membaca nilai ini dari config saat ini, dan hanya provider yang sudah dikonfigurasi yang bisa dipilih di Umum.",
       "configured": "Terkonfigurasi",
       "notConfigured": "Belum dikonfigurasi",
       "configuredSection": "Terkonfigurasi",
@@ -433,7 +433,7 @@
       "saveCustom": "Simpan MCP",
       "configImport": "Impor mcp.json",
       "importConfig": "Impor",
-      "restartRequired": "Mulai ulang nanobot untuk menyambungkan alat MCP yang diperbarui.",
+      "restartRequired": "Mulai ulang FleetOps untuk menyambungkan alat MCP yang diperbarui.",
       "toolsFound": "{{count}} alat",
       "loading": "Memuat preset MCP...",
       "empty": "Tidak ada preset MCP yang cocok dengan filter ini.",
@@ -461,23 +461,37 @@
       "testForTools": "Jalankan Uji untuk memeriksa dan memilih alat individual."
     },
     "api": {
-      "title": "Server API", "openaiCompatible": "API kompatibel OpenAI", "description": "Hubungkan SDK dan agen melalui endpoint /v1 lokal.",
-      "start": "Mulai server API", "starting": "Memulai...", "stop": "Hentikan", "stopping": "Menghentikan...",
-      "access": "Akses", "thisDevice": "Perangkat ini", "localNetwork": "Jaringan lokal",
-      "localHelp": "Hanya perangkat ini yang dapat terhubung.", "networkHelp": "Perangkat lain dapat terhubung; kunci API diperlukan.",
-      "port": "Port", "portHelp": "API menggunakan port lokal ini.", "apiKey": "Kunci API", "apiKeyHelp": "Klien mengirimkannya sebagai token Bearer.",
-      "apiKeyRequired": "Wajib sebelum membuka API ke jaringan.", "apiKeyPlaceholder": "Masukkan kunci API",
+      "title": "Server API",
+      "openaiCompatible": "API kompatibel OpenAI",
+      "description": "Hubungkan SDK dan agen melalui endpoint /v1 lokal.",
+      "start": "Mulai server API",
+      "starting": "Memulai...",
+      "stop": "Hentikan",
+      "stopping": "Menghentikan...",
+      "access": "Akses",
+      "thisDevice": "Perangkat ini",
+      "localNetwork": "Jaringan lokal",
+      "localHelp": "Hanya perangkat ini yang dapat terhubung.",
+      "networkHelp": "Perangkat lain dapat terhubung; kunci API diperlukan.",
+      "port": "Port",
+      "portHelp": "API menggunakan port lokal ini.",
+      "apiKey": "Kunci API",
+      "apiKeyHelp": "Klien mengirimkannya sebagai token Bearer.",
+      "apiKeyRequired": "Wajib sebelum membuka API ke jaringan.",
+      "apiKeyPlaceholder": "Masukkan kunci API",
       "autoInstall": "Dukungan API akan dipasang otomatis saat dimulai."
     },
     "observability": {
-      "title": "Observabilitas", "configured": "Kredensial tracing tersedia untuk nanobot.",
-      "environment": "Atur LANGFUSE_SECRET_KEY dan LANGFUSE_PUBLIC_KEY, lalu mulai ulang nanobot.", "enable": "Aktifkan dukungan tracing"
+      "title": "Observabilitas",
+      "configured": "Kredensial tracing tersedia untuk FleetOps.",
+      "environment": "Atur LANGFUSE_SECRET_KEY dan LANGFUSE_PUBLIC_KEY, lalu mulai ulang FleetOps.",
+      "enable": "Aktifkan dukungan tracing"
     },
     "legal": {
       "thirdPartyBrands": "Nama produk, logo, dan merek adalah milik pemiliknya masing-masing. Penggunaan hanya untuk identifikasi dan tidak menyiratkan dukungan."
     },
     "apps": {
-      "description": "Tambahkan alat ke nanobot, lalu gunakan dengan @ di chat.",
+      "description": "Tambahkan alat ke FleetOps, lalu gunakan dengan @ di chat.",
       "cliLabel": "Aplikasi",
       "mcpLabel": "Integrasi",
       "channelLabel": "Kanal",
@@ -492,21 +506,21 @@
       "featured": "Alat",
       "loading": "Memuat aplikasi...",
       "empty": "Tidak ada alat yang cocok dengan tampilan ini.",
-      "restartRequired": "Mulai ulang nanobot untuk menerapkan aplikasi dan fitur yang diperbarui."
+      "restartRequired": "Mulai ulang FleetOps untuk menerapkan aplikasi dan fitur yang diperbarui."
     },
     "channels": {
-      "description": "Hubungkan nanobot ke aplikasi chat. Memasang dukungan hanya menambahkan paket integrasi; sebagian besar kanal tetap memerlukan token atau pengaturan workspace.",
+      "description": "Hubungkan FleetOps ke aplikasi chat. Memasang dukungan hanya menambahkan paket integrasi; sebagian besar kanal tetap memerlukan token atau pengaturan workspace.",
       "caption": "{{enabled}} aktif · {{total}} kanal",
       "searchPlaceholder": "Cari kanal",
       "backToChannels": "Semua kanal",
       "catalog": "Kanal",
       "loading": "Memuat kanal...",
       "empty": "Tidak ada kanal yang cocok dengan filter ini.",
-      "restartRequired": "Mulai ulang nanobot untuk menerapkan dukungan kanal yang diperbarui.",
+      "restartRequired": "Mulai ulang FleetOps untuk menerapkan dukungan kanal yang diperbarui.",
       "requires": "Memerlukan: {{requirements}}",
       "setUp": "Siapkan",
       "setupGuide": "Panduan setup",
-      "setupSummary": "Mengaktifkan hanya menyalakan dukungan nanobot. Tambahkan kredensial platform, lalu mulai ulang nanobot.",
+      "setupSummary": "Mengaktifkan hanya menyalakan dukungan FleetOps. Tambahkan kredensial platform, lalu mulai ulang FleetOps.",
       "configKeys": "Kunci konfigurasi",
       "enable": "Aktifkan kanal",
       "disable": "Nonaktifkan kanal",
@@ -515,25 +529,11 @@
       "reconnect": "Hubungkan ulang",
       "feishuQrAlt": "Kode QR koneksi Feishu",
       "feishuScanTitle": "Pindai dengan Feishu",
-      "feishuScanDescription": "Gunakan Feishu atau Lark di ponsel untuk memindai kode ini. nanobot akan menyelesaikan setup secara otomatis setelah otorisasi.",
+      "feishuScanDescription": "Gunakan Feishu atau Lark di ponsel untuk memindai kode ini. FleetOps akan menyelesaikan setup secara otomatis setelah otorisasi.",
       "feishuWaiting": "Menunggu otorisasi...",
       "feishuConnected": "Feishu sudah terhubung.",
       "feishuConnectStopped": "Koneksi dihentikan.",
       "feishuConnecting": "Menghubungkan..."
-    },
-    "nanobotFeatures": {
-      "enabled": "Aktif",
-      "enable": "Aktifkan",
-      "disable": "Nonaktifkan",
-      "ready": "Siap",
-      "missingDependency": "Dukungan belum terpasang",
-      "installSupport": "Instal dukungan",
-      "installConfirmTitle": "Instal dukungan untuk {{name}}?",
-      "installConfirmDescription": "nanobot akan menambahkan yang dibutuhkan {{name}}, lalu mengaktifkannya. Lanjutkan?",
-      "installConfirmAction": "Instal dan aktifkan",
-      "websocketRequired": "Wajib untuk WebUI",
-      "channelDisabled": "Kanal dinonaktifkan",
-      "notEnabled": "Belum aktif"
     },
     "automations": {
       "filters": {
@@ -554,7 +554,7 @@
       "loading": "Memuat otomasi...",
       "noMatches": "Tidak ada otomasi yang cocok dengan tampilan ini.",
       "empty": "Belum ada otomasi.",
-      "emptyHint": "Buat dari tempat tugas ini berjalan agar nanobot menyimpan konteks yang tepat.",
+      "emptyHint": "Buat dari tempat tugas ini berjalan agar FleetOps menyimpan konteks yang tepat.",
       "oneShot": "Satu kali",
       "systemTask": "Automasi yang dikelola sistem",
       "localTrigger": "Pemicu lokal",
@@ -815,7 +815,7 @@
       "imageQuickActions": {
         "icon": {
           "title": "Desain ikon aplikasi",
-          "prompt": "Buat ikon aplikasi 1:1 yang bersih untuk nanobot: robot ramah, gaya vektor sederhana, palet biru dan putih lembut, tanpa teks."
+          "prompt": "Buat ikon aplikasi 1:1 yang bersih untuk FleetOps: robot ramah, gaya vektor sederhana, palet biru dan putih lembut, tanpa teks."
         },
         "sticker": {
           "title": "Buat stiker",
@@ -948,7 +948,7 @@
             "description": "Batalkan giliran agent yang sedang aktif di chat ini."
           },
           "restart": {
-            "title": "Mulai ulang nanobot",
+            "title": "Mulai ulang FleetOps",
             "description": "Mulai ulang proses bot di tempat."
           },
           "status": {
@@ -1111,7 +1111,7 @@
     "close": "Tutup pratinjau file",
     "loading": "Memuat pratinjau...",
     "failed": "Tidak dapat mempratinjau file ini.",
-    "routeMissing": "Pratinjau file memerlukan gateway terbaru. Mulai ulang nanobot gateway lalu coba lagi.",
+    "routeMissing": "Pratinjau file memerlukan gateway terbaru. Mulai ulang FleetOps gateway lalu coba lagi.",
     "resize": "Ubah ukuran pratinjau file",
     "truncated": "Pratinjau dipotong karena file ini besar."
   },
@@ -1129,9 +1129,9 @@
       "title": "Pesan terlalu besar",
       "body": "Server menolak pesan terakhir karena melebihi batas ukuran. Hapus beberapa gambar atau gunakan berkas yang lebih kecil, lalu coba lagi."
     },
-    "workspaceScopeRejected": {
+    "projectSelectionRejected": {
       "title": "Workspace tidak berubah",
-      "body": "Gateway menolak proyek atau mode akses yang diminta, jadi Nanobot tetap memakai workspace sebelumnya."
+      "body": "Gateway menolak proyek atau mode akses yang diminta, jadi FleetOps tetap memakai workspace sebelumnya."
     }
   },
   "workspace": {

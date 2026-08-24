@@ -50,7 +50,7 @@ COMMAND_SPECS = (
     CommandSpec("sessions", (), "/sessions", "List resumable Sessions", CommandAvailability.IDLE, "sessions"),
     CommandSpec("resume", (), "/resume <id>", "Resume a persistent Session", CommandAvailability.IDLE, "resume"),
     CommandSpec("history", (), "/history", "Show visible Session history", CommandAvailability.SESSION, "history"),
-    CommandSpec("workspace", (), "/workspace [absolute-path]", "View or change workspace", CommandAvailability.IDLE, "workspace"),
+    CommandSpec("workspace", (), "/workspace [absolute-path]", "View or choose the workspace for the next Project", CommandAvailability.IDLE, "workspace"),
     CommandSpec("mode", (), "/mode [default|full-auto]", "View or change execution mode", CommandAvailability.IDLE, "mode"),
     CommandSpec("machines", (), "/machines", "Show safe machine summaries", CommandAvailability.IDLE, "machines"),
     CommandSpec("scope", (), "/scope [ids|clear]", "View or replace machine scope", CommandAvailability.IDLE, "scope"),

@@ -121,7 +121,7 @@ def test_http_ingress_returns_safe_ref_and_preview(tmp_path: Path) -> None:
         _env_file=None,
     )
     application = build_fleetops_application(
-        FakeLLM((), model_id="fake-model", capabilities=ModelCapabilities(True, False, True, None)),
+        FakeLLM((), model_id="fake-model", capabilities=ModelCapabilities(True, False, True, 128_000)),
         application_settings=settings,
         product_event_sink=SessionEventHub(),
     )
@@ -159,7 +159,7 @@ def test_message_claims_attachment_atomically(tmp_path: Path) -> None:
         trace_path=tmp_path / "trace.jsonl", trace_enabled=False, _env_file=None,
     )
     application = build_fleetops_application(
-        FakeLLM((), model_id="fake-model", capabilities=ModelCapabilities(True, False, True, None)),
+        FakeLLM((), model_id="fake-model", capabilities=ModelCapabilities(True, False, True, 128_000)),
         application_settings=settings, product_event_sink=SessionEventHub(),
     )
     hub = SessionEventHub()
@@ -172,8 +172,17 @@ def test_message_claims_attachment_atomically(tmp_path: Path) -> None:
             data={"draft_id": "draft_claim1", "source": "browser_dev"},
             files={"file": ("note.txt", b"claim me", "text/plain")},
         ).json()
+        project = client.post(
+            "/api/projects",
+            headers=auth,
+            json={
+                "display_name": "Attachment project",
+                "workspace_root": str(application.default_workspace_root),
+            },
+        )
+        assert project.status_code == 201
         with client.websocket_connect(f"{bootstrap['ws_path']}?token={bootstrap['token']}") as socket:
-            socket.send_json({"type": "new_chat"})
+            socket.send_json({"type": "new_chat", "project_id": project.json()["project_id"]})
             session = socket.receive_json()["session"]
             socket.send_json({
                 "type": "message", "session_id": session["session_id"],

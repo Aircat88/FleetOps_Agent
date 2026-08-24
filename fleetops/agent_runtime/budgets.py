@@ -55,8 +55,15 @@ class ModelRetryExhausted(Exception):
 class ModelRequestRejected(Exception):
     """Raised when a non-retryable model request is rejected by the provider."""
 
-    def __init__(self, safe_message: str) -> None:
+    _ERROR_CODES = {
+        "quota": "model_quota_exhausted",
+        "authentication": "model_authentication_failed",
+    }
+
+    def __init__(self, safe_message: str, *, category: str) -> None:
         self.safe_message = safe_message
+        self.category = category
+        self.error_code = self._ERROR_CODES.get(category, "model_request_rejected")
         super().__init__(safe_message)
 
 

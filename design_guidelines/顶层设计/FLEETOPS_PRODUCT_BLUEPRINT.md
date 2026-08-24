@@ -506,7 +506,7 @@ Phase 6 因此于当时启动。其权威方案见 [Phase 6 通用智能工作�
 
 Phase 6 及 Phase 6.2 已按既定范围完成：单一 Agent Loop、PreparedAction 单一事实、结构化失败、可信恢复投影、程序性完成门禁和通用能力边界修正均作为后续开发基线保留。阶段 6 的历史问题、删除清单和验收证据继续保留在 Phase 6 目录，不在本文复制。
 
-Phase 7 根据产品决策启动，目标是接入本机单用户浏览器 WebUI。实现优先复用 `D:\CodexWorkSpace\nanobot-main\webui` 的 React/Vite/Tailwind 对话界面，通过 FleetOps Gateway 适配 REST/WebSocket，不复制 nanobot 的业务后端。该阶段及 7.1/7.2 已完成；后续附件、Skill 和桌面输入能力分别由 Phase 8.1～8.3 完成。
+Phase 7 根据产品决策启动，目标是接入本机单用户浏览器 WebUI。实现优先复用 `D:\CodexWorkSpace\nanobot-main\webui` 的 React/Vite/Tailwind 对话界面，通过 FleetOps Gateway 适配 REST/WebSocket，不复制 nanobot 的业务后端。该阶段及 7.1/7.2 已完成；当时暂列为占位的附件、Skill 和桌面输入能力随后已分别由 Phase 8.1～8.3 完成。
 
 ### 9.8 Phase 7～8.3 完成记录（2026-08-22）
 

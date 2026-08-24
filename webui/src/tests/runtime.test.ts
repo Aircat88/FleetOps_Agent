@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getRuntimeHost, isNativeRuntime } from "@/lib/runtime";
 
 afterEach(() => {
-  Reflect.deleteProperty(window, "nanobotHost");
+  Reflect.deleteProperty(window, "fleetopsHost");
 });
 
 describe("runtime host facade", () => {
@@ -18,7 +18,7 @@ describe("runtime host facade", () => {
   it("wraps native host actions behind the runtime facade", async () => {
     const pickFolder = vi.fn(async () => "/tmp/project");
     const restartEngine = vi.fn(async () => undefined);
-    Object.defineProperty(window, "nanobotHost", {
+    Object.defineProperty(window, "fleetopsHost", {
       configurable: true,
       value: {
         getRuntimeInfo: vi.fn(),

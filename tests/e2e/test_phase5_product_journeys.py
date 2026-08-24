@@ -20,6 +20,7 @@ from fleetops.llm.types import (
 )
 from fleetops.llm.events import LLMStreamEvent
 from fleetops.testing.fake_llm import FakeLLM, response_events
+from tests.fixtures.projects import create_project
 
 
 def _response(
@@ -43,7 +44,7 @@ def _response(
 
 class CreateThenCompleteLLM:
     model_id = "fake-model"
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
 
     def __init__(self, call: LLMToolCall) -> None:
         self.call = call
@@ -93,16 +94,18 @@ async def test_direct_question_uses_persistent_product_session(tmp_path):
         FakeLLM(
             (_response(text="The answer is 42."),),
             model_id="fake-model",
-            capabilities=ModelCapabilities(True, False, False, None),
+            capabilities=ModelCapabilities(True, False, False, 128_000),
         ),
         application_settings=_settings(tmp_path),
     )
     await application.start()
     try:
+        project = await create_project(application, actor_id="operator")
         turn = await application.sessions.start_session(
             query="What is the answer?",
             environment_id="demo",
             actor_id="operator",
+            project_id=project.project_id,
         )
         messages = await application.session_store.list_messages(turn.session_id)
     finally:
@@ -129,10 +132,12 @@ async def test_full_auto_coding_executes_one_frozen_prepared_action(tmp_path):
     )
     await application.start()
     try:
+        project = await create_project(application, actor_id="fleetops-console")
         turn = await application.sessions.start_session(
             query="create result.txt",
             environment_id="demo",
             actor_id="fleetops-console",
+            project_id=project.project_id,
             mode=SessionMode.FULL_AUTO,
         )
         calls = await application.session_store.list_tool_calls(turn.session_id)

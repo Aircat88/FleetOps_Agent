@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
-contextBridge.exposeInMainWorld("nanobotHost", {
+contextBridge.exposeInMainWorld("fleetopsHost", {
   pickFolder: () => ipcRenderer.invoke("fleetops:pick-folder"),
   pickAttachments: (request) => ipcRenderer.invoke("fleetops:pick-attachments", request),
 });

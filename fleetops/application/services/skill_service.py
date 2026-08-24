@@ -104,7 +104,7 @@ class SkillSnapshot:
     version: str | None
     description: str
     scope_kind: str
-    workspace_root: str | None
+    project_id: str | None
     selected_by_user: bool
     catalog_position: int
 
@@ -138,13 +138,9 @@ class SkillStore(Protocol):
     ) -> SkillPackage: ...
     async def list_skill_packages(self) -> tuple[SkillPackage, ...]: ...
     async def get_skill_package(self, skill_id: str) -> SkillPackage | None: ...
-    async def set_skill_enablement(
-        self, skill_id: str, *, scope_kind: str, scope_key: str, workspace_root: str | None,
-        enabled: bool, expected_revision: int, reason: str | None, now: datetime,
-    ) -> int: ...
-    async def replace_skill_project_enablements(
-        self, skill_id: str, *, workspace_roots: tuple[str, ...],
-        expected_enablements: tuple[tuple[str, str | None, int], ...],
+    async def replace_skill_enablements(
+        self, skill_id: str, *, global_enabled: bool, global_revision: int,
+        project_enablements: tuple[tuple[str, bool, int], ...],
         reason: str | None, now: datetime,
     ) -> tuple[dict[str, Any], ...]: ...
     async def retire_skill(
@@ -154,7 +150,7 @@ class SkillStore(Protocol):
         self, skill_id: str, *, expected_revision: int, now: datetime,
     ) -> SkillPackage | None: ...
     async def skill_enablements(self, skill_id: str) -> tuple[dict[str, Any], ...]: ...
-    async def list_effective_skills(self, workspace_root: str) -> tuple[dict[str, Any], ...]: ...
+    async def list_effective_skills(self, project_id: str) -> tuple[dict[str, Any], ...]: ...
     async def get_run_skill_snapshots(self, run_id: str) -> tuple[SkillSnapshot, ...]: ...
     async def append_run_skill_load(self, load: SkillLoad) -> None: ...
     async def list_run_skill_loads(self, run_id: str) -> tuple[SkillLoad, ...]: ...
@@ -173,6 +169,40 @@ class SkillService:
     @property
     def limits(self) -> SkillLimits:
         return self._limits
+
+    async def replace_enablements(
+        self, skill_id: str, *, global_enabled: bool, global_revision: int,
+        project_enablements: tuple[tuple[str, bool, int], ...],
+        reason: str | None = None,
+    ) -> tuple[dict[str, Any], ...]:
+        """Atomically save the global switch and every project switch."""
+        package = await self._store.get_skill_package(skill_id)
+        if package is None:
+            raise SkillServiceError("selected_skill_invalid", "Skill is unavailable")
+        identifiers: set[str] = set()
+        if global_revision < 0:
+            raise SkillServiceError("scope_invalid", "Global Skill setting is invalid")
+        if package.retired_at is not None and global_enabled:
+            raise SkillServiceError("skill_retired", "Retired Skills cannot be enabled")
+        for project_id, enabled, revision in project_enablements:
+            if not project_id.strip() or project_id == "__global__":
+                raise SkillServiceError("scope_invalid", "Project identity is required")
+            if revision < 0 or project_id in identifiers:
+                raise SkillServiceError("scope_invalid", "Project Skill settings are invalid")
+            identifiers.add(project_id)
+            if package.retired_at is not None and enabled:
+                raise SkillServiceError("skill_retired", "Retired Skills cannot be enabled")
+        try:
+            return await self._store.replace_skill_enablements(
+                skill_id,
+                global_enabled=global_enabled,
+                global_revision=global_revision,
+                project_enablements=project_enablements,
+                reason=_optional_reason(reason),
+                now=datetime.now(timezone.utc),
+            )
+        except ValueError as exc:
+            raise SkillServiceError("stale_revision", "Skill setting changed; refresh and retry") from exc
 
     async def initialize(self) -> None:
         await asyncio.to_thread(self._initialize_sync)
@@ -593,12 +623,11 @@ class SkillService:
         if target.exists():
             shutil.rmtree(target)
 
-    async def list_skills(self, workspace_root: str | None = None) -> tuple[dict[str, Any], ...]:
-        normalized = self.normalize_workspace(workspace_root) if workspace_root else None
+    async def list_skills(self, project_id: str | None = None) -> tuple[dict[str, Any], ...]:
         packages = await self._store.list_skill_packages()
         effective = {
             item["skill_id"]: item
-            for item in ((await self._store.list_effective_skills(normalized)) if normalized else ())
+            for item in ((await self._store.list_effective_skills(project_id)) if project_id else ())
         }
         results = []
         for package in packages:
@@ -606,7 +635,7 @@ class SkillService:
                 continue
             status = effective.get(package.skill_id, {})
             enablements = await self._store.skill_enablements(package.skill_id)
-            if normalized is None:
+            if project_id is None:
                 global_setting = next(
                     (
                         item for item in enablements
@@ -627,18 +656,20 @@ class SkillService:
                 "enablement_revision": int(status.get("revision", 0)),
                 "effective_scope_kind": status.get("scope_kind"),
                 "enabled_project_count": sum(
-                    item["scope_kind"] == "workspace" and item["enabled"]
+                    item["scope_kind"] == "project" and item["enabled"]
                     for item in enablements
                 ),
                 "requirements": self._dependency_status(package.manifest),
             })
         return tuple(sorted(results, key=lambda item: (str(item["display_name"]).casefold(), str(item["skill_id"]))))
 
-    async def skill_detail(self, skill_id: str, workspace_root: str | None = None) -> dict[str, Any] | None:
+    async def skill_detail(
+        self, skill_id: str, project_id: str | None = None
+    ) -> dict[str, Any] | None:
         package = await self._store.get_skill_package(skill_id)
         if package is None:
             return None
-        values = await self.list_skills(workspace_root)
+        values = await self.list_skills(project_id)
         summary = next((item for item in values if item["skill_id"] == skill_id), None)
         if summary is None:
             return None
@@ -678,63 +709,6 @@ class SkillService:
             "enablements": list(await self._store.skill_enablements(skill_id)),
         }
 
-    async def set_enablement(
-        self, skill_id: str, *, scope_kind: str, workspace_root: str | None,
-        enabled: bool, expected_revision: int, reason: str | None,
-    ) -> int:
-        package = await self._store.get_skill_package(skill_id)
-        if package is None:
-            raise SkillServiceError("selected_skill_invalid", "Skill is unavailable")
-        if package.retired_at is not None and enabled:
-            raise SkillServiceError("skill_retired", "Retired Skills cannot be enabled")
-        if scope_kind == "global":
-            if workspace_root is not None:
-                raise SkillServiceError("scope_invalid", "Global scope does not use a workspace path")
-            scope_key, normalized = "__global__", None
-        elif scope_kind == "workspace":
-            normalized = self.normalize_workspace(workspace_root)
-            scope_key = normalized.casefold() if os.name == "nt" else normalized
-        else:
-            raise SkillServiceError("scope_invalid", "Skill scope must be global or workspace")
-        try:
-            return await self._store.set_skill_enablement(
-                skill_id, scope_kind=scope_kind, scope_key=scope_key,
-                workspace_root=normalized, enabled=enabled,
-                expected_revision=expected_revision, reason=_optional_reason(reason),
-                now=datetime.now(timezone.utc),
-            )
-        except ValueError as exc:
-            raise SkillServiceError("stale_revision", "Skill setting changed; refresh and retry") from exc
-
-    async def replace_project_enablements(
-        self, skill_id: str, *, workspace_roots: object,
-        expected_enablements: object, reason: str | None,
-    ) -> tuple[dict[str, Any], ...]:
-        package = await self._store.get_skill_package(skill_id)
-        if package is None:
-            raise SkillServiceError("selected_skill_invalid", "Skill is unavailable")
-        if not isinstance(workspace_roots, list) or not all(isinstance(item, str) for item in workspace_roots):
-            raise SkillServiceError("scope_invalid", "Project list must contain workspace paths")
-        normalized_by_key: dict[str, str] = {}
-        for item in workspace_roots:
-            root = self.normalize_workspace(item)
-            key = root.casefold() if os.name == "nt" else root
-            normalized_by_key[key] = root
-        normalized_roots = tuple(sorted(normalized_by_key.values()))
-        if package.retired_at is not None and normalized_roots:
-            raise SkillServiceError("skill_retired", "Retired Skills cannot be enabled")
-        expected = self._normalize_expected_enablements(expected_enablements)
-        try:
-            return await self._store.replace_skill_project_enablements(
-                skill_id,
-                workspace_roots=normalized_roots,
-                expected_enablements=expected,
-                reason=_optional_reason(reason),
-                now=datetime.now(timezone.utc),
-            )
-        except ValueError as exc:
-            raise SkillServiceError("stale_revision", "Skill setting changed; refresh and retry") from exc
-
     async def retire(self, skill_id: str, *, expected_revision: int, reason: str | None) -> dict[str, Any]:
         try:
             package = await self._store.retire_skill(
@@ -766,46 +740,6 @@ class SkillService:
         except OSError as exc:
             raise SkillServiceError("skill_delete_failed", "Skill 文件删除失败，请稍后重试") from exc
         return self.package_payload(package)
-
-    @staticmethod
-    def normalize_workspace(value: str | None) -> str:
-        if not value:
-            raise SkillServiceError("scope_invalid", "Workspace scope requires an existing directory")
-        path = Path(value).expanduser().resolve()
-        if not path.is_dir():
-            raise SkillServiceError("scope_invalid", "Workspace scope requires an existing directory")
-        return str(path)
-
-    @staticmethod
-    def _normalize_expected_enablements(value: object) -> tuple[tuple[str, str | None, int], ...]:
-        if not isinstance(value, list):
-            raise SkillServiceError("scope_invalid", "Expected Skill settings are required")
-        normalized: list[tuple[str, str | None, int]] = []
-        for item in value:
-            if not isinstance(item, dict):
-                raise SkillServiceError("scope_invalid", "Invalid Skill settings")
-            scope_kind = item.get("scope_kind")
-            workspace_root = item.get("workspace_root")
-            revision = item.get("revision")
-            if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
-                raise SkillServiceError("scope_invalid", "Invalid Skill settings")
-            if scope_kind == "global" and workspace_root is None:
-                normalized.append(("global", None, revision))
-                continue
-            if scope_kind == "workspace" and isinstance(workspace_root, str):
-                normalized.append(("workspace", str(Path(workspace_root).expanduser().resolve()), revision))
-                continue
-            raise SkillServiceError("scope_invalid", "Invalid Skill settings")
-        keys = [(scope_kind, workspace_root) for scope_kind, workspace_root, _ in normalized]
-        if len(set(keys)) != len(keys):
-            raise SkillServiceError("scope_invalid", "Invalid Skill settings")
-        return tuple(sorted(
-            normalized,
-            key=lambda item: (
-                item[0],
-                item[1].casefold() if os.name == "nt" and item[1] is not None else item[1] or "",
-            ),
-        ))
 
     async def catalog_for_run(self, run_id: str) -> tuple[SkillSnapshot, ...]:
         return await self._store.get_run_skill_snapshots(run_id)
@@ -901,7 +835,7 @@ class SkillService:
                 {
                     "skill_id": item.skill_id, "display_name": item.display_name,
                     "version": item.version, "content_sha256": item.content_sha256,
-                    "scope_kind": item.scope_kind, "workspace_root": item.workspace_root,
+                    "scope_kind": item.scope_kind, "project_id": item.project_id,
                     "selected_by_user": item.selected_by_user,
                 }
                 for item in snapshots

@@ -8,6 +8,7 @@ from typing import Mapping
 from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.events import EventSink
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
+from fleetops.domain.project import ProjectAccessContext
 from fleetops.agent_runtime.runtime import AgentRuntime
 from fleetops.application.ports.audit import AuditPort
 from fleetops.application.ports.artifact import ArtifactStore
@@ -29,9 +30,11 @@ from fleetops.llm.adapters.openai_compatible import OpenAICompatibleAdapter
 from fleetops.llm.client import LLMClient
 from fleetops.llm.types import ModelCapabilities
 from fleetops.tools.core.registry import ToolRegistry, ToolsetSnapshot
+from fleetops.domain.tool_contract import ToolContractSnapshot
 from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.tools.core.types import SessionToolAuthorizer
 from fleetops.agents.fleetops.tool_calls import ToolCallTransitionPort
+from fleetops.application.ports.plugin import PluginAvailabilityPort
 
 
 class BootstrapConfigurationError(ValueError):
@@ -49,6 +52,9 @@ class RuntimeBundle:
     model_capabilities: ModelCapabilities
     policy_version: str
     model_ids: tuple[str, ...]
+    tool_snapshot: tuple[ToolContractSnapshot, ...]
+    plugin_snapshots: tuple[dict[str, object], ...] = ()
+    plugin_instructions: tuple[dict[str, object], ...] = ()
 
 
 def build_llm_client(settings: LLMSettings) -> LLMClient:
@@ -102,6 +108,9 @@ def build_runtime(
     tool_call_transitions: ToolCallTransitionPort | None = None,
     persistence: object | None = None,
     llm_clients: Mapping[str, LLMClient] | None = None,
+    plugin_snapshots: tuple[dict[str, object], ...] = (),
+    plugin_instructions: tuple[dict[str, object], ...] = (),
+    plugin_availability: PluginAvailabilityPort | None = None,
 ) -> RuntimeBundle:
     toolset = registry.snapshot()
     tools = ToolRuntime(
@@ -124,6 +133,7 @@ def build_runtime(
         session_authorizer=session_authorizer,
         tool_call_transitions=tool_call_transitions,
         persistence=persistence,
+        plugin_availability=plugin_availability,
     )
     clients = dict(llm_clients or {llm.model_id: llm})
     if llm.model_id not in clients:
@@ -147,6 +157,9 @@ def build_runtime(
         model_capabilities=llm.capabilities,
         policy_version=policy.version,
         model_ids=tuple(clients),
+        tool_snapshot=toolset.contracts,
+        plugin_snapshots=plugin_snapshots,
+        plugin_instructions=plugin_instructions,
     )
 
 
@@ -159,13 +172,26 @@ def new_run_context(
     run_id: str | None = None,
     session_id: str | None = None,
     session_revision: int | None = None,
+    project_access: ProjectAccessContext | None = None,
 ) -> RunContext:
     if run_spec.model_id not in bundle.model_ids:
         raise BootstrapConfigurationError("RunSpec model is not registered")
-    if run_spec.tool_names != bundle.toolset.names:
-        raise BootstrapConfigurationError("RunSpec tools do not match runtime")
+    if run_spec.tool_snapshot != bundle.tool_snapshot:
+        raise BootstrapConfigurationError("RunSpec Tool contract does not match runtime")
     if run_spec.policy_version != bundle.policy_version:
         raise BootstrapConfigurationError("RunSpec policy does not match runtime")
+    if run_spec.plugin_snapshot != bundle.plugin_snapshots:
+        raise BootstrapConfigurationError("RunSpec plugins do not match runtime")
+    if run_spec.plugin_instructions != bundle.plugin_instructions:
+        raise BootstrapConfigurationError("RunSpec plugin instructions do not match runtime")
+    if project_access is not None:
+        snapshot = run_spec.project_snapshot
+        if snapshot != {
+            "project_id": project_access.project_id,
+            "workspace_root": project_access.workspace_root,
+            "project_revision": project_access.scope_revision,
+        }:
+            raise BootstrapConfigurationError("RunSpec project snapshot does not match access context")
     return RunContext.create(
         actor_id=actor_id,
         spec=run_spec,
@@ -174,4 +200,5 @@ def new_run_context(
         run_id=run_id,
         session_id=session_id,
         session_revision=session_revision,
+        project_access=project_access,
     )

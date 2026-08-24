@@ -62,9 +62,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
-  WorkspaceAccessMenu,
-  WorkspaceProjectPicker,
-} from "@/components/thread/WorkspaceControls";
+  ProjectPicker,
+  SessionModeMenu,
+} from "@/components/thread/ProjectControls";
 import {
   ACCEPT_ATTR,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -76,19 +76,16 @@ import {
 } from "@/hooks/useAttachedImages";
 import { useClipboardAndDrop } from "@/hooks/useClipboardAndDrop";
 import { useLogoFallback } from "@/hooks/useLogoFallback";
-import type { SendAttachment, SendOptions } from "@/hooks/useNanobotStream";
+import type { ComposerSendOptions, SendAttachment } from "@/fleetops/attachments";
+import type { FleetOpsProject, ProjectSelection } from "@/fleetops/types";
 import { useVoiceRecorder, type VoiceRecorderErrorKey } from "@/hooks/useVoiceRecorder";
 import type {
   CliAppInfo,
   GoalStateWsPayload,
   McpPresetInfo,
-  OutboundCliAppMention,
-  OutboundMcpPresetMention,
   SlashCommand,
   SkillSummary,
   WebUIIngressLimits,
-  WorkspaceScopePayload,
-  WorkspacesPayload,
 } from "@/lib/types";
 import {
   inferProviderFromModelName,
@@ -164,7 +161,7 @@ function getVoiceShortcutLabel(): string {
 }
 
 interface ThreadComposerProps {
-  onSend: (content: string, images?: SendAttachment[], options?: SendOptions) => void;
+  onSend: (content: string, images?: SendAttachment[], options?: ComposerSendOptions) => void;
   disabled?: boolean;
   placeholder?: string;
   isStreaming?: boolean;
@@ -195,13 +192,14 @@ interface ThreadComposerProps {
   runStartedAt?: number | null;
   /** Sustained objective for this chat (WebSocket ``goal_state``). */
   goalState?: GoalStateWsPayload;
-  workspaceScope?: WorkspaceScopePayload | null;
-  workspaceDefaultScope?: WorkspaceScopePayload | null;
-  workspaceControls?: WorkspacesPayload["controls"] | null;
-  workspaceScopeDisabled?: boolean;
-  treatDefaultWorkspaceAsProject?: boolean;
-  workspaceError?: string | null;
-  onWorkspaceScopeChange?: (scope: WorkspaceScopePayload) => void;
+  projectSelection?: ProjectSelection | null;
+  projects?: FleetOpsProject[];
+  projectSelectionDisabled?: boolean;
+  projectError?: string | null;
+  onProjectSelectionChange?: (selection: ProjectSelection) => void;
+  sessionMode?: "approval_required" | "full_auto";
+  canUseFullAccess?: boolean;
+  onSessionModeChange?: (mode: "approval_required" | "full_auto") => void;
   pendingQueueKey?: string | null;
   transcriptionProvider?: string | null;
   ingressLimits?: WebUIIngressLimits | null;
@@ -228,9 +226,9 @@ const SLASH_PALETTE_GAP_PX = 8;
 const SLASH_PALETTE_MAX_HEIGHT_PX = 288;
 const SLASH_PALETTE_MIN_HEIGHT_PX = 144;
 const SLASH_PALETTE_CHROME_PX = 12;
-const SLASH_RECENTS_STORAGE_KEY = "nanobot.webui.slashCommandRecents";
+const SLASH_RECENTS_STORAGE_KEY = "fleetops.webui.slashCommandRecents";
 const SLASH_RECENTS_LIMIT = 5;
-const QUEUED_PROMPTS_STORAGE_PREFIX = "nanobot.webui.composerQueuedGuidance.v1:";
+const QUEUED_PROMPTS_STORAGE_PREFIX = "fleetops.webui.composerQueuedGuidance.v1:";
 const QUEUED_PROMPTS_LIMIT = 20;
 const QUEUED_PROMPT_MAX_CHARS = 4000;
 
@@ -532,30 +530,6 @@ function buildGoalMarkdownBody(summary: string, objective: string): string {
   return o || s;
 }
 
-function cliAppMentionPayload(app: CliAppInfo): OutboundCliAppMention {
-  return {
-    name: app.name,
-    display_name: app.display_name,
-    category: app.category,
-    entry_point: app.entry_point,
-    logo_url: app.logo_url ?? null,
-    brand_color: app.brand_color ?? null,
-  };
-}
-
-function mcpPresetMentionPayload(preset: McpPresetInfo): OutboundMcpPresetMention {
-  return {
-    name: preset.name,
-    display_name: preset.display_name,
-    category: preset.category,
-    transport: preset.transport,
-    status: preset.status,
-    configured: preset.configured,
-    logo_url: preset.logo_url ?? null,
-    brand_color: preset.brand_color ?? null,
-  };
-}
-
 function RunPulseIcon() {
   return (
     <span className="run-pulse-icon relative flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden>
@@ -715,10 +689,10 @@ function RunElapsedStrip({
       {goalPanelOpen && canExpandGoal && markdownBody ? (
         <div
           ref={panelRef}
-          id="nanobot-goal-panel-root"
+          id="fleetops-goal-panel-root"
           role="dialog"
           aria-modal="false"
-          aria-labelledby="nanobot-goal-panel-title"
+          aria-labelledby="fleetops-goal-panel-title"
           tabIndex={-1}
           className={cn(
             "absolute bottom-[calc(100%+8px)] left-3 right-3 z-[50] flex max-w-none flex-col overflow-hidden",
@@ -729,7 +703,7 @@ function RunElapsedStrip({
         >
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-black/[0.06] px-3 py-2 dark:border-white/[0.08]">
             <h2
-              id="nanobot-goal-panel-title"
+              id="fleetops-goal-panel-title"
               className="min-w-0 truncate text-[13px] font-semibold tracking-tight text-foreground"
             >
               {t("thread.composer.goalStateSheetTitle")}
@@ -748,7 +722,7 @@ function RunElapsedStrip({
             </button>
           </div>
           <div
-            id="nanobot-goal-panel-scroll"
+            id="fleetops-goal-panel-scroll"
             className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-3 pb-3 pt-2"
           >
             <MarkdownText className="max-w-none text-[13.5px] leading-relaxed text-foreground/90">
@@ -790,7 +764,7 @@ function RunElapsedStrip({
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             )}
             aria-expanded={goalPanelOpen}
-            aria-controls={goalPanelOpen ? "nanobot-goal-panel-root" : undefined}
+            aria-controls={goalPanelOpen ? "fleetops-goal-panel-root" : undefined}
             aria-label={t("thread.composer.goalStateExpandAria")}
             title={t("thread.composer.goalStateExpandAria")}
             onClick={() => setGoalPanelOpen((o) => !o)}
@@ -832,13 +806,14 @@ export function ThreadComposer({
   onTranscribeAudio,
   runStartedAt = null,
   goalState,
-  workspaceScope = null,
-  workspaceDefaultScope = null,
-  workspaceControls = null,
-  workspaceScopeDisabled = false,
-  treatDefaultWorkspaceAsProject = false,
-  workspaceError = null,
-  onWorkspaceScopeChange,
+  projectSelection = null,
+  projects = [],
+  projectSelectionDisabled = false,
+  projectError = null,
+  onProjectSelectionChange,
+  sessionMode,
+  canUseFullAccess = false,
+  onSessionModeChange,
   pendingQueueKey = null,
   transcriptionProvider = null,
   ingressLimits = null,
@@ -876,11 +851,7 @@ export function ThreadComposer({
     () => queuedPromptsStorageKey(pendingQueueKey),
     [pendingQueueKey],
   );
-  const showProjectPicker =
-    isHero
-    && !!workspaceDefaultScope
-    && !!onWorkspaceScopeChange
-    && workspaceControls?.can_change_project !== false;
+  const showProjectPicker = isHero && !!onProjectSelectionChange;
 
   useEffect(() => {
     secondEnterPromptIdRef.current = null;
@@ -1212,22 +1183,6 @@ export function ThreadComposer({
   const hasMentionDecorations = mentionSegments.some(
     (segment) => segment.kind === "cli" || segment.kind === "mcp",
   );
-  const activeCliMentionApps = useMemo(() => {
-    const seen = new Set<string>();
-    return mentionSegments.flatMap((segment) => {
-      if (segment.kind !== "cli" || seen.has(segment.app.name)) return [];
-      seen.add(segment.app.name);
-      return [segment.app];
-    });
-  }, [mentionSegments]);
-  const activeMcpPresetMentions = useMemo(() => {
-    const seen = new Set<string>();
-    return mentionSegments.flatMap((segment) => {
-      if (segment.kind !== "mcp" || seen.has(segment.preset.name)) return [];
-      seen.add(segment.preset.name);
-      return [segment.preset];
-    });
-  }, [mentionSegments]);
   const [slashPaletteLayout, setSlashPaletteLayout] = useState<SlashPaletteLayout>({
     placement: "above",
     maxHeight: SLASH_PALETTE_MAX_HEIGHT_PX,
@@ -1703,20 +1658,14 @@ export function ThreadComposer({
             preview: { kind: img.kind, url: img.dataUrl, name: img.file.name },
           }))
         : undefined;
-    const attachedCliApps = activeCliMentionApps.map(cliAppMentionPayload);
-    const attachedMcpPresets = activeMcpPresetMentions.map(mcpPresetMentionPayload);
-    const options: SendOptions | undefined =
-      attachedCliApps.length > 0 || attachedMcpPresets.length > 0 || selectedSkills.length > 0
+    const options: ComposerSendOptions | undefined =
+      selectedSkills.length > 0
         ? {
-            ...(attachedCliApps.length > 0 ? { cliApps: attachedCliApps } : {}),
-            ...(attachedMcpPresets.length > 0 ? { mcpPresets: attachedMcpPresets } : {}),
-            ...(selectedSkills.length > 0 ? { selectedSkillIds: selectedSkills.map((skill) => skill.skill_id) } : {}),
+            selectedSkillIds: selectedSkills.map((skill) => skill.skill_id),
           }
         : undefined;
     const hasPlainTextCommandPayload =
       payload === undefined
-      && attachedCliApps.length === 0
-      && attachedMcpPresets.length === 0
       && selectedSkills.length === 0;
     const slashLifecycle = hasPlainTextCommandPayload
       ? slashCommandLifecycle(content, slashCommands)
@@ -1752,8 +1701,6 @@ export function ThreadComposer({
     clear();
     clearComposerText();
   }, [
-    activeCliMentionApps,
-    activeMcpPresetMentions,
     canSend,
     clear,
     clearComposerText,
@@ -2133,13 +2080,13 @@ export function ThreadComposer({
                 isHero={isHero}
                 levels={voiceRecorder.levels}
               />
-            ) : workspaceScope ? (
-              <WorkspaceAccessMenu
-                scope={workspaceScope}
-                disabled={disabled || workspaceScopeDisabled}
-                canUseFullAccess={workspaceControls?.can_use_full_access !== false}
+            ) : sessionMode ? (
+              <SessionModeMenu
+                mode={sessionMode}
+                disabled={disabled || projectSelectionDisabled}
+                canUseFullAccess={canUseFullAccess}
                 isHero={isHero}
-                onChange={onWorkspaceScopeChange}
+                onChange={onSessionModeChange}
               />
             ) : null}
           </div>
@@ -2239,16 +2186,13 @@ export function ThreadComposer({
             </Button>
           </div>
         </div>
-        <WorkspaceProjectPicker
-          isHero={isHero}
-          disabled={disabled || workspaceScopeDisabled}
-          scope={workspaceScope}
-          defaultScope={workspaceDefaultScope}
-          controls={workspaceControls}
-          treatDefaultWorkspaceAsProject={treatDefaultWorkspaceAsProject}
-          error={workspaceError}
-          onChange={onWorkspaceScopeChange}
-        />
+        {showProjectPicker ? <ProjectPicker
+          disabled={disabled || projectSelectionDisabled}
+          selection={projectSelection}
+          projects={projects}
+          error={projectError}
+          onChange={onProjectSelectionChange}
+        /> : null}
       </div>
     </form>
   );

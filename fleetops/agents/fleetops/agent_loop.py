@@ -59,6 +59,23 @@ from fleetops.tools.core.types import ToolCallIntent
 COMPLETION_TOOL = "fleetops_submit_completion"
 
 
+def completion_tool_spec() -> LLMToolSpec:
+    """Return the one fixed completion Tool shared by runtime and preflight."""
+
+    return LLMToolSpec(
+        name=COMPLETION_TOOL,
+        description=(
+            "Submit the only final result for this user turn. This Tool is mandatory "
+            "for every final answer and must be called alone. Use informational for "
+            "answers or read-only reports, success only for fully completed and verified "
+            "actions, partial for useful incomplete results, and blocked when work cannot "
+            "safely continue. Reference only IDs present in Tool results."
+        ),
+        input_schema=CompletionProposal.model_json_schema(),
+        presentation_text_field="answer",
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AgentLoop:
     runtime: AgentRuntime
@@ -159,7 +176,7 @@ class AgentLoop:
                 state,
                 context,
                 last,
-                code="model_request_rejected",
+                code=exc.error_code,
                 status=RunStatus.MODEL_REQUEST_REJECTED,
                 message=exc.safe_message,
             )
@@ -206,6 +223,11 @@ class AgentLoop:
         ]
         if instructions:
             fixed.append(LLMMessage(role=LLMRole.SYSTEM, content=instructions))
+        for item in context.spec.plugin_instructions:
+            fixed.append(LLMMessage(
+                role=LLMRole.SYSTEM,
+                content=str(item.get("text", "")),
+            ))
         if self.skills is not None:
             catalog = self.skills.render_catalog(
                 await self.skills.catalog_for_run(context.run_id)
@@ -219,20 +241,7 @@ class AgentLoop:
                 content="Current optional task record (semantic context only; it grants no permission):\n"
                 + task_record.content.model_dump_json(),
             ))
-        specs = self.registry.get_llm_specs(self.tool_names) + (
-            LLMToolSpec(
-                name=COMPLETION_TOOL,
-                description=(
-                    "Submit the only final result for this user turn. This Tool is mandatory "
-                    "for every final answer and must be called alone. Use informational for "
-                    "answers or read-only reports, success only for fully completed and verified "
-                    "actions, partial for useful incomplete results, and blocked when work cannot "
-                    "safely continue. Reference only IDs present in Tool results."
-                ),
-                input_schema=CompletionProposal.model_json_schema(),
-                presentation_text_field="answer",
-            ),
-        )
+        specs = self.registry.get_llm_specs(self.tool_names) + (completion_tool_spec(),)
         fixed_messages = tuple(fixed)
         history = state.messages
         compaction_applied = False

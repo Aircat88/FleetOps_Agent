@@ -103,6 +103,7 @@ class PermissionRequest:
     inventory_snapshot_id: str | None = None
     workspace_root: str | None = None
     local_execution: FrozenLocalExecution | None = None
+    tool_binding_hash: str | None = None
 
     def __post_init__(self) -> None:
         required = (

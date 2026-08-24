@@ -6,12 +6,13 @@ import type { FleetOpsSession } from "@/fleetops/types";
 const actions = {
   newChat: vi.fn(), attach: vi.fn(), submit: vi.fn(), cancel: vi.fn(),
   reply: vi.fn(), setScope: vi.fn(), loadOlder: vi.fn(), closeSession: vi.fn(), clearError: vi.fn(),
-  selectModel: vi.fn(), setDraftScope: vi.fn(), loadSessionInfo: vi.fn(),
+  selectModel: vi.fn(), setDraftProject: vi.fn(), loadSessionInfo: vi.fn(),
   loadRunSkills: vi.fn(),
+  renameProject: vi.fn(), setProjectArchived: vi.fn(), deleteProject: vi.fn(),
 };
 
 const activeSession = {
-  session_id: "session-one", environment_id: "demo", model_id: "fake-model",
+  session_id: "session-one", project_id: "p-workspace", environment_id: "demo", model_id: "fake-model",
   status: "open", phase: "idle", mode: "approval_required", revision: 2,
   workspace_root: "D:/workspace", machine_scope: [], scope_revision: 1,
   created_at: "2026-08-20T12:00:00Z", updated_at: "2026-08-20T12:00:00Z",
@@ -52,6 +53,10 @@ vi.mock("@/fleetops/useFleetOps", () => ({
       { command: "/stop", title: "Stop", description: "Stop", icon: "square", lifecycle: "stop_active_turn", acceptsArgs: false },
     ],
     sessions: [activeSession], activeSession,
+    projects: [{
+      project_id: "p-workspace", display_name: "workspace", workspace_root: "D:/workspace",
+      status: "active", revision: 1, created_at: "2026-08-20T12:00:00Z", updated_at: "2026-08-20T12:00:00Z",
+    }],
     messages: [
       { id: "user", role: "user", content: "inspect", createdAt: 1, turnId: "run-one", turnPhase: "user", turnSeq: 0 },
       {
@@ -63,7 +68,7 @@ vi.mock("@/fleetops/useFleetOps", () => ({
     ],
     interaction: null, running: false, runStartedAt: null, terminalStatus: "interrupted",
     hasMoreBefore: false, beforeCursor: null, loadingOlder: false, error: null,
-    draftWorkspaceScope: null, creatingSession: false,
+    draftProjectSelection: null, creatingSession: false,
     workspaces: {
       default_workspace_root: "D:/workspace", machines: [],
       controls: { workspace: true, machine_scope: true, mode: true },
@@ -87,7 +92,7 @@ describe("FleetOps application surface", () => {
     window.history.replaceState(null, "", "/#/chat/session-one");
   });
 
-  it("uses the nanobot production thread chain and capability-gates attachments", () => {
+  it("uses the FleetOps thread chain and capability-gates attachments", () => {
     render(<FleetOpsApp />);
 
     expect(screen.getByRole("navigation")).toBeInTheDocument();
@@ -113,10 +118,8 @@ describe("FleetOps application surface", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Start a new chat in workspace" }));
     expect(actions.newChat).toHaveBeenLastCalledWith({
-      project_path: "D:/workspace",
-      project_name: "workspace",
-      access_mode: "restricted",
-      restrict_to_workspace: true,
+      kind: "existing",
+      projectId: "p-workspace",
     });
   });
 
@@ -134,6 +137,15 @@ describe("FleetOps application surface", () => {
 
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("resizes the desktop sidebar from its keyboard-accessible separator", () => {
+    render(<FleetOpsApp />);
+
+    const separator = screen.getByTestId("sidebar-resize-handle");
+    expect(separator).toHaveAttribute("aria-valuenow", "272");
+    fireEvent.keyDown(separator, { key: "Home" });
+    expect(separator).toHaveAttribute("aria-valuenow", "224");
   });
 
   it.each(["Apps", "Automations"])("keeps %s visible and read-only", (label) => {

@@ -148,13 +148,17 @@ class WorkflowRunner:
         except ModelRequestRejected as exc:
             await run.events.emit(
                 RuntimeEventType.MODEL_REQUEST_REJECTED,
-                {"error_code": "model_request_rejected", "last_node": last_node},
+                {
+                    "error_code": exc.error_code,
+                    "category": exc.category,
+                    "last_node": last_node,
+                },
             )
             return RunOutcome(
                 status=RunStatus.MODEL_REQUEST_REJECTED,
                 state=state,
                 last_node=last_node,
-                error_code="model_request_rejected",
+                error_code=exc.error_code,
                 error_message=exc.safe_message,
                 budget=run.budget.snapshot(),
             )

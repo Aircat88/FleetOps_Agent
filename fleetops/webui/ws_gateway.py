@@ -24,7 +24,7 @@ from fleetops.webui.ws_protocol import (
     NewChatFrame,
     SetModelFrame,
     StopFrame,
-    WorkspaceScopeFrame,
+    SessionControlsFrame,
 )
 from fleetops.infrastructure.attachments.service import AttachmentError
 
@@ -104,7 +104,7 @@ class WebUIGateway:
                         metadata = await self.application.sessions.create_session(
                             environment_id=self.environment_id,
                             actor_id=self.actor_id,
-                            workspace_root=frame.workspace_root,
+                            project_id=frame.project_id,
                             mode=SessionMode(frame.mode),
                             machine_scope=frame.machine_scope,
                             model_id=frame.model_id,
@@ -131,10 +131,10 @@ class WebUIGateway:
                         if frame.session_id not in subscriptions:
                             raise PermissionError("Session must be attached before replying")
                         self._spawn(self._reply(frame, send))
-                    elif isinstance(frame, WorkspaceScopeFrame):
+                    elif isinstance(frame, SessionControlsFrame):
                         if frame.session_id not in subscriptions:
-                            raise PermissionError("Session must be attached before changing scope")
-                        metadata = await self._set_scope(frame)
+                            raise PermissionError("Session must be attached before changing controls")
+                        metadata = await self._set_controls(frame)
                         await send({"type": "session_updated", "session": session_payload(metadata)})
                     elif isinstance(frame, SetModelFrame):
                         if frame.session_id not in subscriptions:
@@ -313,7 +313,7 @@ class WebUIGateway:
             await send(self._error("interaction_failed", "Interaction reply failed", session_id=frame.session_id))
             return None
 
-    async def _set_scope(self, frame: WorkspaceScopeFrame):
+    async def _set_controls(self, frame: SessionControlsFrame):
         revision = frame.revision
         metadata = await self.application.sessions.get_session(
             session_id=frame.session_id, actor_id=self.actor_id
@@ -321,14 +321,6 @@ class WebUIGateway:
         if metadata.revision != revision:
             from fleetops.agents.fleetops.session_schemas import SessionErrorCode
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        if frame.workspace_root is not None:
-            metadata = await self.application.sessions.set_workspace(
-                session_id=frame.session_id,
-                workspace_root=frame.workspace_root,
-                actor_id=self.actor_id,
-                expected_revision=revision,
-            )
-            revision = metadata.revision
         if frame.machine_scope is not None:
             metadata = await self.application.sessions.set_machine_scope(
                 session_id=frame.session_id,

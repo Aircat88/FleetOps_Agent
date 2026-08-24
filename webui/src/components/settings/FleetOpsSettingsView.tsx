@@ -10,9 +10,8 @@ import {
 } from "@/components/settings/SettingsView";
 import { Button } from "@/components/ui/button";
 import { SkillsCatalogSettings } from "@/components/settings/SkillsCatalogSettings";
-import type { FleetOpsCapabilities, FleetOpsSession, SettingsSnapshot } from "@/fleetops/types";
+import type { FleetOpsCapabilities, FleetOpsProject, FleetOpsSession, SettingsSnapshot } from "@/fleetops/types";
 import { useSkills } from "@/hooks/useSkills";
-import { normalizeWorkspacePath, projectNameFromPath } from "@/lib/workspace";
 
 export function FleetOpsSettingsView({
   initialSection = "overview",
@@ -20,7 +19,7 @@ export function FleetOpsSettingsView({
   settings,
   token,
   session,
-  sessions,
+  projects,
   capabilities,
   theme,
   onToggleTheme,
@@ -32,7 +31,7 @@ export function FleetOpsSettingsView({
   settings: SettingsSnapshot | null;
   token: string;
   session: FleetOpsSession | null;
-  sessions: FleetOpsSession[];
+  projects: FleetOpsProject[];
   capabilities: FleetOpsCapabilities;
   theme: "light" | "dark";
   onToggleTheme: () => void;
@@ -41,7 +40,6 @@ export function FleetOpsSettingsView({
 }) {
   const [section, setSection] = useState<SettingsSectionKey>(initialSection);
   const skills = useSkills(token);
-  const projectRoots = knownProjectRoots(sessions);
   useEffect(() => setSection(initialSection), [initialSection]);
   const select = (next: SettingsSectionKey) => {
     setSection(next);
@@ -69,7 +67,7 @@ export function FleetOpsSettingsView({
             session={session}
             capabilities={capabilities}
             skills={skills}
-            projectRoots={projectRoots}
+            projects={projects}
             token={token}
             theme={theme}
             onToggleTheme={onToggleTheme}
@@ -80,13 +78,13 @@ export function FleetOpsSettingsView({
   );
 }
 
-function SettingsBody({ section, settings, session, capabilities, skills, projectRoots, token, theme, onToggleTheme }: {
+function SettingsBody({ section, settings, session, capabilities, skills, projects, token, theme, onToggleTheme }: {
   section: SettingsSectionKey;
   settings: SettingsSnapshot | null;
   session: FleetOpsSession | null;
   capabilities: FleetOpsCapabilities;
   skills: import("@/lib/types").SkillSummary[];
-  projectRoots: string[];
+  projects: FleetOpsProject[];
   token: string;
   theme: "light" | "dark";
   onToggleTheme: () => void;
@@ -146,7 +144,7 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
     </SettingsGroup>;
   }
   if (section === "skills") {
-    return <SkillsCatalogSettings skills={skills} token={token} projectRoots={projectRoots} />;
+    return <SkillsCatalogSettings skills={skills} token={token} projects={projects} />;
   }
   const supported = section === "browser" ? false
     : section === "voice" ? capabilities.voice_transcription
@@ -154,7 +152,7 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
         : false;
   return <div className="space-y-4">
     <SettingsGroup>
-      <SettingsRow title={sectionTitle(section)} description="保留 nanobot 信息架构，FleetOps 后端能力将在后续批次接入。">
+      <SettingsRow title={sectionTitle(section)} description="FleetOps 后端能力将在后续批次接入。">
         <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
           <CircleAlert className="h-3.5 w-3.5" />{supported ? "Supported" : "当前版本未接入"}
         </span>
@@ -168,21 +166,8 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
         </SettingsRow>
       ))}
     </SettingsGroup>
-    <p className="text-xs text-muted-foreground">所有占位控件均为只读，不会发送 nanobot Provider、Channel 或配置请求。</p>
+    <p className="text-xs text-muted-foreground">所有占位控件均为只读，不会发送 Provider、Channel 或配置请求。</p>
   </div>;
-}
-
-function knownProjectRoots(sessions: FleetOpsSession[]): string[] {
-  const roots = new Map<string, string>();
-  for (const session of sessions) {
-    const root = session.workspace_root?.trim();
-    if (!root) continue;
-    roots.set(normalizeWorkspacePath(root), root);
-  }
-  return Array.from(roots.values()).sort((left, right) => {
-    const byName = projectNameFromPath(left).localeCompare(projectNameFromPath(right), "zh-CN", { numeric: true });
-    return byName || left.localeCompare(right, "zh-CN");
-  });
 }
 
 function ReadOnly({ title, value }: { title: string; value: unknown }) {

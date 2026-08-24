@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Brain, Check, FileArchive, Loader2, Upload } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { ToggleButton } from "@/components/settings/ToggleButton";
 import {
   Dialog,
   DialogContent,
@@ -17,10 +16,11 @@ import {
   fetchSkillDetail,
   fetchSkills,
   previewSkillImport,
-  replaceSkillProjectEnablements,
-} from "@/lib/api";
+  replaceSkillEnablements,
+} from "@/fleetops/skills";
 import type { SkillDetail, SkillSummary } from "@/lib/types";
-import { projectNameFromPath, shortWorkspacePath } from "@/lib/workspace";
+import type { FleetOpsProject } from "@/fleetops/types";
+import { shortWorkspacePath } from "@/lib/workspace";
 import { cn } from "@/lib/utils";
 
 function refreshSkills() {
@@ -30,11 +30,11 @@ function refreshSkills() {
 export function SkillsCatalogSettings({
   skills,
   token,
-  projectRoots = [],
+  projects = [],
 }: {
   skills: SkillSummary[];
   token: string;
-  projectRoots?: string[];
+  projects?: FleetOpsProject[];
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [catalog, setCatalog] = useState(skills);
@@ -162,7 +162,7 @@ export function SkillsCatalogSettings({
 
       <SkillDetailDialog
         token={token}
-        projectRoots={projectRoots}
+        projects={projects}
         skill={selected}
         open={selected !== null}
         onOpenChange={(open) => !open && setSelected(null)}
@@ -208,21 +208,24 @@ function SkillRow({ skill, onOpen }: { skill: SkillSummary; onOpen: (skill: Skil
 
 function SkillDetailDialog({
   token,
-  projectRoots,
+  projects,
   skill,
   open,
   onOpenChange,
   onChanged,
 }: {
   token: string;
-  projectRoots: string[];
+  projects: FleetOpsProject[];
   skill: SkillSummary | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onChanged: () => Promise<void>;
 }) {
   const [detail, setDetail] = useState<SkillDetail | null>(null);
-  const [selectedRoots, setSelectedRoots] = useState<Set<string>>(new Set());
+  const [globalState, setGlobalState] = useState<EnablementState>({ enabled: false, revision: 0 });
+  const [initialGlobalState, setInitialGlobalState] = useState<EnablementState>({ enabled: false, revision: 0 });
+  const [states, setStates] = useState<Record<string, EnablementState>>({});
+  const [initialStates, setInitialStates] = useState<Record<string, EnablementState>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -235,39 +238,58 @@ function SkillDetailDialog({
       .then((value) => {
         if (cancelled) return;
         setDetail(value);
-        setSelectedRoots(enabledProjectRoots(value));
+        const next = enablementStates(value, projects);
+        setGlobalState(next.global);
+        setInitialGlobalState(next.global);
+        setStates(next.projects);
+        setInitialStates(next.projects);
       })
       .catch(() => !cancelled && setError("无法读取 Skill 详情。"));
     return () => { cancelled = true; };
-  }, [open, skill, token]);
+  }, [open, projects, skill, token]);
 
   if (!skill) return null;
   const active = detail ?? skill;
-  const knownRoots = new Set(projectRoots);
-  const legacyGlobalEnabled = detail?.enablements.some((item) => item.scope_kind === "global" && item.enabled) ?? false;
-  const enabledAnywhere = detail?.enablements.some((item) => item.enabled) ?? true;
-  const toggleProject = (root: string, checked: boolean) => setSelectedRoots((current) => {
-    const next = new Set(current);
-    if (checked) next.add(root);
-    else next.delete(root);
-    return next;
-  });
+  const enabledAnywhere = globalState.enabled || Object.values(states).some((item) => item.enabled);
+  const setProjectState = (projectId: string, enabled: boolean) => {
+    setStates((current) => ({
+      ...current,
+      [projectId]: { enabled, revision: current[projectId]?.revision ?? 0 },
+    }));
+  };
+  const setGlobalEnabled = (enabled: boolean) => {
+    setGlobalState((current) => ({ ...current, enabled }));
+    setStates((current) => Object.fromEntries(projects.map((project) => [
+      project.project_id,
+      { enabled, revision: current[project.project_id]?.revision ?? 0 },
+    ])));
+  };
   const save = async () => {
     if (!detail) return;
     setBusy(true);
     setError(null);
     try {
-      await replaceSkillProjectEnablements(token, active.skill_id, {
-        workspace_roots: Array.from(selectedRoots).filter((root) => knownRoots.has(root)),
-        expected_enablements: detail.enablements.map((item) => ({
-          scope_kind: item.scope_kind,
-          workspace_root: item.workspace_root,
-          revision: item.revision,
-        })),
+      const changed = globalState.enabled !== initialGlobalState.enabled || projects.some((project) => {
+        const current = states[project.project_id] ?? { enabled: false, revision: 0 };
+        const initial = initialStates[project.project_id] ?? { enabled: false, revision: 0 };
+        return current.enabled !== initial.enabled;
       });
+      if (changed) {
+        await replaceSkillEnablements(token, active.skill_id, {
+          global_enablement: globalState,
+          project_enablements: projects.map((project) => ({
+            project_id: project.project_id,
+            ...(states[project.project_id] ?? { enabled: false, revision: 0 }),
+          })),
+        });
+      }
       const next = await fetchSkillDetail(token, active.skill_id);
       setDetail(next);
-      setSelectedRoots(enabledProjectRoots(next));
+      const nextStates = enablementStates(next, projects);
+      setGlobalState(nextStates.global);
+      setInitialGlobalState(nextStates.global);
+      setStates(nextStates.projects);
+      setInitialStates(nextStates.projects);
       await onChanged();
     } catch (reason) {
       setError(reason instanceof ApiError ? reason.message : "项目启用范围保存失败，请刷新后重试。");
@@ -324,21 +346,25 @@ function SkillDetailDialog({
               {!active.retired ? (
                 <DetailSection title="启用到项目">
                   <div className="rounded-[16px] border border-border/45 bg-muted/20">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 px-3 py-2.5">
-                      <p className="text-[12px] text-muted-foreground">点击右侧开关切换；绿色为启用，红色为关闭。</p>
-                      <div className="flex items-center gap-1">
-                        <Button type="button" size="sm" variant="ghost" disabled={busy || projectRoots.length === 0} onClick={() => setSelectedRoots(new Set(projectRoots))}>全部启用</Button>
-                        <Button type="button" size="sm" variant="ghost" disabled={busy || selectedRoots.size === 0} onClick={() => setSelectedRoots(new Set())}>全部关闭</Button>
+                    <div className="flex items-center justify-between gap-3 border-b border-border/40 px-3 py-3">
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-medium text-foreground">全局开关</p>
+                        <p className="mt-0.5 text-[12px] leading-5 text-muted-foreground">切换时会同步打开或关闭下方每个项目；之后可单独调整项目。</p>
                       </div>
+                      <SkillSwitch
+                        checked={globalState.enabled}
+                        disabled={busy}
+                        label="全局 Skill 开关"
+                        onCheckedChange={setGlobalEnabled}
+                      />
                     </div>
-                    {legacyGlobalEnabled ? <p className="mx-3 mt-2 rounded-xl bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">检测到旧的全局启用设置。保存后将改为仅按下方项目开关生效。</p> : null}
-                    {projectRoots.length ? (
+                    {projects.length ? (
                       <div className="divide-y divide-border/40">
-                        {projectRoots.map((root) => <ProjectRow key={root} root={root} enabled={selectedRoots.has(root)} disabled={busy} onToggle={(checked) => toggleProject(root, checked)} />)}
+                        {projects.map((project) => <ProjectRow key={project.project_id} project={project} value={states[project.project_id]?.enabled ?? false} disabled={busy} onChange={(enabled) => setProjectState(project.project_id, enabled)} />)}
                       </div>
-                    ) : <p className="px-3.5 py-8 text-center text-sm text-muted-foreground">暂无可管理项目。请先在项目文件夹中创建一个 Session。</p>}
+                    ) : <p className="px-3.5 py-8 text-center text-sm text-muted-foreground">暂无可管理项目。请先选择目录并创建项目。</p>}
                   </div>
-                  <p className="mt-2 text-xs text-muted-foreground">保存后，未启用的项目与之后新增的项目都保持关闭。</p>
+                  <p className="mt-2 text-xs text-muted-foreground">每个项目保存自己的开关状态；同一路径的项目也互不影响。</p>
                 </DetailSection>
               ) : null}
 
@@ -376,27 +402,91 @@ function SkillDetailDialog({
   );
 }
 
-function enabledProjectRoots(detail: SkillDetail): Set<string> {
-  return new Set(detail.enablements
-    .filter((item) => item.scope_kind === "workspace" && item.enabled && item.workspace_root)
-    .map((item) => item.workspace_root as string));
+type EnablementState = { enabled: boolean; revision: number };
+
+function enablementStates(detail: SkillDetail, projects: FleetOpsProject[]): {
+  global: EnablementState;
+  projects: Record<string, EnablementState>;
+} {
+  const global = detail.enablements.find((item) => item.scope_kind === "global")
+    ?? { enabled: false, revision: 0 };
+  const explicit = new Map(detail.enablements
+    .filter((item) => item.scope_kind === "project" && item.project_id)
+    .map((item) => [item.project_id as string, {
+      enabled: item.enabled,
+      revision: item.revision,
+    }]));
+  return {
+    global: { enabled: global.enabled, revision: global.revision },
+    projects: Object.fromEntries(projects.map((project) => [
+      project.project_id,
+      explicit.get(project.project_id) ?? { enabled: global.enabled, revision: 0 },
+    ])),
+  };
 }
 
-function ProjectRow({ root, enabled, disabled, onToggle }: { root: string; enabled: boolean; disabled: boolean; onToggle: (checked: boolean) => void }) {
+function ProjectRow({ project, value, disabled, onChange }: {
+  project: FleetOpsProject;
+  value: boolean;
+  disabled: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
   return (
     <div className="flex min-w-0 items-center gap-3 px-3 py-2.5">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[14px] font-medium text-foreground">{projectNameFromPath(root)}</p>
-        <p className="mt-0.5 truncate text-[12px] text-muted-foreground" title={root}>{shortWorkspacePath(root)}</p>
+        <p className="truncate text-[14px] font-medium text-foreground">{project.display_name}</p>
+        <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={project.project_id}>{project.project_id.slice(0, 12)} · {shortWorkspacePath(project.workspace_root)}</p>
       </div>
-      <ToggleButton
-        checked={enabled}
+      <div className="flex shrink-0 items-center gap-2">
+        <span className="text-[12px] text-muted-foreground">{value ? "启用" : "关闭"}</span>
+        <SkillSwitch
+        checked={value}
         disabled={disabled}
-        onChange={onToggle}
-        ariaLabel={`${enabled ? "关闭" : "启用"} ${projectNameFromPath(root)} 的 Skill`}
-        label={`${enabled ? "关闭" : "启用"} ${projectNameFromPath(root)} 的 Skill`}
+        aria-label={`${project.display_name} 的 Skill 状态`}
+        onCheckedChange={onChange}
       />
+      </div>
     </div>
+  );
+}
+
+function SkillSwitch({
+  checked,
+  disabled,
+  label,
+  onCheckedChange,
+  "aria-label": ariaLabel,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  label?: string;
+  onCheckedChange: (checked: boolean) => void;
+  "aria-label"?: string;
+}) {
+  const accessibleLabel = ariaLabel ?? label ?? "Skill 开关";
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-label={accessibleLabel}
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onCheckedChange(!checked)}
+      className={cn(
+        "relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-200 ease-out",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+        checked ? "bg-primary" : "bg-muted-foreground/30",
+        disabled && "cursor-not-allowed opacity-55",
+      )}
+    >
+      <span
+        className={cn(
+          "absolute left-0.5 top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-200 ease-out",
+          checked && "translate-x-4",
+        )}
+      />
+      <span className="sr-only">{label}</span>
+    </button>
   );
 }
 

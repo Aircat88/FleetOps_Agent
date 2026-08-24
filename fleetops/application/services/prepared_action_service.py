@@ -90,6 +90,7 @@ class PreparedAction(BaseModel):
     risk: str = "unknown"
     tool_version: str = Field(min_length=1)
     tool_schema_hash: str = Field(min_length=64, max_length=64)
+    tool_binding_hash: str | None = Field(default=None, min_length=64, max_length=64)
     parser_id: str | None
     parser_version: str | None
     executor_version: str = Field(min_length=1)
@@ -200,6 +201,7 @@ class ReusableGrant(BaseModel):
     session_id: str = Field(min_length=1)
     tool_name: str = Field(min_length=1)
     tool_schema_hash: str = Field(min_length=64, max_length=64)
+    tool_binding_hash: str | None = Field(default=None, min_length=64, max_length=64)
     operation_family: str = Field(min_length=1)
     workspace_root: str | None
     path_scope: tuple[str, ...]

@@ -1,13 +1,13 @@
 {
   "app": {
-    "brand": "nanobot",
+    "brand": "FleetOps",
     "loading": {
-      "connecting": "nanobot에 연결 중…",
-      "boot": "nanobot 불러오는 중…"
+      "connecting": "FleetOps에 연결 중…",
+      "boot": "FleetOps 불러오는 중…"
     },
     "error": {
-      "title": "nanobot에 연결할 수 없습니다",
-      "gatewayHint": "gateway(`nanobot gateway`)가 실행 중인지, 그리고 이 페이지가 같은 머신에서 열려 있는지 확인하세요."
+      "title": "FleetOps에 연결할 수 없습니다",
+      "gatewayHint": "gateway(`FleetOps gateway`)가 실행 중인지, 그리고 이 페이지가 같은 머신에서 열려 있는지 확인하세요."
     },
     "auth": {
       "title": "인증이 필요합니다",
@@ -23,8 +23,8 @@
     },
     "system": {
       "section": "시스템",
-      "restartHint": "런타임 변경 사항을 적용하려면 nanobot을 다시 시작하세요.",
-      "restart": "nanobot 다시 시작",
+      "restartHint": "런타임 변경 사항을 적용하려면 FleetOps을 다시 시작하세요.",
+      "restart": "FleetOps 다시 시작",
       "restarting": "다시 시작 중...",
       "restartEngine": "엔진 다시 시작",
       "restartingEngine": "엔진 다시 시작 중..."
@@ -33,11 +33,11 @@
       "completed": "{{seconds}}초 만에 다시 시작되었습니다."
     },
     "documentTitle": {
-      "base": "nanobot",
-      "chat": "{{title}} · nanobot"
+      "base": "FleetOps",
+      "chat": "{{title}} · FleetOps"
     },
     "meta": {
-      "description": "nanobot 웹 UI — nanobot 작업공간과 대화하세요."
+      "description": "FleetOps 웹 UI — FleetOps 작업공간과 대화하세요."
     }
   },
   "sidebar": {
@@ -112,7 +112,7 @@
       "language": "언어",
       "provider": "제공자",
       "model": "모델",
-      "restart": "nanobot 재시작",
+      "restart": "FleetOps 재시작",
       "configPath": "설정 경로",
       "activePreset": "활성 프리셋",
       "gateway": "게이트웨이",
@@ -161,7 +161,7 @@
       "theme": "밝은 모드와 어두운 모드를 전환합니다.",
       "language": "WebUI에서 사용할 언어를 선택합니다.",
       "provider": "새 모델 요청을 처리할 제공자를 선택합니다.",
-      "model": "nanobot이 기본으로 사용할 모델 이름을 설정합니다.",
+      "model": "FleetOps이 기본으로 사용할 모델 이름을 설정합니다.",
       "configPath": "현재 게이트웨이가 사용하는 설정 파일입니다.",
       "selectedPreset": "이름 있는 프리셋은 여기서 읽기 전용입니다. config.json에서 편집하세요.",
       "presetModel": "Default로 전환하면 WebUI에서 모델과 제공자를 편집할 수 있습니다.",
@@ -179,7 +179,7 @@
       "defaultAspectRatio": "프롬프트가 비율을 선택하지 않을 때 사용됩니다.",
       "defaultImageSize": "지원하는 제공자에 보낼 크기 힌트입니다.",
       "maxImagesPerTurn": "한 번의 generate_image 요청에서 생성할 수 있는 이미지 상한입니다.",
-      "botName": "nanobot이 표시 이름을 사용하는 곳에 표시됩니다.",
+      "botName": "FleetOps이 표시 이름을 사용하는 곳에 표시됩니다.",
       "botIcon": "Bot 이름 옆에 표시할 짧은 emoji 또는 텍스트입니다.",
       "timezone": "일정과 시간 인식 답변에 사용됩니다.",
       "localServiceAccess": "Full Access shell 명령이 localhost 서비스에 접근할 수 있게 합니다.",
@@ -189,7 +189,7 @@
       "selectedModelProvider": "선택한 모델에 의해 설정됩니다.",
       "selectedModelValue": "선택한 모델에 의해 설정됩니다.",
       "brandLogos": "설정에서 타사 제공자와 CLI 로고를 표시합니다.",
-      "cliAppsCatalog": "nanobot이 로컬에서 실행할 수 있는 앱 CLI 어댑터만 설치합니다. 네이티브 앱은 변경하지 않습니다.",
+      "cliAppsCatalog": "FleetOps이 로컬에서 실행할 수 있는 앱 CLI 어댑터만 설치합니다. 네이티브 앱은 변경하지 않습니다.",
       "cliAppsFilter": "앱, 카테고리 또는 기능으로 검색합니다.",
       "logs": "네이티브 엔진 로그 폴더를 엽니다.",
       "diagnostics": "지원용 작은 런타임 보고서를 내보냅니다.",
@@ -234,11 +234,11 @@
       "loadError": "설정을 불러올 수 없습니다",
       "unsaved": "저장되지 않은 변경 사항이 있습니다.",
       "upToDate": "최신 상태입니다.",
-      "savedRestart": "저장했습니다. 적용하려면 nanobot을 재시작하세요.",
+      "savedRestart": "저장했습니다. 적용하려면 FleetOps을 재시작하세요.",
       "restartAfterSaving": "변경 사항을 저장한 뒤 준비되면 재시작하세요.",
       "savedRestartApply": "저장했습니다. 준비되면 재시작하세요.",
       "imageProviderRestart": "이미지 제공자 변경 사항을 저장했습니다. 준비되면 재시작하세요.",
-      "hostRestartAfterSaving": "저장하면 nanobot이 엔진을 재시작합니다.",
+      "hostRestartAfterSaving": "저장하면 FleetOps이 엔진을 재시작합니다.",
       "hostRestartPending": "저장했습니다. 준비되면 엔진을 재시작합니다.",
       "hostApiUnavailable": "호스트 작업은 네이티브 앱 안에서만 사용할 수 있습니다.",
       "logsOpened": "로그 폴더를 열었습니다.",
@@ -257,7 +257,7 @@
       "exporting": "내보내는 중..."
     },
     "byok": {
-      "description": "직접 provider 키를 가져옵니다. Nanobot은 현재 config에서 값을 읽고, 설정된 provider만 일반 설정에서 선택할 수 있습니다.",
+      "description": "직접 provider 키를 가져옵니다. FleetOps은 현재 config에서 값을 읽고, 설정된 provider만 일반 설정에서 선택할 수 있습니다.",
       "configured": "설정됨",
       "notConfigured": "설정 안 됨",
       "configuredSection": "설정됨",
@@ -433,7 +433,7 @@
       "saveCustom": "MCP 저장",
       "configImport": "mcp.json 가져오기",
       "importConfig": "가져오기",
-      "restartRequired": "업데이트된 MCP 도구를 연결하려면 nanobot을 다시 시작하세요.",
+      "restartRequired": "업데이트된 MCP 도구를 연결하려면 FleetOps을 다시 시작하세요.",
       "toolsFound": "도구 {{count}}개",
       "loading": "MCP 프리셋 로드 중...",
       "empty": "이 필터와 일치하는 MCP 프리셋이 없습니다.",
@@ -461,23 +461,37 @@
       "testForTools": "테스트를 실행해 개별 도구를 확인하고 선택하세요."
     },
     "api": {
-      "title": "API 서버", "openaiCompatible": "OpenAI 호환 API", "description": "로컬 /v1 엔드포인트로 SDK와 에이전트를 연결합니다.",
-      "start": "API 서버 시작", "starting": "시작 중...", "stop": "중지", "stopping": "중지 중...",
-      "access": "접근", "thisDevice": "이 기기", "localNetwork": "로컬 네트워크",
-      "localHelp": "이 기기만 연결할 수 있습니다.", "networkHelp": "다른 기기도 연결할 수 있으므로 API 키가 필요합니다.",
-      "port": "포트", "portHelp": "API가 사용할 로컬 포트입니다.", "apiKey": "API 키", "apiKeyHelp": "클라이언트는 Bearer 토큰으로 전송합니다.",
-      "apiKeyRequired": "네트워크에 공개하기 전에 필요합니다.", "apiKeyPlaceholder": "API 키 입력",
+      "title": "API 서버",
+      "openaiCompatible": "OpenAI 호환 API",
+      "description": "로컬 /v1 엔드포인트로 SDK와 에이전트를 연결합니다.",
+      "start": "API 서버 시작",
+      "starting": "시작 중...",
+      "stop": "중지",
+      "stopping": "중지 중...",
+      "access": "접근",
+      "thisDevice": "이 기기",
+      "localNetwork": "로컬 네트워크",
+      "localHelp": "이 기기만 연결할 수 있습니다.",
+      "networkHelp": "다른 기기도 연결할 수 있으므로 API 키가 필요합니다.",
+      "port": "포트",
+      "portHelp": "API가 사용할 로컬 포트입니다.",
+      "apiKey": "API 키",
+      "apiKeyHelp": "클라이언트는 Bearer 토큰으로 전송합니다.",
+      "apiKeyRequired": "네트워크에 공개하기 전에 필요합니다.",
+      "apiKeyPlaceholder": "API 키 입력",
       "autoInstall": "시작할 때 API 지원을 자동으로 설치합니다."
     },
     "observability": {
-      "title": "관측성", "configured": "nanobot이 추적 자격 증명을 사용할 수 있습니다.",
-      "environment": "LANGFUSE_SECRET_KEY와 LANGFUSE_PUBLIC_KEY를 설정한 뒤 nanobot을 다시 시작하세요.", "enable": "추적 지원 활성화"
+      "title": "관측성",
+      "configured": "FleetOps이 추적 자격 증명을 사용할 수 있습니다.",
+      "environment": "LANGFUSE_SECRET_KEY와 LANGFUSE_PUBLIC_KEY를 설정한 뒤 FleetOps을 다시 시작하세요.",
+      "enable": "추적 지원 활성화"
     },
     "legal": {
       "thirdPartyBrands": "제품 이름, 로고 및 브랜드는 각 소유자의 자산입니다. 사용은 식별 목적일 뿐 보증이나 제휴를 의미하지 않습니다."
     },
     "apps": {
-      "description": "nanobot에 도구를 추가한 뒤 채팅에서 @로 사용하세요.",
+      "description": "FleetOps에 도구를 추가한 뒤 채팅에서 @로 사용하세요.",
       "cliLabel": "앱",
       "mcpLabel": "연동",
       "channelLabel": "채널",
@@ -492,21 +506,21 @@
       "featured": "도구",
       "loading": "앱을 불러오는 중...",
       "empty": "이 보기에 일치하는 도구가 없습니다.",
-      "restartRequired": "업데이트된 앱과 기능을 적용하려면 nanobot을 다시 시작하세요."
+      "restartRequired": "업데이트된 앱과 기능을 적용하려면 FleetOps을 다시 시작하세요."
     },
     "channels": {
-      "description": "nanobot을 채팅 앱에 연결합니다. 지원 설치는 통합 패키지만 추가하며, 대부분의 채널은 여전히 토큰이나 워크스페이스 설정이 필요합니다.",
+      "description": "FleetOps을 채팅 앱에 연결합니다. 지원 설치는 통합 패키지만 추가하며, 대부분의 채널은 여전히 토큰이나 워크스페이스 설정이 필요합니다.",
       "caption": "{{enabled}}개 활성화됨 · 총 {{total}}개 채널",
       "searchPlaceholder": "채널 검색",
       "backToChannels": "모든 채널",
       "catalog": "채널",
       "loading": "채널을 불러오는 중...",
       "empty": "일치하는 채널이 없습니다.",
-      "restartRequired": "업데이트된 채널 지원을 적용하려면 nanobot을 다시 시작하세요.",
+      "restartRequired": "업데이트된 채널 지원을 적용하려면 FleetOps을 다시 시작하세요.",
       "requires": "필요: {{requirements}}",
       "setUp": "설정",
       "setupGuide": "설정 가이드",
-      "setupSummary": "활성화는 nanobot 지원만 켭니다. 플랫폼 자격 증명을 추가한 뒤 nanobot을 다시 시작하세요.",
+      "setupSummary": "활성화는 FleetOps 지원만 켭니다. 플랫폼 자격 증명을 추가한 뒤 FleetOps을 다시 시작하세요.",
       "configKeys": "설정 키",
       "enable": "채널 활성화",
       "disable": "채널 비활성화",
@@ -515,25 +529,11 @@
       "reconnect": "다시 연결",
       "feishuQrAlt": "Feishu 연결 QR 코드",
       "feishuScanTitle": "Feishu로 스캔",
-      "feishuScanDescription": "휴대폰의 Feishu 또는 Lark로 이 코드를 스캔하세요. 승인 후 nanobot이 자동으로 설정을 완료합니다.",
+      "feishuScanDescription": "휴대폰의 Feishu 또는 Lark로 이 코드를 스캔하세요. 승인 후 FleetOps이 자동으로 설정을 완료합니다.",
       "feishuWaiting": "승인을 기다리는 중...",
       "feishuConnected": "Feishu가 연결되었습니다.",
       "feishuConnectStopped": "연결이 중지되었습니다.",
       "feishuConnecting": "연결 중..."
-    },
-    "nanobotFeatures": {
-      "enabled": "활성화됨",
-      "enable": "활성화",
-      "disable": "비활성화",
-      "ready": "준비됨",
-      "missingDependency": "지원 패키지 없음",
-      "installSupport": "지원 패키지 설치",
-      "installConfirmTitle": "{{name}} 지원을 설치할까요?",
-      "installConfirmDescription": "nanobot이 {{name}}에 필요한 것을 추가한 뒤 활성화합니다. 계속할까요?",
-      "installConfirmAction": "설치하고 활성화",
-      "websocketRequired": "WebUI 필수",
-      "channelDisabled": "채널이 비활성화됨",
-      "notEnabled": "비활성화됨"
     },
     "automations": {
       "filters": {
@@ -554,7 +554,7 @@
       "loading": "자동화를 불러오는 중...",
       "noMatches": "이 보기와 일치하는 자동화가 없습니다.",
       "empty": "아직 자동화가 없습니다.",
-      "emptyHint": "실행될 위치에서 만들면 nanobot이 올바른 컨텍스트를 유지합니다.",
+      "emptyHint": "실행될 위치에서 만들면 FleetOps이 올바른 컨텍스트를 유지합니다.",
       "oneShot": "일회성",
       "systemTask": "시스템 관리 자동화",
       "localTrigger": "로컬 트리거",
@@ -815,7 +815,7 @@
       "imageQuickActions": {
         "icon": {
           "title": "앱 아이콘 디자인",
-          "prompt": "nanobot을 위한 깔끔한 1:1 앱 아이콘을 생성해 주세요. 친근한 로봇, 단순한 벡터 스타일, 부드러운 파란색과 흰색 팔레트, 텍스트 없음."
+          "prompt": "FleetOps을 위한 깔끔한 1:1 앱 아이콘을 생성해 주세요. 친근한 로봇, 단순한 벡터 스타일, 부드러운 파란색과 흰색 팔레트, 텍스트 없음."
         },
         "sticker": {
           "title": "스티커 만들기",
@@ -948,7 +948,7 @@
             "description": "이 채팅에서 실행 중인 agent 턴을 취소합니다."
           },
           "restart": {
-            "title": "nanobot 재시작",
+            "title": "FleetOps 재시작",
             "description": "bot 프로세스를 제자리에서 재시작합니다."
           },
           "status": {
@@ -1111,7 +1111,7 @@
     "close": "파일 미리보기 닫기",
     "loading": "미리보기 로딩 중...",
     "failed": "이 파일을 미리 볼 수 없습니다.",
-    "routeMissing": "파일 미리보기에는 최신 gateway가 필요합니다. nanobot gateway를 다시 시작한 뒤 다시 시도하세요.",
+    "routeMissing": "파일 미리보기에는 최신 gateway가 필요합니다. FleetOps gateway를 다시 시작한 뒤 다시 시도하세요.",
     "resize": "파일 미리보기 크기 조절",
     "truncated": "파일이 커서 미리보기가 잘렸습니다."
   },
@@ -1129,9 +1129,9 @@
       "title": "메시지가 너무 큽니다",
       "body": "마지막 메시지가 서버의 크기 제한을 초과하여 거부되었습니다. 이미지를 줄이거나 더 작은 파일로 바꿔서 다시 보내 주세요."
     },
-    "workspaceScopeRejected": {
+    "projectSelectionRejected": {
       "title": "작업공간이 변경되지 않았습니다",
-      "body": "요청한 프로젝트 또는 접근 모드가 게이트웨이에서 거부되어 Nanobot이 이전 작업공간을 계속 사용합니다."
+      "body": "요청한 프로젝트 또는 접근 모드가 게이트웨이에서 거부되어 FleetOps이 이전 작업공간을 계속 사용합니다."
     }
   },
   "workspace": {

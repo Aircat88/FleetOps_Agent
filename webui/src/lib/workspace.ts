@@ -1,16 +1,3 @@
-import type { WorkspaceAccessMode, WorkspaceScopePayload } from "@/lib/types";
-
-export function scopeWithAccessMode(
-  scope: WorkspaceScopePayload,
-  accessMode: WorkspaceAccessMode,
-): WorkspaceScopePayload {
-  return {
-    ...scope,
-    access_mode: accessMode,
-    restrict_to_workspace: accessMode === "restricted",
-  };
-}
-
 export function projectNameFromPath(path: string): string {
   const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
   return normalized.split("/").filter(Boolean).pop() || path;
@@ -32,14 +19,6 @@ export function isAbsoluteWorkspacePath(path: string): boolean {
     || trimmed.startsWith("/")
     || /^[A-Za-z]:[\\/]/.test(trimmed)
   );
-}
-
-export function selectedProjectScope(
-  scope: WorkspaceScopePayload | null,
-  defaultScope: WorkspaceScopePayload | null,
-): WorkspaceScopePayload | null {
-  if (!scope || !defaultScope) return null;
-  return sameWorkspacePath(scope.project_path, defaultScope.project_path) ? null : scope;
 }
 
 export function normalizeWorkspacePath(path: string | null | undefined): string {

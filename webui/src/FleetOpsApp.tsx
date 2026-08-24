@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   MonitorCog,
@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 
 import { DeleteConfirm } from "@/components/DeleteConfirm";
+import { ProjectDeleteConfirm } from "@/components/projects/ProjectDeleteConfirm";
 import { SessionSearchDialog } from "@/components/SessionSearchDialog";
 import { Sidebar } from "@/components/Sidebar";
 import { FleetOpsSettingsView } from "@/components/settings/FleetOpsSettingsView";
@@ -24,44 +25,99 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { FleetOpsSession, WorkspaceSnapshot } from "@/fleetops/types";
+import type { FleetOpsProject, FleetOpsSession, WorkspaceSnapshot } from "@/fleetops/types";
 import { useFleetOps, type ConnectionState } from "@/fleetops/useFleetOps";
 import { useSkills } from "@/hooks/useSkills";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
 import { deriveTitle } from "@/lib/format";
-import { projectNameFromPath } from "@/lib/workspace";
 import type {
   ChatSummary,
   ConnectionStatus,
-  WorkspaceScopePayload,
-  WorkspacesPayload,
 } from "@/lib/types";
 
 type View = "chat" | "settings" | "apps" | "automations" | "skills";
+
+const SIDEBAR_WIDTH_KEY = "fleetops-webui.sidebar-width";
+const SIDEBAR_MIN_WIDTH = 224;
+const SIDEBAR_MAX_WIDTH = 420;
+const CONVERSATION_MIN_WIDTH = 480;
+
+function clampSidebarWidth(value: number): number {
+  const viewportLimit = typeof window === "undefined"
+    ? SIDEBAR_MAX_WIDTH
+    : window.innerWidth - CONVERSATION_MIN_WIDTH;
+  const maximum = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, viewportLimit));
+  return Math.round(Math.min(maximum, Math.max(SIDEBAR_MIN_WIDTH, value)));
+}
+
+function initialSidebarWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (raw === null) return 272;
+    const saved = Number(raw);
+    return Number.isFinite(saved) ? clampSidebarWidth(saved) : 272;
+  } catch {
+    return 272;
+  }
+}
 
 export default function FleetOpsApp() {
   const fleet = useFleetOps();
   const [view, setView] = useState<View>("chat");
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(initialSidebarWidth);
+  const [resizePointerId, setResizePointerId] = useState<number | null>(null);
+  const resizeHandleRef = useRef<HTMLDivElement>(null);
+  const sidebarWidthRef = useRef(sidebarWidth);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionKey>("overview");
   const [deleteTarget, setDeleteTarget] = useState<FleetOpsSession | null>(null);
+  const [projectDeleteTarget, setProjectDeleteTarget] = useState<FleetOpsProject | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
   const [artifactPreview, setArtifactPreview] = useState<{ url: string; name: string } | null>(null);
   const [sessionInfoOpen, setSessionInfoOpen] = useState(false);
   const { theme, toggle: toggleTheme } = useTheme();
 
-  const chats = useMemo(() => fleet.sessions.map(toChatSummary), [fleet.sessions]);
-  const activeChat = fleet.activeSession ? toChatSummary(fleet.activeSession) : null;
+  const projectsById = useMemo(
+    () => new Map(fleet.projects.map((project) => [project.project_id, project])),
+    [fleet.projects],
+  );
+  const chats = useMemo(
+    () => fleet.sessions.map((session) => toChatSummary(session, projectsById.get(session.project_id ?? ""))),
+    [fleet.sessions, projectsById],
+  );
+  const activeChat = fleet.activeSession
+    ? toChatSummary(fleet.activeSession, projectsById.get(fleet.activeSession.project_id ?? ""))
+    : null;
   const title = sessionTitle(fleet.activeSession);
   const runningIds = fleet.sessions
     .filter((session) => session.status === "running")
     .map((session) => session.session_id);
+  const persistSidebarWidth = (width: number) => {
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width));
+    } catch {
+      // A browser may deny storage; resizing still works for this window.
+    }
+  };
+  const finishSidebarResize = (pointerId: number) => {
+    if (resizePointerId !== pointerId) return;
+    if (resizeHandleRef.current?.hasPointerCapture(pointerId)) {
+      resizeHandleRef.current.releasePointerCapture(pointerId);
+    }
+    setResizePointerId(null);
+    persistSidebarWidth(sidebarWidthRef.current);
+  };
 
   useEffect(() => {
     document.title = view === "chat" ? `${title} · FleetOps` : `${viewLabel(view)} · FleetOps`;
   }, [title, view]);
+
+  useEffect(() => {
+    sidebarWidthRef.current = sidebarWidth;
+  }, [sidebarWidth]);
 
   useEffect(() => {
     const handleArtifactClick = (event: MouseEvent) => {
@@ -88,6 +144,7 @@ export default function FleetOpsApp() {
   const sidebar = (
     <Sidebar
       sessions={chats}
+      projects={fleet.projects}
       activeKey={activeChat?.key ?? null}
       loading={fleet.connection === "connecting"}
       onNewChat={() => { openView("chat"); fleet.newChat(); }}
@@ -105,10 +162,18 @@ export default function FleetOpsApp() {
           [groupId]: !current[groupId],
         }));
       }}
-      onRequestRenameProject={() => {}}
-      onNewChatInProject={(projectPath) => {
+      onRequestRenameProject={(projectId, currentName) => {
+        const next = window.prompt("项目名称", currentName);
+        if (next !== null) void fleet.renameProject(projectId, next);
+      }}
+      onRequestDeleteProject={(projectId) => {
+        const project = fleet.projects.find((item) => item.project_id === projectId);
+        if (project) setProjectDeleteTarget(project);
+      }}
+      onArchiveProject={(projectId, archived) => { void fleet.setProjectArchived(projectId, archived); }}
+      onNewChatInProject={(projectId) => {
         openView("chat");
-        fleet.newChat(workspaceScopeForProject(projectPath));
+        fleet.newChat({ kind: "existing", projectId });
       }}
       onOpenSettings={() => { setSettingsSection("overview"); openView("settings"); }}
       onOpenApps={() => openView("apps")}
@@ -116,22 +181,23 @@ export default function FleetOpsApp() {
       onOpenAutomations={() => openView("automations")}
       onOpenSearch={() => setSearchOpen(true)}
       activeUtility={view === "apps" || view === "skills" || view === "automations" ? view : null}
-      onToggleArchived={() => {}}
+      onToggleArchived={() => setShowArchived((value) => !value)}
       onCollapse={() => setSidebarCollapsed(true)}
       onExpand={() => setSidebarCollapsed(false)}
       collapsed={sidebarCollapsed}
       collapsedGroups={collapsedGroups}
       runningChatIds={runningIds}
-      defaultWorkspacePath={fleet.workspaces?.default_workspace_root}
       connectionStatus={connectionStatus(fleet.connection)}
       sessionActionCapabilities={{ pin: false, rename: false, archive: false }}
       viewState={{
         density: "comfortable",
         show_previews: true,
         show_timestamps: true,
-        show_archived: false,
+        show_archived: showArchived,
         sort: "updated_desc",
       }}
+      showArchived={showArchived}
+      archivedCount={fleet.projects.filter((project) => project.status === "archived").length}
     />
   );
 
@@ -139,9 +205,62 @@ export default function FleetOpsApp() {
     <ThemeProvider theme={theme}>
     <div className="relative flex h-dvh min-h-0 w-full overflow-hidden bg-background text-foreground">
       {view !== "settings" ? (
-        <aside className={sidebarCollapsed ? "hidden w-14 lg:block" : "hidden w-[17rem] lg:block"}>
+        <>
+        <aside
+          className="hidden shrink-0 lg:block"
+          style={{ width: sidebarCollapsed ? 56 : sidebarWidth }}
+        >
           {sidebar}
         </aside>
+        {!sidebarCollapsed ? (
+          <div
+            ref={resizeHandleRef}
+            role="separator"
+            aria-label="调整侧栏宽度"
+            aria-orientation="vertical"
+            aria-valuemin={SIDEBAR_MIN_WIDTH}
+            aria-valuemax={SIDEBAR_MAX_WIDTH}
+            aria-valuenow={sidebarWidth}
+            tabIndex={0}
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId);
+              setResizePointerId(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              if (resizePointerId !== event.pointerId) return;
+              const next = clampSidebarWidth(event.clientX);
+              sidebarWidthRef.current = next;
+              setSidebarWidth(next);
+            }}
+            onPointerUp={(event) => finishSidebarResize(event.pointerId)}
+            onPointerCancel={(event) => finishSidebarResize(event.pointerId)}
+            onKeyDown={(event) => {
+              const next = event.key === "Home"
+                ? SIDEBAR_MIN_WIDTH
+                : event.key === "End"
+                  ? clampSidebarWidth(SIDEBAR_MAX_WIDTH)
+                  : event.key === "ArrowLeft"
+                    ? clampSidebarWidth(sidebarWidth - 16)
+                    : event.key === "ArrowRight"
+                      ? clampSidebarWidth(sidebarWidth + 16)
+                      : null;
+              if (next === null) return;
+              event.preventDefault();
+              sidebarWidthRef.current = next;
+              setSidebarWidth(next);
+              persistSidebarWidth(next);
+            }}
+            data-testid="sidebar-resize-handle"
+            style={{ left: sidebarWidth }}
+            className={[
+              "absolute inset-y-0 z-20 hidden w-2 -translate-x-1/2 cursor-col-resize touch-none outline-none lg:block",
+              "after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-border after:transition-colors after:duration-200",
+              "hover:after:bg-primary focus-visible:after:bg-primary",
+              resizePointerId !== null ? "after:bg-primary" : "",
+            ].join(" ")}
+          />
+        ) : null}
+        </>
       ) : null}
       <Sheet open={view !== "settings" && mobileSidebar} onOpenChange={setMobileSidebar}>
         <SheetContent
@@ -188,7 +307,7 @@ export default function FleetOpsApp() {
             initialSection={view === "settings" ? settingsSection : view}
             showSidebar={view === "settings"}
             session={fleet.activeSession}
-            sessions={fleet.sessions}
+            projects={fleet.projects}
             settings={fleet.settings}
             token={fleet.bootstrap?.token ?? ""}
             capabilities={fleet.capabilities}
@@ -232,6 +351,14 @@ export default function FleetOpsApp() {
           if (target) void fleet.closeSession(target);
         }}
       />
+      <ProjectDeleteConfirm
+        project={projectDeleteTarget}
+        onCancel={() => setProjectDeleteTarget(null)}
+        onConfirm={(project) => {
+          setProjectDeleteTarget(null);
+          void fleet.deleteProject(project.project_id);
+        }}
+      />
     </div>
     </ThemeProvider>
   );
@@ -244,8 +371,12 @@ function FleetOpsThread({
   fleet: ReturnType<typeof useFleetOps>;
   onOpenModels: () => void;
 }) {
-  const workspaceScope = toWorkspaceScope(fleet.activeSession) ?? fleet.draftWorkspaceScope;
-  const workspaceControls = toWorkspaceControls(fleet.workspaces, fleet.capabilities.workspace);
+  const activeProject = fleet.activeSession?.project_id
+    ? fleet.projects.find((project) => project.project_id === fleet.activeSession?.project_id) ?? null
+    : null;
+  const projectSelection = activeProject
+    ? { kind: "existing" as const, projectId: activeProject.project_id }
+    : fleet.draftProjectSelection;
   const connected = fleet.connection === "connected";
   const slashCommands = fleet.commands;
   const modelProfiles = fleet.bootstrap?.model_profiles ?? [];
@@ -255,7 +386,8 @@ function FleetOpsThread({
     ?? null;
   const skills = useSkills(
     fleet.bootstrap?.token ?? "",
-    workspaceScope?.project_path,
+    activeProject?.project_id
+      ?? (projectSelection?.kind === "existing" ? projectSelection.projectId : undefined),
   );
   const selectedModel = modelProfiles.find((item) => item.profile_id === selectedModelId)
     ?? fleet.bootstrap?.current_model
@@ -318,21 +450,20 @@ function FleetOpsThread({
         slashCommands={slashCommands}
         skills={skills}
         runStartedAt={fleet.runStartedAt}
-        workspaceScope={workspaceScope}
-        workspaceDefaultScope={defaultWorkspaceScope(fleet.workspaces)}
-        workspaceControls={workspaceControls}
-        workspaceScopeDisabled={expiredSession || !fleet.capabilities.workspace}
-        treatDefaultWorkspaceAsProject
-        onWorkspaceScopeChange={(scope) => {
+        projectSelection={projectSelection}
+        projects={fleet.projects}
+        projectSelectionDisabled={expiredSession || fleet.creatingSession}
+        projectError={fleet.error}
+        onProjectSelectionChange={(selection) => {
           if (!fleet.activeSession) {
-            fleet.setDraftScope(scope);
+            fleet.setDraftProject(selection);
             return;
           }
-          fleet.setScope({
-            workspace_root: scope.project_path,
-            mode: scope.access_mode === "full" ? "full_auto" : "approval_required",
-          });
+          fleet.newChat(selection);
         }}
+        sessionMode={fleet.activeSession?.mode}
+        canUseFullAccess={Boolean(fleet.workspaces?.controls.mode && fleet.capabilities.workspace)}
+        onSessionModeChange={(mode) => fleet.setScope({ mode })}
         attachmentsEnabled={fleet.capabilities.attachments}
         attachmentsUnavailableLabel="当前 FleetOps Gateway 暂不支持附件"
         guidanceQueueEnabled={fleet.capabilities.guidance_queue}
@@ -412,7 +543,7 @@ function FleetOpsMachineScope({
   );
 }
 
-function toChatSummary(session: FleetOpsSession): ChatSummary {
+function toChatSummary(session: FleetOpsSession, project?: FleetOpsProject): ChatSummary {
   return {
     key: session.session_id,
     channel: "fleetops",
@@ -422,47 +553,14 @@ function toChatSummary(session: FleetOpsSession): ChatSummary {
     title: session.title || undefined,
     preview: session.preview ?? "",
     status: session.status,
-    workspaceScope: toWorkspaceScope(session),
-  };
-}
-
-function toWorkspaceScope(session: FleetOpsSession | null): WorkspaceScopePayload | null {
-  if (!session?.workspace_root) return null;
-  return {
-    project_path: session.workspace_root,
-    project_name: projectNameFromPath(session.workspace_root),
-    access_mode: session.mode === "full_auto" ? "full" : "restricted",
-    restrict_to_workspace: session.mode !== "full_auto",
-  };
-}
-
-function defaultWorkspaceScope(workspaces: WorkspaceSnapshot | null): WorkspaceScopePayload | null {
-  if (!workspaces?.default_workspace_root) return null;
-  return {
-    project_path: workspaces.default_workspace_root,
-    project_name: projectNameFromPath(workspaces.default_workspace_root),
-    access_mode: "restricted",
-    restrict_to_workspace: true,
-  };
-}
-
-function workspaceScopeForProject(projectPath: string): WorkspaceScopePayload {
-  return {
-    project_path: projectPath,
-    project_name: projectNameFromPath(projectPath),
-    access_mode: "restricted",
-    restrict_to_workspace: true,
-  };
-}
-
-function toWorkspaceControls(
-  workspaces: WorkspaceSnapshot | null,
-  supported: boolean,
-): WorkspacesPayload["controls"] | null {
-  if (!workspaces) return null;
-  return {
-    can_change_project: supported && workspaces.controls.workspace,
-    can_use_full_access: supported && workspaces.controls.mode,
+    project: project ?? (session.project_id ? {
+      project_id: session.project_id,
+      display_name: session.project_display_name || "未命名项目",
+      workspace_root: session.workspace_root,
+      status: session.project_status || "active",
+      created_at: session.created_at,
+      updated_at: session.updated_at,
+    } : null),
   };
 }
 

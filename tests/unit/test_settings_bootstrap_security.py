@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -15,11 +16,13 @@ from fleetops.bootstrap.runtime import (
 )
 from fleetops.bootstrap.application import FleetOpsApplication, build_fleetops_application
 from fleetops.config.application import FleetOpsSettings
+from fleetops.config.context import ContextSettings
 from fleetops.config.llm import LLMSettings
 from fleetops.config.runtime import RuntimeSettings
 from fleetops.security.redaction import SecretRedactor
 from fleetops.testing.fake_event_sink import MemoryEventSink
 from fleetops.testing.fake_llm import FakeLLM
+from fleetops.llm.types import DEFAULT_CONTEXT_WINDOW_TOKENS, ModelCapabilities
 from fleetops.testing.fake_ports import (
     FakeRedactor,
     MemoryAuditPort,
@@ -53,7 +56,7 @@ def bundle():
     )
 
 
-def spec(tool_names=("fleetops_request_user_input",), **overrides):
+def spec(tool_snapshot=None, **overrides):
     values = dict(
         agent_id="agent",
         agent_version="v1",
@@ -61,7 +64,10 @@ def spec(tool_names=("fleetops_request_user_input",), **overrides):
         workflow_version="v1",
         environment_id="demo",
         model_id="fake-model",
-        tool_names=tool_names,
+        tool_snapshot=(
+            registry().snapshot().contracts
+            if tool_snapshot is None else tool_snapshot
+        ),
         prompt_version="p1",
         policy_version="test-policy-v1",
     )
@@ -69,14 +75,17 @@ def spec(tool_names=("fleetops_request_user_input",), **overrides):
     return RunSpec(**values)
 
 
-def test_llm_settings_accept_configured_model_and_hide_secret():
+def test_llm_settings_accept_configured_model_and_hide_secret(monkeypatch):
+    monkeypatch.delenv("FLEETOPS_LLM_CONTEXT_WINDOW_TOKENS", raising=False)
     settings = LLMSettings(
         api_key=SecretStr("super-secret"),
         base_url="https://api.example.test/v1",
         model="provider-model-a",
         tool_calling=False,
+        _env_file=None,
     )
     assert settings.model == "provider-model-a"
+    assert settings.context_window_tokens == DEFAULT_CONTEXT_WINDOW_TOKENS
     assert "super-secret" not in repr(settings)
     assert "super-secret" not in str(settings.model_dump())
     with pytest.raises(ValidationError):
@@ -90,11 +99,15 @@ def test_settings_load_llm_and_runtime_values_from_dotenv(tmp_path, monkeypatch)
         "FLEETOPS_LLM_API_KEY=dotenv-secret\n"
         "FLEETOPS_LLM_BASE_URL=https://api.example.test/v1\n"
         "FLEETOPS_LLM_TOOL_CALLING=false\n"
+        "FLEETOPS_LLM_CONTEXT_WINDOW_TOKENS=192000\n"
+        "FLEETOPS_CONTEXT_COMPACTION_TRIGGER_PERCENT=75\n"
         "FLEETOPS_RUNTIME_MAX_STEPS=7\n",
         encoding="utf-8",
     )
     assert LLMSettings().model == "provider-model-b"
     assert RuntimeSettings().max_steps == 7
+    assert LLMSettings().context_window_tokens == 192_000
+    assert ContextSettings().compaction_trigger_percent == 75
 
 
 def test_build_llm_client_uses_configured_model():
@@ -108,6 +121,7 @@ def test_build_llm_client_uses_configured_model():
     )
     assert client.model_id == "gpt-compatible-model"
     assert client._client.max_retries == 0
+    assert client.capabilities.context_window_tokens == DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
 @pytest.mark.parametrize("kwargs", [{"max_steps": 0}, {"max_tokens": 0}, {"max_concurrent_tools": 0}])
@@ -133,7 +147,52 @@ def test_runtime_uses_frozen_registry_and_context_snapshots():
     with pytest.raises(BootstrapConfigurationError):
         new_run_context(built, "actor", spec(model_id="other"), MemoryEventSink())
     with pytest.raises(BootstrapConfigurationError):
-        new_run_context(built, "actor", spec(tool_names=()), MemoryEventSink())
+        new_run_context(built, "actor", spec(tool_snapshot=()), MemoryEventSink())
+
+
+def test_run_spec_derives_tool_names_from_the_complete_frozen_contract():
+    built = bundle()
+    tool = built.toolset.contracts[0]
+    run_spec = spec(tool_snapshot=(tool,))
+
+    assert run_spec.tool_names == ("fleetops_request_user_input",)
+    altered = replace(tool, binding_hash="different-implementation")
+    with pytest.raises(BootstrapConfigurationError, match="Tool contract"):
+        new_run_context(
+            built,
+            "actor",
+            spec(tool_snapshot=(altered,)),
+            MemoryEventSink(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_application_defaults_missing_tool_model_context_window(tmp_path):
+    settings = FleetOpsSettings(
+        workspace_root=tmp_path / "workspace",
+        app_data_root=tmp_path / "data",
+        session_db_path=tmp_path / "sessions.sqlite3",
+        artifact_root=tmp_path / "artifacts",
+        credential_store_path=tmp_path / "credentials.json",
+        audit_path=tmp_path / "audit.jsonl",
+        trace_path=tmp_path / "trace.jsonl",
+        trace_enabled=False,
+        _env_file=None,
+    )
+    application = build_fleetops_application(
+        FakeLLM(
+            (),
+            capabilities=ModelCapabilities(True, False, True, None),
+        ),
+        application_settings=settings,
+    )
+    try:
+        assert (
+            application.runtime.model_capabilities.context_window_tokens
+            == DEFAULT_CONTEXT_WINDOW_TOKENS
+        )
+    finally:
+        await application.close()
 
 
 def test_secret_redactor_handles_api_key_and_private_key():
@@ -263,7 +322,7 @@ async def test_application_requires_persisted_session_scope_for_local_tool(tmp_p
     )
     context, _ = make_context(
         spec=make_spec(
-            tool_names=application.runtime.toolset.names,
+            tool_snapshot=application.runtime.toolset.contracts,
             max_environment="demo",
         ),
         run_id="untrusted-actor",

@@ -21,6 +21,8 @@ class ToolLoader:
         self,
         names: tuple[str, ...],
         dependencies: ToolDependencies,
+        plugin_tools: tuple[tuple[str, FleetOpsTool], ...] = (),
+        plugin_resolution_hashes: dict[str, str] | None = None,
     ) -> ToolRegistry:
         if len(set(names)) != len(names):
             raise ToolLoadError("Tool names must be unique")
@@ -39,6 +41,12 @@ class ToolLoader:
                 raise
             except Exception as exc:
                 raise ToolLoadError(f"Could not load configured Tool: {name}") from exc
+        for owner_plugin_id, tool in plugin_tools:
+            registry.register(
+                tool,
+                owner_plugin_id=owner_plugin_id,
+                owner_resolution_hash=(plugin_resolution_hashes or {}).get(owner_plugin_id, "plugin"),
+            )
         return registry.freeze()
 
     @staticmethod

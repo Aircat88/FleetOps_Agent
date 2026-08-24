@@ -135,7 +135,10 @@ class NodeContext:
                     raise DeadlineInsufficient from exc
                 if delay is None:
                     if not exc.info.retryable:
-                        raise ModelRequestRejected(exc.info.safe_message) from exc
+                        raise ModelRequestRejected(
+                            exc.info.safe_message,
+                            category=exc.info.category.value,
+                        ) from exc
                     raise ModelRetryExhausted from exc
                 await run.events.emit(
                     RuntimeEventType.LLM_RETRY_WAIT_STARTED,

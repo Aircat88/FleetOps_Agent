@@ -7,6 +7,8 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from fleetops.llm.types import DEFAULT_CONTEXT_WINDOW_TOKENS
+
 
 class LLMSettings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -24,7 +26,9 @@ class LLMSettings(BaseSettings):
     timeout_seconds: float = Field(default=60.0, gt=0)
     tool_calling: bool
     provider_structured_output: bool = False
-    context_window_tokens: int | None = Field(default=None, gt=0)
+    context_window_tokens: int = Field(
+        default=DEFAULT_CONTEXT_WINDOW_TOKENS, gt=0
+    )
     attachments: bool = False
     input_text: bool = False
     input_image: bool = False

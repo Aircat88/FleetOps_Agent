@@ -59,7 +59,7 @@ class BrowserScenarioFakeLLM(FakeLLM):
         super().__init__(
             (),
             model_id=model_id,
-            capabilities=ModelCapabilities(True, False, True, None),
+            capabilities=ModelCapabilities(True, False, True, 128_000),
         )
 
     async def stream(self, request: LLMRequest):

@@ -3,12 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useFleetOps } from "@/fleetops/useFleetOps";
 
-const workspaceScope = {
-  project_path: "D:/projects/alpha",
-  project_name: "alpha",
-  access_mode: "restricted" as const,
-  restrict_to_workspace: true,
-};
+const projectSelection = { kind: "create" as const, workspaceRoot: "D:/projects/alpha", displayName: "alpha" };
 
 class TestWebSocket {
   static readonly OPEN = 1;
@@ -50,24 +45,22 @@ afterEach(() => {
 describe("FleetOps draft project sessions", () => {
   it("creates no session until a project is selected and the first message is sent", async () => {
     vi.stubGlobal("WebSocket", TestWebSocket);
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => responseFor(String(input))));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => responseFor(String(input), init)));
 
     const { result } = renderHook(() => useFleetOps());
     await waitFor(() => expect(result.current.connection).toBe("connected"));
 
     act(() => result.current.newChat());
     act(() => expect(result.current.submit("hello")).toBe(false));
-    expect(result.current.error).toBe("请先选择项目文件夹后再发送消息。");
+    expect(result.current.error).toBe("请先选择已有项目，或选择目录新建项目后再发送消息。");
     expect(TestWebSocket.latest?.sent).toEqual([]);
 
-    act(() => result.current.newChat(workspaceScope));
+    act(() => result.current.newChat(projectSelection));
     act(() => expect(result.current.submit("inspect alpha")).toBe(true));
-    expect(TestWebSocket.latest?.sent).toEqual([{
-      type: "new_chat",
-      workspace_root: "D:/projects/alpha",
-      mode: "approval_required",
-      model_id: "model-a",
-    }]);
+    await waitFor(() => expect(TestWebSocket.latest?.sent).toEqual([{
+      type: "attach",
+      session_id: "session-alpha",
+    }]));
 
     act(() => TestWebSocket.latest?.receive({
       type: "attached",
@@ -78,7 +71,7 @@ describe("FleetOps draft project sessions", () => {
     }));
 
     await waitFor(() => expect(result.current.activeSession?.session_id).toBe("session-alpha"));
-    expect(result.current.draftWorkspaceScope).toBeNull();
+    expect(result.current.draftProjectSelection).toBeNull();
     expect(TestWebSocket.latest?.sent[1]).toEqual({
       type: "message",
       session_id: "session-alpha",
@@ -88,7 +81,7 @@ describe("FleetOps draft project sessions", () => {
   });
 });
 
-function responseFor(url: string): Response {
+function responseFor(url: string, init?: RequestInit): Response {
   if (url.endsWith("/webui/bootstrap")) {
     return json({
       token: "token", expires_at: "2026-08-21T12:00:00Z", ws_path: "/webui/ws",
@@ -99,6 +92,12 @@ function responseFor(url: string): Response {
     });
   }
   if (url.includes("/api/sessions")) return json({ sessions: [] });
+  if (url.endsWith("/api/projects")) {
+    return init?.method === "POST"
+      ? json(project())
+      : json({ projects: [] });
+  }
+  if (url.endsWith("/api/projects/p-alpha/sessions")) return json(session());
   if (url.endsWith("/api/workspaces")) {
     return json({
       default_workspace_root: "D:/workspace", machines: [],
@@ -115,6 +114,14 @@ function responseFor(url: string): Response {
   throw new Error(`Unexpected request: ${url}`);
 }
 
+function project() {
+  return {
+    project_id: "p-alpha", display_name: "alpha", workspace_root: "D:/projects/alpha",
+    status: "active", revision: 1, created_at: "2026-08-21T10:00:00Z",
+    updated_at: "2026-08-21T10:00:00Z",
+  };
+}
+
 function json(value: unknown): Response {
   return new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
 }
@@ -128,7 +135,7 @@ function model() {
 
 function session() {
   return {
-    session_id: "session-alpha", environment_id: "demo", model_id: "model-a",
+    session_id: "session-alpha", project_id: "p-alpha", environment_id: "demo", model_id: "model-a",
     status: "open", phase: "discussion", mode: "approval_required", revision: 1,
     workspace_root: "D:/projects/alpha", machine_scope: [], scope_revision: 1,
     created_at: "2026-08-21T10:00:00Z", updated_at: "2026-08-21T10:00:00Z",

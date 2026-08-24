@@ -30,6 +30,7 @@ class FleetOpsSessionToolAuthorizer:
         policy_version: str,
         identity_refs: tuple[str, ...] = (),
         effect_class: str | None = None,
+        tool_binding_hash: str | None = None,
     ) -> SessionAuthorizationDecision:
         if definition.read_only:
             return SessionAuthorizationDecision.ALLOW
@@ -54,6 +55,7 @@ class FleetOpsSessionToolAuthorizer:
             actor_id=actor_id, policy_version=policy_version,
             identity_refs=identity_refs,
             effect_class=effect_class,
+            tool_binding_hash=tool_binding_hash,
         ):
             return SessionAuthorizationDecision.ALLOW
         return SessionAuthorizationDecision.ASK
@@ -70,6 +72,7 @@ class FleetOpsSessionToolAuthorizer:
         policy_version: str,
         identity_refs: tuple[str, ...] = (),
         effect_class: str | None = None,
+        tool_binding_hash: str | None = None,
     ) -> str | None:
         if session_id is None or workspace_root is None or definition.read_only:
             return None
@@ -85,6 +88,7 @@ class FleetOpsSessionToolAuthorizer:
                 and grant.actor_id == actor_id == session.actor_id
                 and grant.tool_name == definition.name
                 and grant.tool_schema_hash == definition.schema_hash
+                and grant.tool_binding_hash == tool_binding_hash
                 and grant.operation_family == definition.operation_family
                 and grant.workspace_root == str(Path(workspace_root))
                 and grant.path_scope == paths

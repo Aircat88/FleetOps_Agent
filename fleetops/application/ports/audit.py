@@ -37,6 +37,8 @@ class AuditRecord(BaseModel):
     authorization_id: str | None = None
     session_id: str | None = None
     session_revision: int | None = None
+    project_id: str | None = None
+    workspace_root: str | None = None
 
     @field_validator("occurred_at")
     @classmethod
@@ -54,6 +56,7 @@ class RunAuditRecord(BaseModel):
     run_id: str = Field(min_length=1)
     session_id: str | None = None
     session_revision: int | None = Field(default=None, ge=1)
+    project_id: str | None = None
     actor_id: str = Field(min_length=1)
     environment_id: str = Field(min_length=1)
     model_id: str = Field(min_length=1)
@@ -198,6 +201,29 @@ class LocalProcessAuditRecord(BaseModel):
         return value
 
 
+class PluginLifecycleAuditRecord(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event: Literal["plugin_lifecycle"] = "plugin_lifecycle"
+    occurred_at: datetime
+    plugin_id: str = Field(min_length=3, max_length=64)
+    implementation_id: str = Field(min_length=1, max_length=256)
+    implementation_version: str = Field(min_length=1, max_length=128)
+    phase: Literal["initialize", "close", "health"]
+    previous_status: str | None = Field(default=None, max_length=32)
+    status: str = Field(min_length=1, max_length=32)
+    code: str = Field(min_length=1, max_length=128)
+    safe_summary: str = Field(min_length=1, max_length=1024)
+    correlation_id: str = Field(min_length=16, max_length=128)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_aware_time(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise ValueError("audit timestamp must be UTC aware")
+        return value
+
+
 class AuditPort(Protocol):
     async def append(
         self,
@@ -206,5 +232,6 @@ class AuditPort(Protocol):
         | SessionRunAuditRecord
         | SessionLifecycleAuditRecord
         | ControlledExecutionAuditRecord
-        | LocalProcessAuditRecord,
+        | LocalProcessAuditRecord
+        | PluginLifecycleAuditRecord,
     ) -> None: ...

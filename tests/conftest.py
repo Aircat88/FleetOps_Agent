@@ -5,12 +5,26 @@ import pytest
 from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.testing.fake_event_sink import MemoryEventSink
+from fleetops.domain.tool_contract import ToolContractSnapshot
+
+
+def make_tool_snapshot(names: tuple[str, ...]) -> tuple[ToolContractSnapshot, ...]:
+    return tuple(
+        ToolContractSnapshot(
+            name=name,
+            owner_plugin_id="tests",
+            definition_hash=f"definition:{name}",
+            binding_hash=f"binding:{name}",
+        )
+        for name in sorted(names)
+    )
 
 
 def make_spec(
     *,
     model_id: str = "fake-model",
     tool_names: tuple[str, ...] = (),
+    tool_snapshot: tuple[ToolContractSnapshot, ...] | None = None,
     max_environment: str = "demo",
     workflow_id: str = "test.workflow",
     workflow_version: str = "v1",
@@ -22,7 +36,10 @@ def make_spec(
         workflow_version=workflow_version,
         environment_id=max_environment,
         model_id=model_id,
-        tool_names=tool_names,
+        tool_snapshot=(
+            make_tool_snapshot(tool_names)
+            if tool_snapshot is None else tool_snapshot
+        ),
         prompt_version="test-prompt-v1",
         policy_version="test-policy-v1",
     )

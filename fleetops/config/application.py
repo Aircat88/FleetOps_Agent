@@ -36,6 +36,7 @@ class FleetOpsSettings(BaseSettings):
 
     inventory_path: Path = Path("infra/demo/inventory/demo.yaml")
     agent_config_path: Path = Path("config/agents/fleetops.yaml")
+    plugin_config_path: Path = Path("config/plugins/fleetops.yaml")
     policy_path: Path = Path("config/policies/demo.yaml")
     deny_patterns_path: Path = Path("config/policies/deny_patterns.yaml")
     workspace_root: Path = _DEFAULT_WORKSPACE_ROOT

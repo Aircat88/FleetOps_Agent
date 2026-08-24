@@ -72,7 +72,7 @@ export default defineConfig(({ command, mode }) => {
       host: "127.0.0.1",
       port: 5173,
       strictPort: true,
-      // Keep Vite's HMR socket on a dedicated path. Nanobot's app WebSocket is
+      // Keep Vite's HMR socket on a dedicated path. FleetOps' app WebSocket is
       // opened directly from the browser to the gateway, so the dev server
       // should never proxy WebSocket upgrades.
       hmr: {

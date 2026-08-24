@@ -64,7 +64,12 @@ class FleetOpsAgent:
             raise RuntimeConfigurationError("agent snapshot does not match RunSpec")
         if environment_id != spec.environment_id:
             raise RuntimeConfigurationError("request environment does not match RunSpec")
-        if spec.prompt_version != PROMPT_VERSION or spec.tool_names != self.tool_names:
+        if (
+            spec.prompt_version != PROMPT_VERSION
+            or spec.tool_names != self.tool_names
+            or tuple(item.as_dict() for item in spec.tool_snapshot)
+            != tuple(item.as_dict() for item in self.loop.registry.snapshot().contracts)
+        ):
             raise RuntimeConfigurationError("prompt or Tool snapshot does not match Agent")
         if not self.runtime.llm_for(spec.model_id).capabilities.tool_calling:
             raise RuntimeConfigurationError("FleetOpsAgent requires Tool Calling support")
@@ -164,6 +169,7 @@ class FleetOpsAgent:
                     run_id=context.run_id,
                     session_id=context.session_id,
                     session_revision=context.session_revision,
+                    project_id=(context.project_access.project_id if context.project_access else None),
                     actor_id=context.actor_id,
                     environment_id=spec.environment_id,
                     model_id=spec.model_id,

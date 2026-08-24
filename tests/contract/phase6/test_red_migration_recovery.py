@@ -20,7 +20,7 @@ def _create_v5(path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_v5_to_v6_dry_run_cuts_over_to_active_and_legacy_tables(tmp_path: Path) -> None:
+async def test_v5_to_current_schema_preserves_recovery_and_creates_legacy_projects(tmp_path: Path) -> None:
     from fleetops.infrastructure.session.sqlite import SCHEMA_VERSION, SQLiteSessionStore
 
     database = tmp_path / "migration-input-v5.sqlite3"
@@ -41,8 +41,20 @@ async def test_v5_to_v6_dry_run_cuts_over_to_active_and_legacy_tables(tmp_path: 
             )
         )
         grants = dict(connection.execute("SELECT grant_id, status FROM reusable_grants"))
+        sessions = connection.execute(
+            "SELECT session_id, actor_id, workspace_root, project_id FROM sessions ORDER BY session_id"
+        ).fetchall()
+        projects = connection.execute(
+            "SELECT project_id, actor_id, workspace_root, status FROM projects ORDER BY project_id"
+        ).fetchall()
+        scopes = {
+            row[0]
+            for row in connection.execute(
+                "SELECT DISTINCT scope_kind FROM skill_enablements"
+            )
+        }
 
-    assert SCHEMA_VERSION == version == 9
+    assert SCHEMA_VERSION == version == 14
     assert {
         "prepared_actions",
         "governance_decisions",
@@ -56,10 +68,14 @@ async def test_v5_to_v6_dry_run_cuts_over_to_active_and_legacy_tables(tmp_path: 
     assert calls["tc-v5-approved"] == "interrupted"
     assert calls["tc-v5-running"] == "unknown"
     assert grants["grant-v5"] == "revoked"
+    assert len(projects) == len(sessions) == 3
+    assert {row[3] for row in sessions} == {row[0] for row in projects}
+    assert all(row[0].startswith("p-legacy-") and row[3] == "active" for row in projects)
+    assert scopes <= {"global", "project"}
 
 
 @pytest.mark.asyncio
-async def test_v6_empty_initialize_and_repeat_initialize_are_idempotent(tmp_path: Path) -> None:
+async def test_current_empty_initialize_and_repeat_initialize_are_idempotent(tmp_path: Path) -> None:
     from fleetops.infrastructure.session.sqlite import SCHEMA_VERSION, SQLiteSessionStore
 
     database = tmp_path / "empty-v6.sqlite3"
@@ -70,9 +86,10 @@ async def test_v6_empty_initialize_and_repeat_initialize_are_idempotent(tmp_path
         versions = connection.execute(
             "SELECT version, COUNT(*) FROM schema_meta GROUP BY version ORDER BY version"
         ).fetchall()
-    assert SCHEMA_VERSION == 9
+    assert SCHEMA_VERSION == 14
     assert versions == [
-        (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1)
+        (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1),
+        (10, 1), (11, 1), (12, 1), (13, 1), (14, 1),
     ]
 
 

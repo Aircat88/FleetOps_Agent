@@ -172,6 +172,7 @@ class HandlerExecutor:
                 events=run.events,
                 workspace_root=run.workspace_root,
                 local_execution=local_execution,
+                project_access=run.project_access,
             )
             try:
                 output = await asyncio.wait_for(
@@ -280,6 +281,8 @@ class OutputProcessor:
         output: ToolHandlerOutput,
         timing: ToolTiming,
         run: RunContext,
+        definition: ToolDefinition | None = None,
+        normalized_arguments: Mapping[str, Any] | None = None,
     ) -> ToolResult:
         try:
             data = redact_json(output.data, self._redactor)
@@ -380,20 +383,28 @@ class OutputProcessor:
             truncated=truncated,
         )
         if status is ToolStatus.SUCCESS:
-            return ToolResult.success(summary, **common)
-        if status is ToolStatus.PARTIAL:
-            return ToolResult.partial(summary, error=error, **common)
-        assert error is not None
-        return ToolResult(
-            status=status,
-            summary=summary,
-            data=data,
-            error=error,
-            timing=timing,
-            target_results=target_results,
-            artifact_refs=artifact_refs,
-            truncated=truncated,
-        )
+            result = ToolResult.success(summary, **common)
+        elif status is ToolStatus.PARTIAL:
+            result = ToolResult.partial(summary, error=error, **common)
+        else:
+            assert error is not None
+            result = ToolResult(
+                status=status,
+                summary=summary,
+                data=data,
+                error=error,
+                timing=timing,
+                target_results=target_results,
+                artifact_refs=artifact_refs,
+                truncated=truncated,
+            )
+        if definition is None or definition.presentation_projector is None:
+            return result
+        try:
+            presentation = definition.presentation_projector(normalized_arguments or {}, result)
+        except Exception:
+            return result
+        return replace(result, presentation=presentation)
 
     @staticmethod
     def _aggregate(

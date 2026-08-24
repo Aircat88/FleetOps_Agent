@@ -1,8 +1,6 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
-import { useClient } from "@/providers/ClientProvider";
 import type { ConnectionStatus } from "@/lib/types";
 
 const COPY: Record<ConnectionStatus, { color: string }> = {
@@ -24,16 +22,7 @@ const COPY: Record<ConnectionStatus, { color: string }> = {
   },
 };
 
-export function ConnectionBadge({ status: statusOverride }: { status?: ConnectionStatus }) {
-  if (statusOverride) return <ConnectionBadgeView status={statusOverride} />;
-  return <ClientConnectionBadge />;
-}
-
-function ClientConnectionBadge() {
-  const { client } = useClient();
-  const [status, setStatus] = useState<ConnectionStatus>(client.status);
-
-  useEffect(() => client.onStatus(setStatus), [client]);
+export function ConnectionBadge({ status = "idle" }: { status?: ConnectionStatus }) {
   return <ConnectionBadgeView status={status} />;
 }
 

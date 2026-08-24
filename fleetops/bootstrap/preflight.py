@@ -13,6 +13,7 @@ from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.application import FleetOpsSettings
 from fleetops.config.llm import LLMSettings
 from fleetops.config.policy import load_deny_patterns, load_policy_config
+from fleetops.config.plugins import load_plugin_settings
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 
 
@@ -75,6 +76,7 @@ def run_preflight(environment_id: str) -> PreflightReport:
         inventory = YamlInventoryRepository(app.inventory_path).load()
         policy = load_policy_config(app.policy_path)
         load_agent_tool_config(app.agent_config_path)
+        load_plugin_settings(app.plugin_config_path)
         load_deny_patterns(app.deny_patterns_path)
         if inventory.environment.id != environment_id:
             raise ValueError(
@@ -153,6 +155,7 @@ def _check_data_paths(app: FleetOpsSettings, checks: list[PreflightCheck]) -> No
         app.artifact_root / ".probe",
         app.audit_path,
         app.trace_path,
+        app.app_data_root / "plugins" / ".probe",
     )
     try:
         for path in paths:

@@ -26,6 +26,7 @@ from fleetops.application.services.prepared_action_service import (
     ReplaySemantics,
 )
 from fleetops.application.services.verification_service import VerificationContract
+from fleetops.domain.project import ProjectAccessContext
 
 
 class ToolStatus(StrEnum):
@@ -208,6 +209,7 @@ class ToolResult:
     target_results: tuple[TargetResult, ...] = ()
     artifact_refs: tuple[str, ...] = ()
     truncated: bool = False
+    presentation: "ToolPresentationPayload | None" = None
 
     def __post_init__(self) -> None:
         if self.status in (ToolStatus.FAILED, ToolStatus.DENIED) and self.error is None:
@@ -310,6 +312,35 @@ class ToolResult:
         )
 
 
+class ToolPresentationFact(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    label: str = Field(min_length=1, max_length=160)
+    value: str = Field(min_length=1, max_length=1_024)
+
+
+class ToolPresentationPayload(BaseModel):
+    """Pure, replayable presentation that is safe for all product clients."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    title: str = Field(min_length=1, max_length=160)
+    summary: str = Field(min_length=1, max_length=1_024)
+    facts: tuple[ToolPresentationFact, ...] = Field(default=(), max_length=16)
+    artifact_refs: tuple[str, ...] = Field(default=(), max_length=16)
+    citations: tuple[str, ...] = Field(default=(), max_length=16)
+
+    @field_validator("artifact_refs", "citations")
+    @classmethod
+    def require_controlled_refs(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not (item.startswith("artifact://") or item.startswith("/") or item.startswith("resource://")) for item in values):
+            raise ValueError("presentation references must use controlled identifiers")
+        return values
+
+
+PresentationProjector = Callable[[Mapping[str, Any], ToolResult], ToolPresentationPayload]
+
+
 _TOOL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 
 
@@ -381,6 +412,7 @@ class ToolDefinition:
     verification_factory: VerificationFactory | None = None
     max_attempts: int = 1
     validation_error_projector: ValidationErrorProjector | None = None
+    presentation_projector: PresentationProjector | None = None
 
     def __post_init__(self) -> None:
         validate_tool_name(self.name)
@@ -434,6 +466,37 @@ class ToolDefinition:
         ).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
+    @property
+    def definition_hash(self) -> str:
+        """Hash the complete immutable Tool contract, not only its input schema."""
+        payload = {
+            "name": self.name,
+            "description": self.description,
+            "input_schema": self.input_model.model_json_schema(),
+            "output_schema": self.output_model.model_json_schema(),
+            "read_only": self.read_only,
+            "effect_kind": self.effect_kind.value,
+            "effect_mode": self.effect_mode.value,
+            "risk": self.risk.value,
+            "protocol": self.protocol.value,
+            "target_kind": self.target_kind.value,
+            "concurrency_safe": self.concurrency_safe,
+            "exclusive": self.exclusive,
+            "idempotent": self.idempotent,
+            "max_attempts": self.max_attempts,
+            "timeout_seconds": self.timeout_seconds,
+            "may_suspend": self.may_suspend,
+            "replay_semantics": self.replay_semantics.value,
+            "operation_family": self.operation_family,
+            "authority_owner": self.authority_owner,
+            "progress_kind": self.progress_kind.value,
+            "convergence_group": self.convergence_group.value,
+            "scope_description": self.scope_description,
+        }
+        return hashlib.sha256(json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+
     def to_llm_spec(self) -> LLMToolSpec:
         return LLMToolSpec(
             name=self.name,
@@ -455,6 +518,7 @@ class SessionToolAuthorizer(Protocol):
         policy_version: str,
         identity_refs: tuple[str, ...] = (),
         effect_class: str | None = None,
+        tool_binding_hash: str | None = None,
     ) -> SessionAuthorizationDecision: ...
 
     async def matching_grant_id(
@@ -469,6 +533,7 @@ class SessionToolAuthorizer(Protocol):
         policy_version: str,
         identity_refs: tuple[str, ...] = (),
         effect_class: str | None = None,
+        tool_binding_hash: str | None = None,
     ) -> str | None: ...
 
 
@@ -505,6 +570,7 @@ class ToolExecutionContext:
 
     workspace_root: str | None = None
     local_execution: FrozenLocalExecution | None = None
+    project_access: ProjectAccessContext | None = None
 
 @dataclass(frozen=True, slots=True)
 class ToolHandlerOutput:
@@ -558,6 +624,7 @@ class ToolPrepareContext:
     environment_id: str
     workspace_root: str | None
     resolved_targets: tuple[str, ...] = ()
+    project_access: ProjectAccessContext | None = None
 
 
 VerificationFactory = Callable[[BaseModel, ToolPrepareContext], VerificationContract]

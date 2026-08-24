@@ -23,6 +23,7 @@ from fleetops.application.services.prepared_action_service import (
 from fleetops.application.services.verification_service import VerificationFact
 from fleetops.application.ports.artifact import ArtifactMetadata
 from fleetops.tools.core.types import ToolReceipt
+from fleetops.application.ports.project import ProjectStore
 
 
 class SessionStatus(StrEnum):
@@ -151,6 +152,7 @@ class SessionRecord:
     created_at: datetime
     updated_at: datetime
     expires_at: datetime
+    project_id: str
     usage: SessionUsage = field(default_factory=SessionUsage)
 
     def __post_init__(self) -> None:
@@ -173,6 +175,8 @@ class SessionRecord:
             raise ValueError("tool_names must be sorted and unique")
         if self.machine_scope != tuple(sorted(set(self.machine_scope))):
             raise ValueError("machine_scope must be sorted and unique")
+        if not self.project_id.strip():
+            raise ValueError("project_id must not be blank")
         if min(self.scope_revision, self.config_revision, self.revision) < 1:
             raise ValueError("Session revisions must be positive")
         for name in ("created_at", "updated_at", "expires_at"):
@@ -221,7 +225,7 @@ class MessageRecord:
     created_at: datetime
 
 
-class SessionStore(TaskRecordPersistence, Protocol):
+class SessionStore(TaskRecordPersistence, ProjectStore, Protocol):
     async def initialize(self) -> None: ...
     async def close(self) -> None: ...
     async def create_session(self, record: SessionRecord) -> None: ...
@@ -247,7 +251,7 @@ class SessionStore(TaskRecordPersistence, Protocol):
         *,
         expected_session_revision: int,
         user_message: MessageRecord | None,
-        workspace_root: str,
+        project_id: str,
         selected_skill_ids: tuple[str, ...] = (),
         attachment_ids: tuple[str, ...] = (),
         actor_id: str | None = None,

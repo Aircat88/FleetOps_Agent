@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
 import shutil
@@ -59,9 +60,14 @@ from fleetops.application.services.skill_service import (
     SkillSnapshot,
 )
 from fleetops.tools.core.types import ToolReceipt
+from fleetops.domain.project import (
+    ProjectDeletionResult,
+    ProjectRecord,
+    ProjectStatus,
+)
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 14
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -87,18 +93,24 @@ class SQLiteSessionStore:
         version = self._schema_version_sync()
         if version == 5:
             self.create_migration_backup()
-        with self._thread_lock, self._transaction() as connection:
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS schema_meta "
-                "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
-            )
-            row = connection.execute("SELECT MAX(version) AS version FROM schema_meta").fetchone()
-            version = int(row["version"] or 0)
-            if version > SCHEMA_VERSION:
-                raise SessionStoreSchemaError(
-                    f"database schema {version} is newer than supported {SCHEMA_VERSION}"
+        with self._thread_lock, self._connection() as connection:
+            # SQLite requires foreign keys to be disabled while rebuilding a
+            # referenced table. Every migration is then checked before this
+            # connection can serve normal reads or writes again.
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS schema_meta "
+                    "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
                 )
-            migrations = (
+                row = connection.execute("SELECT MAX(version) AS version FROM schema_meta").fetchone()
+                version = int(row["version"] or 0)
+                if version > SCHEMA_VERSION:
+                    raise SessionStoreSchemaError(
+                        f"database schema {version} is newer than supported {SCHEMA_VERSION}"
+                    )
+                migrations = (
                 self._migration_1,
                 self._migration_2,
                 self._migration_3,
@@ -110,14 +122,26 @@ class SQLiteSessionStore:
                 self._migration_9,
                 self._migration_10,
                 self._migration_11,
-            )
-            for next_version in range(version + 1, SCHEMA_VERSION + 1):
-                migrations[next_version - 1](connection)
-                connection.execute(
-                    "INSERT INTO schema_meta(version, applied_at) VALUES (?, ?)",
-                    (next_version, _dump_datetime(datetime.now(timezone.utc))),
+                    self._migration_12,
+                    self._migration_13,
+                    self._migration_14,
                 )
-            self._ensure_phase6_tables(connection)
+                for next_version in range(version + 1, SCHEMA_VERSION + 1):
+                    migrations[next_version - 1](connection)
+                    connection.execute(
+                        "INSERT INTO schema_meta(version, applied_at) VALUES (?, ?)",
+                        (next_version, _dump_datetime(datetime.now(timezone.utc))),
+                    )
+                self._ensure_phase6_tables(connection)
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+            finally:
+                connection.execute("PRAGMA foreign_keys = ON")
+            invalid = connection.execute("PRAGMA foreign_key_check").fetchone()
+            if invalid is not None:
+                raise SessionStoreSchemaError("foreign key validation failed after migration")
 
     @staticmethod
     def _ensure_phase6_tables(connection: sqlite3.Connection) -> None:
@@ -697,7 +721,12 @@ class SQLiteSessionStore:
     def _create_session_sync(self, record: SessionRecord) -> None:
         with self._transaction() as connection:
             connection.execute(
-                "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO sessions "
+                "(session_id, actor_id, environment_id, agent_id, agent_version, workflow_id, "
+                "workflow_version, prompt_version, model_id, tool_names_json, policy_version, "
+                "status, phase, mode, workspace_root, machine_scope_json, scope_revision, "
+                "config_revision, revision, created_at, updated_at, expires_at, usage_json, project_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 _session_values(record),
             )
 
@@ -733,13 +762,40 @@ class SQLiteSessionStore:
     def _cas_session_sync(self, record: SessionRecord, expected_revision: int) -> bool:
         with self._transaction() as connection:
             result = connection.execute(
-                """UPDATE sessions SET actor_id=?, environment_id=?, agent_id=?,
-                agent_version=?, workflow_id=?, workflow_version=?, prompt_version=?,
-                model_id=?, tool_names_json=?, policy_version=?, status=?, phase=?, mode=?,
-                workspace_root=?, machine_scope_json=?, scope_revision=?, config_revision=?,
-                revision=?, created_at=?, updated_at=?, expires_at=?, usage_json=?
-                WHERE session_id=? AND revision=?""",
-                (*_session_values(record)[1:], record.session_id, expected_revision),
+                """UPDATE sessions SET agent_id=?, agent_version=?, workflow_id=?,
+                workflow_version=?, prompt_version=?, model_id=?, tool_names_json=?,
+                policy_version=?, status=?, phase=?, mode=?, machine_scope_json=?,
+                scope_revision=?, config_revision=?, revision=?, created_at=?, updated_at=?,
+                expires_at=?, usage_json=?
+                WHERE session_id=? AND revision=? AND actor_id=? AND environment_id=?
+                AND project_id=? AND workspace_root=?""",
+                (
+                    record.agent_id,
+                    record.agent_version,
+                    record.workflow_id,
+                    record.workflow_version,
+                    record.prompt_version,
+                    record.model_id,
+                    _dump_json(record.tool_names),
+                    record.policy_version,
+                    record.status.value,
+                    record.phase.value,
+                    record.mode.value,
+                    _dump_json(record.machine_scope),
+                    record.scope_revision,
+                    record.config_revision,
+                    record.revision,
+                    _dump_datetime(record.created_at),
+                    _dump_datetime(record.updated_at),
+                    _dump_datetime(record.expires_at),
+                    _dump_json(asdict(record.usage)),
+                    record.session_id,
+                    expected_revision,
+                    record.actor_id,
+                    record.environment_id,
+                    record.project_id,
+                    record.workspace_root,
+                ),
             )
             return result.rowcount == 1
 
@@ -837,7 +893,7 @@ class SQLiteSessionStore:
         *,
         expected_session_revision: int,
         user_message: MessageRecord | None,
-        workspace_root: str,
+        project_id: str,
         selected_skill_ids: tuple[str, ...] = (),
         attachment_ids: tuple[str, ...] = (),
         actor_id: str | None = None,
@@ -847,7 +903,7 @@ class SQLiteSessionStore:
             record,
             expected_session_revision,
             user_message,
-            workspace_root,
+            project_id,
             selected_skill_ids,
             attachment_ids,
             actor_id,
@@ -858,7 +914,7 @@ class SQLiteSessionStore:
         record: RunRecord,
         expected_session_revision: int,
         user_message: MessageRecord | None,
-        workspace_root: str,
+        project_id: str,
         selected_skill_ids: tuple[str, ...],
         attachment_ids: tuple[str, ...],
         actor_id: str | None,
@@ -948,7 +1004,7 @@ class SQLiteSessionStore:
                     newest_run = rows[0]["run_id"]
                     snapshots = [item for item in snapshots if item["run_id"] == newest_run]
             else:
-                snapshots = self._effective_skill_catalog_sync(connection, workspace_root)
+                snapshots = self._effective_skill_catalog_sync(connection, project_id)
                 visible = {str(item["skill_id"]) for item in snapshots}
                 if any(item not in visible for item in selected_skill_ids):
                     raise ValueError("selected_skill_invalid")
@@ -964,12 +1020,12 @@ class SQLiteSessionStore:
                 connection.execute(
                     """INSERT INTO run_skill_snapshots(
                     run_id, skill_id, content_sha256, display_name, version, description,
-                    scope_kind, workspace_root, selected_by_user, catalog_position
+                    scope_kind, project_id, selected_by_user, catalog_position
                     ) VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     (
                         record.run_id, item["skill_id"], item["content_sha256"],
                         item["display_name"], item["version"], item["description"],
-                        item["scope_kind"], item["workspace_root"],
+                        item["scope_kind"], item["project_id"],
                         int(item["selected_by_user"]), int(item["catalog_position"]),
                     ),
                 )
@@ -982,32 +1038,30 @@ class SQLiteSessionStore:
 
     @staticmethod
     def _effective_skill_catalog_sync(
-        connection: sqlite3.Connection, workspace_root: str
+        connection: sqlite3.Connection, project_id: str
     ) -> list[dict[str, Any]]:
-        key = workspace_root.casefold() if __import__("os").name == "nt" else workspace_root
         rows = connection.execute(
             """SELECT p.skill_id, p.content_sha256, p.display_name, p.version, p.description,
-            CASE WHEN w.skill_id IS NOT NULL THEN w.enabled
+            CASE WHEN pr.skill_id IS NOT NULL THEN pr.enabled
                  WHEN g.skill_id IS NOT NULL THEN g.enabled ELSE 0 END AS effective_enabled,
-            CASE WHEN w.skill_id IS NOT NULL THEN w.scope_kind
+            CASE WHEN pr.skill_id IS NOT NULL THEN pr.scope_kind
                  WHEN g.skill_id IS NOT NULL THEN g.scope_kind ELSE 'global' END AS scope_kind,
-            CASE WHEN w.skill_id IS NOT NULL THEN w.workspace_root
-                 WHEN g.skill_id IS NOT NULL THEN g.workspace_root ELSE NULL END AS workspace_root
+            CASE WHEN pr.skill_id IS NOT NULL THEN pr.scope_key ELSE NULL END AS project_id
             FROM skill_packages AS p
             LEFT JOIN skill_enablements AS g ON g.skill_id=p.skill_id
               AND g.scope_kind='global' AND g.scope_key='__global__'
-            LEFT JOIN skill_enablements AS w ON w.skill_id=p.skill_id
-              AND w.scope_kind='workspace' AND w.scope_key=?
+            LEFT JOIN skill_enablements AS pr ON pr.skill_id=p.skill_id
+              AND pr.scope_kind='project' AND pr.scope_key=?
             WHERE p.retired_at IS NULL
             ORDER BY p.display_name COLLATE NOCASE, p.skill_id""",
-            (key,),
+            (project_id,),
         ).fetchall()
         return [
             {
                 "skill_id": row["skill_id"], "content_sha256": row["content_sha256"],
                 "display_name": row["display_name"], "version": row["version"],
                 "description": row["description"], "scope_kind": row["scope_kind"],
-                "workspace_root": row["workspace_root"], "selected_by_user": 0,
+                "project_id": row["project_id"], "selected_by_user": 0,
                 "catalog_position": 0,
             }
             for row in rows if bool(row["effective_enabled"])
@@ -2509,6 +2563,137 @@ class SQLiteSessionStore:
             )
             return result.rowcount == 1
 
+    async def create_project(self, record: ProjectRecord) -> None:
+        await self._write(self._create_project_sync, record)
+
+    def _create_project_sync(self, record: ProjectRecord) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                "INSERT INTO projects "
+                "(project_id, actor_id, display_name, workspace_root, status, revision, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (record.project_id, record.actor_id, record.display_name, record.workspace_root,
+                 record.status.value, record.revision, _dump_datetime(record.created_at),
+                 _dump_datetime(record.updated_at)),
+            )
+
+    async def get_project(self, project_id: str) -> ProjectRecord | None:
+        return await self._read(self._get_project_sync, project_id)
+
+    def _get_project_sync(self, project_id: str) -> ProjectRecord | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM projects WHERE project_id=?", (project_id,)
+            ).fetchone()
+        return _project_from_row(row) if row is not None else None
+
+    async def list_projects(self, actor_id: str) -> tuple[ProjectRecord, ...]:
+        return await self._read(self._list_projects_sync, actor_id)
+
+    def _list_projects_sync(self, actor_id: str) -> tuple[ProjectRecord, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM projects WHERE actor_id=? ORDER BY updated_at DESC, project_id",
+                (actor_id,),
+            ).fetchall()
+        return tuple(_project_from_row(row) for row in rows)
+
+    async def compare_and_set_project(
+        self, record: ProjectRecord, *, expected_revision: int
+    ) -> bool:
+        return await self._write(self._cas_project_sync, record, expected_revision)
+
+    def _cas_project_sync(self, record: ProjectRecord, expected_revision: int) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                "UPDATE projects SET display_name=?, status=?, revision=?, updated_at=? "
+                "WHERE project_id=? AND actor_id=? AND revision=?",
+                (record.display_name, record.status.value, record.revision,
+                 _dump_datetime(record.updated_at), record.project_id, record.actor_id,
+                 expected_revision),
+            )
+        return result.rowcount == 1
+
+    async def delete_project(
+        self, project_id: str, *, actor_id: str, expected_revision: int
+    ) -> ProjectDeletionResult | None:
+        return await self._write(
+            self._delete_project_sync, project_id, actor_id, expected_revision
+        )
+
+    def _delete_project_sync(
+        self, project_id: str, actor_id: str, expected_revision: int
+    ) -> ProjectDeletionResult | None:
+        now = datetime.now(timezone.utc)
+        with self._transaction() as connection:
+            project = connection.execute(
+                "SELECT revision FROM projects WHERE project_id=? AND actor_id=?",
+                (project_id, actor_id),
+            ).fetchone()
+            if project is None:
+                return None
+            if int(project["revision"]) != expected_revision:
+                return None
+            active = connection.execute(
+                """SELECT 1 FROM sessions AS s
+                LEFT JOIN runs AS r ON r.session_id=s.session_id
+                WHERE s.project_id=?
+                  AND (s.status='running' OR r.status IN ('pending','running'))
+                LIMIT 1""",
+                (project_id,),
+            ).fetchone()
+            if active is not None:
+                raise ValueError("project_busy")
+            session_rows = connection.execute(
+                "SELECT session_id FROM sessions WHERE project_id=? ORDER BY session_id",
+                (project_id,),
+            ).fetchall()
+            session_ids = tuple(str(row["session_id"]) for row in session_rows)
+            if session_ids:
+                placeholders = ",".join("?" for _ in session_ids)
+                attachment_rows = connection.execute(
+                    f"""SELECT attachment_id, blob_sha256 FROM attachments
+                    WHERE session_id IN ({placeholders}) AND state='claimed'""",
+                    session_ids,
+                ).fetchall()
+                for row in attachment_rows:
+                    connection.execute(
+                        "UPDATE attachments SET state='deleted' WHERE attachment_id=?",
+                        (row["attachment_id"],),
+                    )
+                    connection.execute(
+                        """UPDATE attachment_blobs SET reference_count=reference_count-1,
+                        delete_pending_at=CASE WHEN reference_count-1=0 THEN ? ELSE delete_pending_at END
+                        WHERE sha256=? AND reference_count>0""",
+                        (_dump_datetime(now), row["blob_sha256"]),
+                    )
+                connection.execute(
+                    f"DELETE FROM session_continuations WHERE new_session_id IN ({placeholders}) "
+                    f"OR source_session_id IN ({placeholders})",
+                    session_ids + session_ids,
+                )
+                connection.execute(
+                    f"DELETE FROM cleanup_tombstones WHERE session_id IN ({placeholders})",
+                    session_ids,
+                )
+            connection.execute(
+                "DELETE FROM run_skill_snapshots WHERE project_id=?", (project_id,)
+            )
+            connection.execute(
+                "DELETE FROM skill_enablements WHERE scope_kind='project' AND scope_key=?",
+                (project_id,),
+            )
+            connection.execute("DELETE FROM sessions WHERE project_id=?", (project_id,))
+            result = connection.execute(
+                "DELETE FROM projects WHERE project_id=? AND actor_id=? AND revision=?",
+                (project_id, actor_id, expected_revision),
+            )
+            if result.rowcount != 1:
+                raise RuntimeError("Project disappeared during deletion")
+        return ProjectDeletionResult(
+            project_id=project_id, deleted_session_ids=session_ids
+        )
+
     def _expire_staged_attachments_sync(self, now: datetime) -> tuple[str, ...]:
         removed: list[str] = []
         with self._transaction() as connection:
@@ -2693,6 +2878,235 @@ class SQLiteSessionStore:
                 connection.execute(
                     f"ALTER TABLE run_attachment_snapshots ADD COLUMN {name} {kind}"
                 )
+
+    @staticmethod
+    def _migration_12(connection: sqlite3.Connection) -> None:
+        """Add project identity and give every legacy Session its own project."""
+        # Scope kind is part of the persisted contract. Rebuild the small
+        # enablement table so old workspace rows remain intact while project
+        # overrides become a first-class scope.
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_enablements'"
+        ).fetchone() is not None:
+            connection.execute("ALTER TABLE skill_enablements RENAME TO skill_enablements_v11")
+            connection.executescript(
+                """
+                CREATE TABLE skill_enablements (
+                    skill_id TEXT NOT NULL REFERENCES skill_packages(skill_id),
+                    scope_kind TEXT NOT NULL CHECK(scope_kind IN ('global','workspace','project')),
+                    scope_key TEXT NOT NULL,
+                    workspace_root TEXT,
+                    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                    revision INTEGER NOT NULL CHECK(revision >= 1),
+                    updated_at TEXT NOT NULL,
+                    reason TEXT,
+                    PRIMARY KEY(skill_id, scope_kind, scope_key),
+                    CHECK((scope_kind='global' AND scope_key='__global__' AND workspace_root IS NULL)
+                       OR (scope_kind='workspace' AND workspace_root IS NOT NULL)
+                       OR (scope_kind='project' AND workspace_root IS NULL))
+                );
+                INSERT INTO skill_enablements
+                SELECT skill_id, scope_kind, scope_key, workspace_root, enabled, revision, updated_at, reason
+                FROM skill_enablements_v11;
+                DROP TABLE skill_enablements_v11;
+                """
+            )
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS projects (
+                project_id TEXT PRIMARY KEY,
+                actor_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('active','archived')),
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        connection.executescript(
+            """
+            DROP TRIGGER IF EXISTS sessions_project_insert_guard;
+            DROP TRIGGER IF EXISTS sessions_project_update_guard;
+            """
+        )
+        SQLiteSessionStore._complete_project_identity_migration(connection)
+
+    @staticmethod
+    def _complete_project_identity_migration(connection: sqlite3.Connection) -> None:
+        columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(sessions)")}
+        if "project_id" not in columns:
+            connection.execute("ALTER TABLE sessions ADD COLUMN project_id TEXT")
+        rows = connection.execute(
+            "SELECT session_id, actor_id, workspace_root, created_at, updated_at, project_id "
+            "FROM sessions ORDER BY created_at, session_id"
+        ).fetchall()
+        for row in rows:
+            if row[5] is not None:
+                continue
+            project_id = f"p-legacy-{row[0]}"
+            connection.execute(
+                "INSERT OR IGNORE INTO projects "
+                "(project_id, actor_id, display_name, workspace_root, status, revision, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 'active', 1, ?, ?)",
+                (project_id, row[1], Path(row[2]).name or "Legacy project", row[2], row[3], row[4]),
+            )
+            connection.execute(
+                "UPDATE sessions SET project_id=? WHERE session_id=?", (project_id, row[0])
+            )
+        workspace_rows = connection.execute(
+            "SELECT skill_id, scope_key, enabled, revision, updated_at, reason "
+            "FROM skill_enablements WHERE scope_kind='workspace'"
+        ).fetchall()
+        for skill_id, scope_key, enabled, revision, updated_at, reason in workspace_rows:
+            matches = [item for item in connection.execute(
+                "SELECT project_id, workspace_root FROM projects"
+            ).fetchall() if os.path.normcase(str(item[1])) == os.path.normcase(str(scope_key))]
+            for match in matches:
+                connection.execute(
+                    "INSERT OR IGNORE INTO skill_enablements "
+                    "(skill_id, scope_kind, scope_key, workspace_root, enabled, revision, updated_at, reason) "
+                    "VALUES (?, 'project', ?, NULL, ?, ?, ?, ?)",
+                    (skill_id, match[0], enabled, revision, updated_at, reason),
+                )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_projects_actor_updated "
+            "ON projects(actor_id, updated_at DESC, project_id)"
+        )
+
+    @staticmethod
+    def _migration_13(connection: sqlite3.Connection) -> None:
+        """Finish the Project cutover with relational, project-only scopes."""
+        missing = connection.execute(
+            """SELECT s.session_id FROM sessions AS s
+            LEFT JOIN projects AS p ON p.project_id=s.project_id
+              AND p.actor_id=s.actor_id AND p.workspace_root=s.workspace_root
+            WHERE s.project_id IS NULL OR p.project_id IS NULL LIMIT 1"""
+        ).fetchone()
+        if missing is not None:
+            raise SessionStoreSchemaError("Session cannot be migrated to a Project relation")
+        connection.executescript(
+            """
+            DROP TRIGGER IF EXISTS sessions_project_insert_guard;
+            DROP TRIGGER IF EXISTS sessions_project_update_guard;
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_projects_identity_snapshot
+              ON projects(project_id, actor_id, workspace_root);
+
+            CREATE TABLE sessions_v13 (
+                session_id TEXT PRIMARY KEY,
+                actor_id TEXT NOT NULL,
+                environment_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                agent_version TEXT NOT NULL,
+                workflow_id TEXT NOT NULL,
+                workflow_version TEXT NOT NULL,
+                prompt_version TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                tool_names_json TEXT NOT NULL,
+                policy_version TEXT NOT NULL,
+                status TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                machine_scope_json TEXT NOT NULL,
+                scope_revision INTEGER NOT NULL CHECK(scope_revision >= 1),
+                config_revision INTEGER NOT NULL CHECK(config_revision >= 1),
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                usage_json TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                FOREIGN KEY(project_id, actor_id, workspace_root)
+                  REFERENCES projects(project_id, actor_id, workspace_root)
+                  ON UPDATE RESTRICT ON DELETE RESTRICT
+            );
+            INSERT INTO sessions_v13
+            SELECT session_id, actor_id, environment_id, agent_id, agent_version,
+              workflow_id, workflow_version, prompt_version, model_id,
+              tool_names_json, policy_version, status, phase, mode, workspace_root,
+              machine_scope_json, scope_revision, config_revision, revision,
+              created_at, updated_at, expires_at, usage_json, project_id
+            FROM sessions;
+            DROP TABLE sessions;
+            ALTER TABLE sessions_v13 RENAME TO sessions;
+
+            CREATE TABLE skill_enablements_v13 (
+                skill_id TEXT NOT NULL REFERENCES skill_packages(skill_id),
+                scope_kind TEXT NOT NULL CHECK(scope_kind IN ('global','project')),
+                scope_key TEXT NOT NULL,
+                enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                updated_at TEXT NOT NULL,
+                reason TEXT,
+                PRIMARY KEY(skill_id, scope_kind, scope_key),
+                CHECK((scope_kind='global' AND scope_key='__global__')
+                   OR (scope_kind='project' AND scope_key != '__global__'))
+            );
+            INSERT INTO skill_enablements_v13(
+                skill_id, scope_kind, scope_key, enabled, revision, updated_at, reason
+            )
+            SELECT skill_id, scope_kind, scope_key, enabled, revision, updated_at, reason
+            FROM skill_enablements
+            WHERE scope_kind IN ('global','project');
+            DROP TABLE skill_enablements;
+            ALTER TABLE skill_enablements_v13 RENAME TO skill_enablements;
+
+            CREATE TABLE run_skill_snapshots_v13 (
+                run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                skill_id TEXT NOT NULL REFERENCES skill_packages(skill_id),
+                content_sha256 TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                version TEXT,
+                description TEXT NOT NULL,
+                scope_kind TEXT NOT NULL CHECK(scope_kind IN ('global','project')),
+                project_id TEXT REFERENCES projects(project_id) ON DELETE RESTRICT,
+                selected_by_user INTEGER NOT NULL CHECK(selected_by_user IN (0,1)),
+                catalog_position INTEGER NOT NULL,
+                PRIMARY KEY(run_id, skill_id),
+                CHECK((scope_kind='global' AND project_id IS NULL)
+                   OR (scope_kind='project' AND project_id IS NOT NULL))
+            );
+            INSERT INTO run_skill_snapshots_v13(
+                run_id, skill_id, content_sha256, display_name, version, description,
+                scope_kind, project_id, selected_by_user, catalog_position
+            )
+            SELECT rss.run_id, rss.skill_id, rss.content_sha256, rss.display_name,
+              rss.version, rss.description,
+              CASE WHEN rss.scope_kind='global' THEN 'global' ELSE 'project' END,
+              CASE WHEN rss.scope_kind='global' THEN NULL ELSE s.project_id END,
+              rss.selected_by_user, rss.catalog_position
+            FROM run_skill_snapshots AS rss
+            JOIN runs AS r ON r.run_id=rss.run_id
+            JOIN sessions AS s ON s.session_id=r.session_id;
+            DROP TABLE run_skill_snapshots;
+            ALTER TABLE run_skill_snapshots_v13 RENAME TO run_skill_snapshots;
+            """
+        )
+
+    @staticmethod
+    def _migration_14(connection: sqlite3.Connection) -> None:
+        """Make the Session identity snapshot immutable after creation.
+
+        The relational foreign key proves that a snapshot is valid, but it does
+        not by itself prevent a valid Session from being moved between two
+        Projects that share an actor and directory. This trigger protects the
+        invariant for every SQLite writer, not just the application CAS path.
+        """
+        connection.executescript(
+            """
+            CREATE TRIGGER sessions_identity_update_guard
+            BEFORE UPDATE OF actor_id, environment_id, project_id, workspace_root ON sessions
+            WHEN OLD.actor_id != NEW.actor_id
+              OR OLD.environment_id != NEW.environment_id
+              OR OLD.project_id != NEW.project_id
+              OR OLD.workspace_root != NEW.workspace_root
+            BEGIN
+                SELECT RAISE(ABORT, 'session identity fields are immutable');
+            END;
+            """
+        )
 
     async def export_session_snapshot(
         self, session_id: str
@@ -3021,130 +3435,79 @@ class SQLiteSessionStore:
                 raise ValueError("import_not_confirmable")
             return _skill_package_from_row(row)
 
-    async def set_skill_enablement(
-        self, skill_id: str, *, scope_kind: str, scope_key: str,
-        workspace_root: str | None, enabled: bool, expected_revision: int,
-        reason: str | None, now: datetime,
-    ) -> int:
-        return await self._write(
-            self._set_skill_enablement_sync, skill_id, scope_kind, scope_key,
-            workspace_root, enabled, expected_revision, reason, now,
-        )
-
-    async def replace_skill_project_enablements(
-        self, skill_id: str, *, workspace_roots: tuple[str, ...],
-        expected_enablements: tuple[tuple[str, str | None, int], ...],
+    async def replace_skill_enablements(
+        self, skill_id: str, *, global_enabled: bool, global_revision: int,
+        project_enablements: tuple[tuple[str, bool, int], ...],
         reason: str | None, now: datetime,
     ) -> tuple[dict[str, Any], ...]:
         return await self._write(
-            self._replace_skill_project_enablements_sync,
-            skill_id, workspace_roots, expected_enablements, reason, now,
+            self._replace_skill_enablements_sync,
+            skill_id,
+            global_enabled,
+            global_revision,
+            project_enablements,
+            reason,
+            now,
         )
 
-    def _replace_skill_project_enablements_sync(
-        self, skill_id: str, workspace_roots: tuple[str, ...],
-        expected_enablements: tuple[tuple[str, str | None, int], ...],
+    def _replace_skill_enablements_sync(
+        self, skill_id: str, global_enabled: bool, global_revision: int,
+        project_enablements: tuple[tuple[str, bool, int], ...],
         reason: str | None, now: datetime,
     ) -> tuple[dict[str, Any], ...]:
+        """Commit one complete enablement snapshot, or leave it unchanged."""
+        updated: list[dict[str, Any]] = []
         with self._transaction() as connection:
             package = connection.execute(
                 "SELECT retired_at FROM skill_packages WHERE skill_id=?", (skill_id,)
             ).fetchone()
             if package is None:
                 raise ValueError("skill_missing")
-            if package["retired_at"] is not None and workspace_roots:
+            if package["retired_at"] is not None and (
+                global_enabled or any(enabled for _, enabled, _ in project_enablements)
+            ):
                 raise ValueError("skill_retired")
-            rows = connection.execute(
-                """SELECT scope_kind, scope_key, workspace_root, enabled, revision
-                FROM skill_enablements WHERE skill_id=? ORDER BY scope_kind, scope_key""",
-                (skill_id,),
-            ).fetchall()
-            current = tuple(
-                (row["scope_kind"], row["workspace_root"], int(row["revision"]))
-                for row in rows
-            )
-            if current != expected_enablements:
-                raise ValueError("stale_revision")
-            by_key = {(row["scope_kind"], row["scope_key"]): row for row in rows}
 
-            def write(scope_kind: str, scope_key: str, workspace_root: str | None, enabled: bool) -> None:
-                existing = by_key.get((scope_kind, scope_key))
-                if existing is None:
+            records = (("global", "__global__", global_enabled, global_revision), *(
+                ("project", project_id, enabled, revision)
+                for project_id, enabled, revision in project_enablements
+            ))
+            for scope_kind, scope_key, enabled, expected_revision in records:
+                row = connection.execute(
+                    "SELECT revision FROM skill_enablements "
+                    "WHERE skill_id=? AND scope_kind=? AND scope_key=?",
+                    (skill_id, scope_kind, scope_key),
+                ).fetchone()
+                current_revision = int(row["revision"]) if row is not None else 0
+                if current_revision != expected_revision:
+                    raise ValueError("stale_revision")
+
+            for scope_kind, scope_key, enabled, expected_revision in records:
+                next_revision = expected_revision + 1
+                if expected_revision == 0:
                     connection.execute(
                         """INSERT INTO skill_enablements(
-                        skill_id, scope_kind, scope_key, workspace_root, enabled,
-                        revision, updated_at, reason) VALUES (?,?,?,?,?,?,?,?)""",
-                        (skill_id, scope_kind, scope_key, workspace_root, int(enabled),
-                         1, _dump_datetime(now), reason),
+                        skill_id, scope_kind, scope_key, enabled, revision, updated_at, reason
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (skill_id, scope_kind, scope_key, int(enabled), next_revision,
+                         _dump_datetime(now), reason),
                     )
-                    return
-                if bool(existing["enabled"]) == enabled:
-                    return
-                connection.execute(
-                    """UPDATE skill_enablements SET enabled=?, revision=?, updated_at=?, reason=?
-                    WHERE skill_id=? AND scope_kind=? AND scope_key=? AND revision=?""",
-                    (int(enabled), int(existing["revision"]) + 1, _dump_datetime(now), reason,
-                     skill_id, scope_kind, scope_key, int(existing["revision"])),
-                )
-
-            write("global", "__global__", None, False)
-            selected = {
-                root.casefold() if __import__("os").name == "nt" else root
-                for root in workspace_roots
-            }
-            existing_workspace_keys = {
-                row["scope_key"] for row in rows if row["scope_kind"] == "workspace"
-            }
-            for scope_key in existing_workspace_keys | selected:
-                existing = by_key.get(("workspace", scope_key))
-                root = existing["workspace_root"] if existing is not None else next(
-                    root for root in workspace_roots
-                    if (root.casefold() if __import__("os").name == "nt" else root) == scope_key
-                )
-                write("workspace", scope_key, root, scope_key in selected)
-        return self._skill_enablements_sync(skill_id)
-
-    def _set_skill_enablement_sync(
-        self, skill_id: str, scope_kind: str, scope_key: str,
-        workspace_root: str | None, enabled: bool, expected_revision: int,
-        reason: str | None, now: datetime,
-    ) -> int:
-        with self._transaction() as connection:
-            package = connection.execute(
-                "SELECT retired_at FROM skill_packages WHERE skill_id=?", (skill_id,)
-            ).fetchone()
-            if package is None:
-                raise ValueError("skill_missing")
-            if package["retired_at"] is not None and enabled:
-                raise ValueError("skill_retired")
-            current = connection.execute(
-                """SELECT revision FROM skill_enablements
-                WHERE skill_id=? AND scope_kind=? AND scope_key=?""",
-                (skill_id, scope_kind, scope_key),
-            ).fetchone()
-            if current is None:
-                if expected_revision != 0:
-                    raise ValueError("stale_revision")
-                revision = 1
-                connection.execute(
-                    """INSERT INTO skill_enablements(
-                    skill_id, scope_kind, scope_key, workspace_root, enabled,
-                    revision, updated_at, reason) VALUES (?,?,?,?,?,?,?,?)""",
-                    (skill_id, scope_kind, scope_key, workspace_root, int(enabled),
-                     revision, _dump_datetime(now), reason),
-                )
-                return revision
-            if int(current["revision"]) != expected_revision:
-                raise ValueError("stale_revision")
-            revision = expected_revision + 1
-            connection.execute(
-                """UPDATE skill_enablements SET workspace_root=?, enabled=?, revision=?,
-                updated_at=?, reason=? WHERE skill_id=? AND scope_kind=? AND scope_key=?
-                AND revision=?""",
-                (workspace_root, int(enabled), revision, _dump_datetime(now), reason,
-                 skill_id, scope_kind, scope_key, expected_revision),
-            )
-            return revision
+                else:
+                    result = connection.execute(
+                        """UPDATE skill_enablements SET enabled=?, revision=?, updated_at=?, reason=?
+                        WHERE skill_id=? AND scope_kind=? AND scope_key=? AND revision=?""",
+                        (int(enabled), next_revision, _dump_datetime(now), reason, skill_id,
+                         scope_kind, scope_key, expected_revision),
+                    )
+                    if result.rowcount != 1:
+                        raise ValueError("stale_revision")
+                updated.append({
+                    "scope_kind": scope_kind,
+                    "project_id": scope_key if scope_kind == "project" else None,
+                    "enabled": enabled,
+                    "revision": next_revision,
+                })
+        return tuple(updated)
 
     async def retire_skill(
         self, skill_id: str, *, expected_revision: int, reason: str | None,
@@ -3220,43 +3583,41 @@ class SQLiteSessionStore:
     def _skill_enablements_sync(self, skill_id: str) -> tuple[dict[str, Any], ...]:
         with self._connection() as connection:
             rows = connection.execute(
-                """SELECT scope_kind, workspace_root, enabled, revision, updated_at, reason
+                """SELECT scope_kind, scope_key, enabled, revision, updated_at, reason
                 FROM skill_enablements WHERE skill_id=? ORDER BY scope_kind, scope_key""",
                 (skill_id,),
             ).fetchall()
         return tuple({
-            "scope_kind": row["scope_kind"], "workspace_root": row["workspace_root"],
+            "scope_kind": row["scope_kind"],
+            "project_id": row["scope_key"] if row["scope_kind"] == "project" else None,
             "enabled": bool(row["enabled"]), "revision": int(row["revision"]),
             "updated_at": row["updated_at"], "reason": row["reason"],
         } for row in rows)
 
-    async def list_effective_skills(self, workspace_root: str) -> tuple[dict[str, Any], ...]:
-        return await self._read(self._list_effective_skills_sync, workspace_root)
+    async def list_effective_skills(self, project_id: str) -> tuple[dict[str, Any], ...]:
+        return await self._read(self._list_effective_skills_sync, project_id)
 
-    def _list_effective_skills_sync(self, workspace_root: str) -> tuple[dict[str, Any], ...]:
-        key = workspace_root.casefold() if __import__("os").name == "nt" else workspace_root
+    def _list_effective_skills_sync(self, project_id: str) -> tuple[dict[str, Any], ...]:
         with self._connection() as connection:
             rows = connection.execute(
                 """SELECT p.skill_id,
-                CASE WHEN w.skill_id IS NOT NULL THEN w.enabled
+                CASE WHEN pr.skill_id IS NOT NULL THEN pr.enabled
                      WHEN g.skill_id IS NOT NULL THEN g.enabled ELSE 0 END AS effective_enabled,
-                CASE WHEN w.skill_id IS NOT NULL THEN w.scope_kind
+                CASE WHEN pr.skill_id IS NOT NULL THEN pr.scope_kind
                      WHEN g.skill_id IS NOT NULL THEN g.scope_kind ELSE NULL END AS scope_kind,
-                CASE WHEN w.skill_id IS NOT NULL THEN w.workspace_root
-                     WHEN g.skill_id IS NOT NULL THEN g.workspace_root ELSE NULL END AS workspace_root,
-                CASE WHEN w.skill_id IS NOT NULL THEN w.revision
+                CASE WHEN pr.skill_id IS NOT NULL THEN pr.revision
                      WHEN g.skill_id IS NOT NULL THEN g.revision ELSE 0 END AS revision
                 FROM skill_packages AS p
                 LEFT JOIN skill_enablements AS g ON g.skill_id=p.skill_id
                   AND g.scope_kind='global' AND g.scope_key='__global__'
-                LEFT JOIN skill_enablements AS w ON w.skill_id=p.skill_id
-                  AND w.scope_kind='workspace' AND w.scope_key=?
+                LEFT JOIN skill_enablements AS pr ON pr.skill_id=p.skill_id
+                  AND pr.scope_kind='project' AND pr.scope_key=?
                 WHERE p.retired_at IS NULL ORDER BY p.display_name COLLATE NOCASE, p.skill_id""",
-                (key,),
+                (project_id,),
             ).fetchall()
         return tuple({
             "skill_id": row["skill_id"], "effective_enabled": bool(row["effective_enabled"]),
-            "scope_kind": row["scope_kind"], "workspace_root": row["workspace_root"],
+            "scope_kind": row["scope_kind"], "project_id": project_id,
             "revision": int(row["revision"]),
         } for row in rows)
 
@@ -3445,7 +3806,7 @@ def _skill_snapshot_from_row(row: sqlite3.Row) -> SkillSnapshot:
         skill_id=row["skill_id"], content_sha256=row["content_sha256"],
         display_name=row["display_name"], version=row["version"],
         description=row["description"], scope_kind=row["scope_kind"],
-        workspace_root=row["workspace_root"],
+        project_id=row["project_id"],
         selected_by_user=bool(row["selected_by_user"]),
         catalog_position=int(row["catalog_position"]),
     )
@@ -3485,6 +3846,7 @@ def _session_values(record: SessionRecord) -> tuple[Any, ...]:
         _dump_datetime(record.updated_at),
         _dump_datetime(record.expires_at),
         _dump_json(asdict(record.usage)),
+        record.project_id,
     )
 
 
@@ -3504,6 +3866,17 @@ def _session_from_row(row: sqlite3.Row) -> SessionRecord:
         revision=row["revision"], created_at=_load_datetime(row["created_at"]),
         updated_at=_load_datetime(row["updated_at"]), expires_at=_load_datetime(row["expires_at"]),
         usage=usage,
+        project_id=row["project_id"] if "project_id" in row.keys() else None,
+    )
+
+
+def _project_from_row(row: sqlite3.Row) -> ProjectRecord:
+    return ProjectRecord(
+        project_id=row["project_id"], actor_id=row["actor_id"],
+        display_name=row["display_name"], workspace_root=row["workspace_root"],
+        status=ProjectStatus(row["status"]), revision=int(row["revision"]),
+        created_at=_load_datetime(row["created_at"]),
+        updated_at=_load_datetime(row["updated_at"]),
     )
 
 

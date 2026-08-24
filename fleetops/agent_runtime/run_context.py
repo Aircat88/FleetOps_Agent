@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from fleetops.agent_runtime.budgets import BudgetTracker
 from fleetops.agent_runtime.events import EventEmitter, EventSink
+from fleetops.domain.project import ProjectAccessContext
+from fleetops.domain.tool_contract import ToolContractSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,9 +20,12 @@ class RunSpec:
     workflow_version: str
     environment_id: str
     model_id: str
-    tool_names: tuple[str, ...]
+    tool_snapshot: tuple[ToolContractSnapshot, ...]
     prompt_version: str
     policy_version: str
+    plugin_snapshot: tuple[dict[str, object], ...] = ()
+    plugin_instructions: tuple[dict[str, object], ...] = ()
+    project_snapshot: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         scalar_values = (
@@ -35,10 +40,17 @@ class RunSpec:
         )
         if not all(scalar_values):
             raise ValueError("run specification fields must not be empty")
-        if self.tool_names != tuple(sorted(self.tool_names)):
-            raise ValueError("tool_names must be sorted")
-        if len(set(self.tool_names)) != len(self.tool_names):
-            raise ValueError("tool_names must be unique")
+        names = self.tool_names
+        if names != tuple(sorted(names)):
+            raise ValueError("RunSpec Tool snapshot must be sorted by name")
+        if len(set(names)) != len(names):
+            raise ValueError("RunSpec Tool snapshot must have unique names")
+
+    @property
+    def tool_names(self) -> tuple[str, ...]:
+        """Names are derived from the frozen Tool contract, never stored separately."""
+
+        return tuple(item.name for item in self.tool_snapshot)
 
 
 class CancellationToken:
@@ -96,6 +108,7 @@ class RunContext:
     session_revision: int | None = None
     workspace_root: str | None = None
     resource_snapshot: tuple[dict[str, object], ...] = ()
+    project_access: ProjectAccessContext | None = None
 
     @classmethod
     def create(
@@ -111,6 +124,7 @@ class RunContext:
         session_id: str | None = None,
         session_revision: int | None = None,
         workspace_root: str | None = None,
+        project_access: ProjectAccessContext | None = None,
     ) -> RunContext:
         actual_run_id = run_id or uuid4().hex
         if not actor_id:
@@ -125,6 +139,16 @@ class RunContext:
             raise ValueError("session ID and revision must be supplied together")
         if session_revision is not None and session_revision < 1:
             raise ValueError("session revision must be positive")
+        if project_access is not None:
+            if project_access.actor_id != actor_id:
+                raise ValueError("project access actor does not match RunContext")
+            if session_id is None or project_access.session_id != session_id:
+                raise ValueError("project access session does not match RunContext")
+            if project_access.environment_id != spec.environment_id:
+                raise ValueError("project access environment does not match RunContext")
+            if workspace_root is not None and workspace_root != project_access.workspace_root:
+                raise ValueError("workspace root does not match project access")
+            workspace_root = project_access.workspace_root
         return cls(
             run_id=actual_run_id,
             actor_id=actor_id,
@@ -136,4 +160,5 @@ class RunContext:
             session_id=session_id,
             session_revision=session_revision,
             workspace_root=workspace_root,
+            project_access=project_access,
         )

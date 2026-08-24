@@ -98,6 +98,7 @@ class ContextCompactor:
         estimator: TokenEstimator,
         *,
         max_input_tokens: int,
+        trigger_percent: int,
         buffer_tokens: int,
         summary_output_tokens: int,
         preserve_recent_min_tokens: int,
@@ -105,7 +106,12 @@ class ContextCompactor:
         tool_output_max_chars: int,
         tail_turns: int,
     ) -> None:
-        if max_input_tokens <= 0 or buffer_tokens < 0 or summary_output_tokens <= 0:
+        if (
+            max_input_tokens <= 0
+            or not 0 < trigger_percent <= 100
+            or buffer_tokens < 0
+            or summary_output_tokens <= 0
+        ):
             raise ValueError("compaction token limits are invalid")
         if not 0 < preserve_recent_min_tokens <= preserve_recent_max_tokens:
             raise ValueError("preserve-recent token limits are invalid")
@@ -113,6 +119,7 @@ class ContextCompactor:
             raise ValueError("compaction tail turns must be positive")
         self._estimator = estimator
         self._max_input_tokens = max_input_tokens
+        self._trigger_percent = trigger_percent
         self._buffer_tokens = buffer_tokens
         self._summary_output_tokens = summary_output_tokens
         self._preserve_recent_min_tokens = preserve_recent_min_tokens
@@ -140,17 +147,23 @@ class ContextCompactor:
             )
         return CompactionBudget(usable, preserve)
 
-    def is_overflow(
+    def should_compact(
         self,
         token_count: int,
         *,
         context_window_tokens: int | None,
         max_output_tokens: int | None,
     ) -> bool:
-        return token_count >= self.budget(
+        usable = self.budget(
             context_window_tokens=context_window_tokens,
             max_output_tokens=max_output_tokens,
         ).usable_input_tokens
+        if usable <= 0:
+            return True
+        trigger_tokens = (
+            usable * self._trigger_percent + 99
+        ) // 100
+        return token_count >= trigger_tokens
 
     async def compact(
         self,

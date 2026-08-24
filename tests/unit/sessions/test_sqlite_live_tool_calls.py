@@ -28,6 +28,7 @@ from fleetops.llm.types import (
 from fleetops.llm.events import LLMStreamEvent
 from fleetops.testing.fake_llm import FakeLLM, response_events
 from fleetops.testing.fake_ports import MemoryAuditPort
+from tests.fixtures.projects import create_project
 from fleetops.application.ports.artifact import RedactionClass
 from fleetops.application.services.prepared_action_service import ReusableGrant
 from fleetops.agents.fleetops.permission import FleetOpsSessionToolAuthorizer
@@ -75,7 +76,7 @@ def plain_response(text: str) -> LLMResponse:
 
 class ToolThenCompleteLLM:
     model_id = "fake-model"
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
 
     def __init__(self, call: LLMToolCall) -> None:
         self.call = call
@@ -138,6 +139,11 @@ def _edit_definition() -> ToolDefinition:
     )
 
 
+async def _start_session(application, **values):
+    project = await create_project(application, actor_id=values["actor_id"])
+    return await application.sessions.start_session(project_id=project.project_id, **values)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "mutation",
@@ -176,13 +182,13 @@ async def test_reusable_grant_requires_an_exact_active_scope(tmp_path, mutation)
         FakeLLM(
             (response(text="ready"),),
             model_id="fake-model",
-            capabilities=ModelCapabilities(True, False, True, None),
+            capabilities=ModelCapabilities(True, False, True, 128_000),
         ),
         application_settings=settings,
     )
     await application.start()
     try:
-        turn = await application.sessions.start_session(
+        turn = await _start_session(application,
             query="start",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -242,13 +248,13 @@ async def test_session_mode_change_keeps_active_reusable_grants_for_runtime_reva
         FakeLLM(
             (response(text="ready"),),
             model_id="fake-model",
-            capabilities=ModelCapabilities(True, False, True, None),
+            capabilities=ModelCapabilities(True, False, True, 128_000),
         ),
         application_settings=settings,
     )
     await application.start()
     try:
-        turn = await application.sessions.start_session(
+        turn = await _start_session(application,
             query="start",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -298,7 +304,7 @@ async def test_persistent_run_records_tool_call_before_dispatch_and_settles_it(t
     llm = FakeLLM(
         (response(tool_calls=(call,)), response(text="42")),
         model_id="fake-model",
-        capabilities=ModelCapabilities(True, False, False, None),
+        capabilities=ModelCapabilities(True, False, False, 128_000),
     )
     settings = FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
@@ -313,7 +319,7 @@ async def test_persistent_run_records_tool_call_before_dispatch_and_settles_it(t
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        turn = await application.sessions.start_session(
+        turn = await _start_session(application,
             query="calculate six times seven",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -399,7 +405,7 @@ async def test_workspace_write_uses_exact_approval_without_task_plan(tmp_path):
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        proposed = await application.sessions.start_session(
+        proposed = await _start_session(application,
             query="create test01.md",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -471,7 +477,7 @@ async def test_rejected_interaction_resumes_same_prepared_action_once_after_rest
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        proposed = await application.sessions.start_session(
+        proposed = await _start_session(application,
             query="upload release.txt to app-01",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -574,7 +580,7 @@ async def test_approval_audit_failure_never_starts_adapter(
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        proposed = await application.sessions.start_session(
+        proposed = await _start_session(application,
             query="upload release.txt to app-01",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -652,7 +658,7 @@ async def test_startup_does_not_replay_an_approved_unconsumed_interaction(tmp_pa
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        proposed = await application.sessions.start_session(
+        proposed = await _start_session(application,
             query="upload release.txt to app-01",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -726,7 +732,7 @@ async def test_restart_does_not_replay_a_claimed_authorization(tmp_path):
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        proposed = await application.sessions.start_session(
+        proposed = await _start_session(application,
             query="upload release.txt to app-01",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -807,7 +813,7 @@ async def test_restart_keeps_grant_but_does_not_replay_approved_action(tmp_path)
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
     try:
-        proposed = await application.sessions.start_session(
+        proposed = await _start_session(application,
             query="edit test01.md",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -850,7 +856,7 @@ async def test_session_artifact_usage_export_and_correlated_cleanup(tmp_path):
     llm = FakeLLM(
         (response(text="done"),),
         model_id="fake-model",
-        capabilities=ModelCapabilities(True, False, False, None),
+        capabilities=ModelCapabilities(True, False, False, 128_000),
     )
     settings = FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
@@ -867,7 +873,7 @@ async def test_session_artifact_usage_export_and_correlated_cleanup(tmp_path):
     artifact_id = ""
     session_id = ""
     try:
-        turn = await application.sessions.start_session(
+        turn = await _start_session(application,
             query="answer directly",
             environment_id="demo",
             actor_id="fleetops-console",
@@ -947,7 +953,7 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
     )
     await application.start()
     try:
-        first = await application.sessions.start_session(
+        first = await _start_session(application,
             query="first", environment_id="demo", actor_id="fleetops-console"
         )
         await application.sessions.submit_message(

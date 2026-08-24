@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SkillsCatalogSettings } from "@/components/settings/SkillsCatalogSettings";
+import type { FleetOpsProject } from "@/fleetops/types";
 import type { SkillDetail, SkillSummary } from "@/lib/types";
 
 const api = vi.hoisted(() => ({
@@ -11,11 +12,11 @@ const api = vi.hoisted(() => ({
   fetchSkillDetail: vi.fn(),
   fetchSkills: vi.fn(),
   previewSkillImport: vi.fn(),
-  replaceSkillProjectEnablements: vi.fn(),
+  replaceSkillEnablements: vi.fn(),
   retireSkill: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({
+vi.mock("@/fleetops/skills", () => ({
   ApiError: class ApiError extends Error {},
   ...api,
 }));
@@ -44,37 +45,54 @@ const detail: SkillDetail = {
   enablements: [],
 };
 
+const projects: FleetOpsProject[] = [
+  { project_id: "p-alpha", display_name: "Alpha", workspace_root: "D:/projects/alpha", status: "active", revision: 1, created_at: "2026-08-23T00:00:00Z", updated_at: "2026-08-23T00:00:00Z" },
+  { project_id: "p-beta", display_name: "Beta", workspace_root: "D:/projects/beta", status: "active", revision: 1, created_at: "2026-08-23T00:00:00Z", updated_at: "2026-08-23T00:00:00Z" },
+];
+
 describe("SkillsCatalogSettings", () => {
   beforeEach(() => {
     api.cancelSkillImport.mockResolvedValue(undefined);
     api.deleteSkill.mockResolvedValue(skill);
     api.fetchSkillDetail.mockResolvedValue(detail);
     api.fetchSkills.mockResolvedValue({ skills: [skill] });
-    api.replaceSkillProjectEnablements.mockResolvedValue({ skill_id: skill.skill_id, enablements: [] });
+    api.replaceSkillEnablements.mockResolvedValue({ skill_id: skill.skill_id, enablements: [] });
   });
 
-  it("uses one-click project switches and saves the selected project set once", async () => {
+  it("applies the global switch to all project switches and saves one snapshot", async () => {
     render(
       <SkillsCatalogSettings
         skills={[skill]}
         token="token"
-        projectRoots={["D:/projects/alpha", "D:/projects/beta"]}
+        projects={projects}
       />,
     );
 
     fireEvent.click(screen.getByRole("button", { name: /Project Skill/ }));
-    const alpha = await screen.findByRole("switch", { name: "启用 alpha 的 Skill" });
+    const global = await screen.findByRole("switch", { name: "全局 Skill 开关" });
+    const alpha = screen.getByRole("switch", { name: "Alpha 的 Skill 状态" });
+    const beta = screen.getByRole("switch", { name: "Beta 的 Skill 状态" });
+    expect(global).toHaveAttribute("aria-checked", "false");
     expect(alpha).toHaveAttribute("aria-checked", "false");
 
-    fireEvent.click(alpha);
+    fireEvent.click(global);
     expect(alpha).toHaveAttribute("aria-checked", "true");
-    expect(api.replaceSkillProjectEnablements).not.toHaveBeenCalled();
+    expect(beta).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(alpha);
+    expect(alpha).toHaveAttribute("aria-checked", "false");
+    expect(api.replaceSkillEnablements).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "保存更改" }));
-    await waitFor(() => expect(api.replaceSkillProjectEnablements).toHaveBeenCalledWith(
+    await waitFor(() => expect(api.replaceSkillEnablements).toHaveBeenCalledWith(
       "token",
       "sk-project",
-      { workspace_roots: ["D:/projects/alpha"], expected_enablements: [] },
+      {
+        global_enablement: { enabled: true, revision: 0 },
+        project_enablements: [
+          { project_id: "p-alpha", enabled: false, revision: 0 },
+          { project_id: "p-beta", enabled: true, revision: 0 },
+        ],
+      },
     ));
   });
 });

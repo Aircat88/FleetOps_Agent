@@ -40,6 +40,7 @@ from fleetops.application.services.interaction_service import (
     InteractionStatus,
 )
 from fleetops.infrastructure.attachments.resolver import AttachmentResolver
+from fleetops.domain.project import ProjectRecord, ProjectStatus
 
 
 class PersistentFleetOpsSessionService:
@@ -125,7 +126,7 @@ class PersistentFleetOpsSessionService:
         query: str,
         environment_id: str,
         actor_id: str,
-        workspace_root: str | None = None,
+        project_id: str,
         mode: SessionMode = SessionMode.APPROVAL_REQUIRED,
         machine_scope: tuple[str, ...] = (),
         model_id: str | None = None,
@@ -133,12 +134,12 @@ class PersistentFleetOpsSessionService:
         record = await self._create_session_record(
             environment_id=environment_id,
             actor_id=actor_id,
-            workspace_root=workspace_root,
             mode=mode,
             machine_scope=machine_scope,
             model_id=model_id,
+            project_id=project_id,
         )
-        spec = self._resolve_execution_spec(record)
+        spec = await self._resolve_execution_spec(record, actor_id=actor_id)
         try:
             outcome, updated, run = await self._runs.execute(
                 record, actor_id=actor_id, spec=spec, query=query
@@ -162,7 +163,7 @@ class PersistentFleetOpsSessionService:
         *,
         environment_id: str,
         actor_id: str,
-        workspace_root: str | None = None,
+        project_id: str,
         mode: SessionMode = SessionMode.APPROVAL_REQUIRED,
         machine_scope: tuple[str, ...] = (),
         model_id: str | None = None,
@@ -171,10 +172,10 @@ class PersistentFleetOpsSessionService:
         record = await self._create_session_record(
             environment_id=environment_id,
             actor_id=actor_id,
-            workspace_root=workspace_root,
             mode=mode,
             machine_scope=machine_scope,
             model_id=model_id,
+            project_id=project_id,
         )
         return self._metadata(record)
 
@@ -183,10 +184,10 @@ class PersistentFleetOpsSessionService:
         *,
         environment_id: str,
         actor_id: str,
-        workspace_root: str | None,
         mode: SessionMode,
         machine_scope: tuple[str, ...],
         model_id: str | None,
+        project_id: str,
     ) -> SessionRecord:
         self._require_accepting()
         spec = self._run_spec_factory(environment_id)
@@ -194,8 +195,12 @@ class PersistentFleetOpsSessionService:
         if self._model_ids and selected_model not in self._model_ids:
             raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
         now = datetime.now(timezone.utc)
-        # A user-selected workspace wins; the configured default is only the fallback.
-        workspace = Path(workspace_root).resolve() if workspace_root else self._workspace
+        project = await self._store.get_project(project_id)
+        if project is None or project.actor_id != actor_id:
+            raise SessionServiceError(SessionErrorCode.PROJECT_NOT_FOUND)
+        if project.status is ProjectStatus.ARCHIVED:
+            raise SessionServiceError(SessionErrorCode.PROJECT_ARCHIVED)
+        workspace = Path(project.workspace_root)
         if not workspace.is_dir():
             raise ValueError("workspace_root must be an existing directory")
         record = SessionRecord(
@@ -209,6 +214,7 @@ class PersistentFleetOpsSessionService:
             machine_scope=tuple(sorted(set(machine_scope))), scope_revision=1,
             config_revision=1, revision=1, created_at=now, updated_at=now,
             expires_at=now + self._idle_ttl, usage=SessionUsage(),
+            project_id=project_id,
         )
         await self._store.create_session(record)
         return record
@@ -278,6 +284,7 @@ class PersistentFleetOpsSessionService:
         self, *, session_id: str, mode: SessionMode, actor_id: str, expected_revision: int
     ) -> SessionMetadata:
         record = await self._require(session_id, actor_id, expected_revision)
+        await self._require_active_project_for_session(record, actor_id)
         updated = replace(
             record, mode=mode, config_revision=record.config_revision + 1,
             revision=record.revision + 1,
@@ -298,6 +305,7 @@ class PersistentFleetOpsSessionService:
         """
 
         record = await self._require_history(session_id, actor_id)
+        await self._require_active_project_for_session(record, actor_id)
         if record.revision != expected_revision:
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         if record.status is SessionStatus.RUNNING or record.phase is SessionPhase.AWAITING_INTERACTION:
@@ -410,22 +418,6 @@ class PersistentFleetOpsSessionService:
             session_status=SessionStatus.OPEN, response=outcome.state.response, run=run,
         )
 
-    async def set_workspace(
-        self, *, session_id: str, workspace_root: str, actor_id: str, expected_revision: int
-    ) -> SessionMetadata:
-        record = await self._require(session_id, actor_id, expected_revision)
-        path = Path(workspace_root).resolve()
-        if not path.is_dir():
-            raise ValueError("workspace_root must be an existing directory")
-        updated = replace(
-            record, workspace_root=str(path), scope_revision=record.scope_revision + 1,
-            phase=SessionPhase.PLANNING, revision=record.revision + 1,
-            updated_at=datetime.now(timezone.utc),
-        )
-        if not await self._store.compare_and_set_session(updated, expected_revision=record.revision):
-            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        return self._metadata(updated)
-
     def list_machines(self) -> tuple[dict[str, object], ...]:
         return self._inventory.safe_machine_summaries()
 
@@ -438,6 +430,7 @@ class PersistentFleetOpsSessionService:
         expected_revision: int,
     ) -> SessionMetadata:
         record = await self._require(session_id, actor_id, expected_revision)
+        await self._require_active_project_for_session(record, actor_id)
         normalized = tuple(sorted(set(machine_ids)))
         machines = tuple(self._inventory.host(item) for item in normalized)
         config_revision = max(
@@ -604,6 +597,17 @@ class PersistentFleetOpsSessionService:
                     value = source.get(key)
                     if isinstance(value, (str, int, float, bool)) or value is None:
                         summary[key] = value
+                presentation = source.get("presentation")
+                if isinstance(presentation, dict):
+                    title = presentation.get("title")
+                    detail = presentation.get("summary")
+                    facts = presentation.get("facts")
+                    if isinstance(title, str) and isinstance(detail, str):
+                        summary["presentation"] = {
+                            "title": title[:160],
+                            "summary": detail[:1024],
+                            "facts": facts[:16] if isinstance(facts, list) else [],
+                        }
             created_at = call.completed_at or call.started_at or call.created_at
             projected.append((
                 created_at,
@@ -723,6 +727,7 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.NOT_FOUND)
         if record.actor_id != actor_id:
             raise SessionServiceError(SessionErrorCode.ACTOR_MISMATCH)
+        await self._require_active_project_for_session(record, actor_id)
         usage = await self._store.get_storage_usage(session_id)
         keys = await self._store.prepare_session_cleanup(
             session_id, expected_revision=expected_revision
@@ -738,6 +743,7 @@ class PersistentFleetOpsSessionService:
         self, *, session_id: str, actor_id: str, expected_revision: int
     ) -> None:
         record = await self._require_history(session_id, actor_id)
+        await self._require_active_project_for_session(record, actor_id)
         if record.revision != expected_revision:
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         updated = replace(
@@ -751,6 +757,15 @@ class PersistentFleetOpsSessionService:
         expired = []
         now = datetime.now(timezone.utc)
         for record in await self._store.list_sessions():
+            try:
+                await self._require_active_project_for_session(record, record.actor_id)
+            except SessionServiceError as exc:
+                if exc.code in {
+                    SessionErrorCode.PROJECT_ARCHIVED,
+                    SessionErrorCode.PROJECT_NOT_FOUND,
+                }:
+                    continue
+                raise
             if record.status is SessionStatus.OPEN and record.expires_at <= now:
                 updated = replace(record, status=SessionStatus.EXPIRED, revision=record.revision + 1, updated_at=now)
                 if await self._store.compare_and_set_session(updated, expected_revision=record.revision):
@@ -781,13 +796,23 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.ACTOR_MISMATCH)
         return record
 
-    def _resolve_execution_spec(self, record: SessionRecord) -> RunSpec:
+    async def _resolve_execution_spec(
+        self, record: SessionRecord, *, actor_id: str
+    ) -> RunSpec:
         """Resolve current runtime facts; Session snapshots remain audit metadata."""
 
         spec = self._run_spec_factory(record.environment_id)
         if self._model_ids and record.model_id not in self._model_ids:
             raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
-        return replace(spec, model_id=record.model_id)
+        project = await self._require_active_project_for_session(record, actor_id)
+        return replace(
+            spec, model_id=record.model_id,
+            project_snapshot={
+                "project_id": project.project_id,
+                "workspace_root": project.workspace_root,
+                "project_revision": project.revision,
+            },
+        )
 
     async def _execution_record(
         self,
@@ -805,10 +830,9 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         if record.status is SessionStatus.CLOSED:
             raise SessionServiceError(SessionErrorCode.CLOSED)
-
         # This is deliberately before the reopen CAS: a removed model must not
         # claim a Run or append a user message merely by opening history.
-        spec = self._resolve_execution_spec(record)
+        spec = await self._resolve_execution_spec(record, actor_id=actor_id)
         if record.status is SessionStatus.EXPIRED:
             now = datetime.now(timezone.utc)
             reopened = await self._store.reopen_expired_session(
@@ -825,12 +849,27 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.BUSY)
         return record, spec
 
+    async def _require_active_project_for_session(
+        self, record: SessionRecord, actor_id: str
+    ) -> ProjectRecord:
+        """Return the owned active Project that authorizes Session mutation."""
+
+        project = await self._store.get_project(record.project_id)
+        if project is None or project.actor_id != actor_id:
+            raise SessionServiceError(SessionErrorCode.PROJECT_NOT_FOUND)
+        if project.workspace_root != record.workspace_root:
+            raise SessionServiceError(SessionErrorCode.PROJECT_NOT_FOUND)
+        if project.status is not ProjectStatus.ACTIVE:
+            raise SessionServiceError(SessionErrorCode.PROJECT_ARCHIVED)
+        return project
+
     @staticmethod
     def _metadata(
         record: SessionRecord, *, run_ids: tuple[str, ...] = ()
     ) -> SessionMetadata:
         return SessionMetadata(
             session_id=record.session_id, actor_id=record.actor_id,
+            project_id=record.project_id,
             environment_id=record.environment_id, agent_id=record.agent_id,
             agent_version=record.agent_version, workflow_id=record.workflow_id,
             workflow_version=record.workflow_version, prompt_version=record.prompt_version,

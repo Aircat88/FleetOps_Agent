@@ -11,6 +11,7 @@ from fleetops.application.ports.audit import (
     AuditRecord,
     ControlledExecutionAuditRecord,
     LocalProcessAuditRecord,
+    PluginLifecycleAuditRecord,
     RunAuditRecord,
     SessionLifecycleAuditRecord,
     SessionRunAuditRecord,
@@ -29,7 +30,8 @@ class JsonlAuditPort:
         | SessionRunAuditRecord
         | SessionLifecycleAuditRecord
         | ControlledExecutionAuditRecord
-        | LocalProcessAuditRecord,
+        | LocalProcessAuditRecord
+        | PluginLifecycleAuditRecord,
     ) -> None:
         line = record.model_dump_json() + "\n"
         async with self._lock:

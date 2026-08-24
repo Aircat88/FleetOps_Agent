@@ -212,6 +212,37 @@ async def test_non_retryable_model_rejection_has_distinct_terminal_status():
     assert sink.events[-1].type is RuntimeEventType.MODEL_REQUEST_REJECTED
 
 
+@pytest.mark.parametrize(
+    ("category", "error_code"),
+    [
+        (LLMErrorCategory.QUOTA, "model_quota_exhausted"),
+        (LLMErrorCategory.AUTHENTICATION, "model_authentication_failed"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_model_rejection_preserves_actionable_failure_category(category, error_code):
+    definition = WorkflowDefinition(
+        "test.workflow",
+        "v1",
+        "model",
+        {"model": ModelNode()},
+        {("model", "done"): END},
+    )
+    failure = LLMCallError(LLMErrorInfo(
+        category=category,
+        safe_message="Model provider request failed",
+        retryable=False,
+    ))
+    fake = llm([failure])
+    _, sink, node_context = context_for(definition, fake_llm=fake)
+
+    outcome = await WorkflowRunner().run(definition, State(), node_context)
+
+    assert outcome.status is RunStatus.MODEL_REQUEST_REJECTED
+    assert outcome.error_code == error_code
+    assert sink.events[-1].payload["category"] == category.value
+
+
 @pytest.mark.asyncio
 async def test_explicit_loop_consumes_steps_until_budget_termination():
     definition = WorkflowDefinition(

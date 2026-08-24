@@ -10,6 +10,15 @@ interface MockGateway {
 }
 
 const NOW = "2026-08-20T12:00:00Z";
+const DEMO_PROJECT = {
+  project_id: "project-demo",
+  display_name: "Demo project",
+  workspace_root: "D:/workspace",
+  status: "active",
+  revision: 1,
+  created_at: NOW,
+  updated_at: NOW,
+};
 const pageErrors = new WeakMap<Page, string[]>();
 
 test.afterEach(async ({ page }) => {
@@ -17,16 +26,19 @@ test.afterEach(async ({ page }) => {
   await page.close();
 });
 
-function makeSession(id: string): Json {
+function makeSession(id: string, project = DEMO_PROJECT): Json {
   return {
     session_id: id,
+    project_id: project.project_id,
+    project_display_name: project.display_name,
+    project_status: project.status,
     environment_id: "demo",
     model_id: "fake-model",
     status: "open",
     phase: "idle",
     mode: "approval_required",
     revision: 1,
-    workspace_root: "D:/workspace",
+    workspace_root: project.workspace_root,
     machine_scope: [],
     scope_revision: 1,
     created_at: NOW,
@@ -50,6 +62,7 @@ function makeSession(id: string): Json {
 }
 
 async function installMockGateway(page: Page): Promise<MockGateway> {
+  const projects = new Map<string, Json>([[DEMO_PROJECT.project_id, DEMO_PROJECT]]);
   const sessions = new Map<string, Json>();
   const history = new Map<string, Json[]>();
   const interactions = new Map<string, Json>();
@@ -81,6 +94,22 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
       actor_id: "fleetops-webui",
       environment_id: "demo",
       model_display_name: "fake-model",
+      current_model: {
+        profile_id: "fake-profile",
+        model_id: "fake-model",
+        provider_id: "fake",
+        provider_label: "Fake",
+        label: "Fake model",
+        is_default: true,
+      },
+      model_profiles: [{
+        profile_id: "fake-profile",
+        model_id: "fake-model",
+        provider_id: "fake",
+        provider_label: "Fake",
+        label: "Fake model",
+        is_default: true,
+      }],
       limits: { message_chars: 64_000, frame_bytes: 131_072 },
       capabilities: {
         attachments: false,
@@ -108,6 +137,37 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
   await page.route("**/api/sessions", (route) => route.fulfill({
     json: { sessions: [...sessions.values()] },
   }));
+  await page.route("**/api/projects", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: { projects: [...projects.values()] } });
+      return;
+    }
+    const body = JSON.parse(route.request().postData() || "{}") as Json;
+    const project = {
+      project_id: `project-${projects.size + 1}`,
+      display_name: String(body.display_name || "New project"),
+      workspace_root: String(body.workspace_root || "D:/workspace"),
+      status: "active",
+      revision: 1,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    projects.set(project.project_id, project);
+    await route.fulfill({ json: project });
+  });
+  await page.route("**/api/projects/*/sessions", async (route) => {
+    const projectId = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
+    const project = projects.get(projectId);
+    if (!project) {
+      await route.fulfill({ status: 404, json: { error: { message: "Project not found" } } });
+      return;
+    }
+    const current = makeSession(`session-${nextSession++}`, project as typeof DEMO_PROJECT);
+    sessions.set(String(current.session_id), current);
+    history.set(String(current.session_id), []);
+    await route.fulfill({ json: current });
+  });
+  await page.route("**/api/skills**", (route) => route.fulfill({ json: { skills: [] } }));
   await page.route("**/api/workspaces", (route) => route.fulfill({
     json: {
       default_workspace_root: "D:/workspace",
@@ -151,14 +211,6 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
     socket.onMessage((raw) => {
       const frame = JSON.parse(String(raw)) as Json;
       const type = String(frame.type);
-      if (type === "new_chat") {
-        const id = `session-${nextSession++}`;
-        const current = makeSession(id);
-        sessions.set(id, current);
-        history.set(id, []);
-        socket.send(JSON.stringify({ type: "attached", ...threadSnapshot(id) }));
-        return;
-      }
       const sessionId = String(frame.session_id || "");
       const current = sessions.get(sessionId);
       if (type === "attach" && current) {
@@ -255,8 +307,7 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
         socket.send(JSON.stringify({ type: "turn_end", session_id: sessionId, run_id: `run-${sequence}`, status: "completed" }));
         return;
       }
-      if (type === "set_workspace_scope") {
-        current.workspace_root = frame.workspace_root ?? current.workspace_root;
+      if (type === "set_session_controls") {
         current.machine_scope = frame.machine_scope ?? current.machine_scope;
         current.mode = frame.mode ?? current.mode;
         current.revision = Number(current.revision) + 1;
@@ -286,8 +337,14 @@ async function openApp(page: Page): Promise<MockGateway> {
   const gateway = await installMockGateway(page);
   await page.goto("/");
   await expect(page.getByRole("status")).toContainText("Connected");
+  await selectDemoProject(page);
   expect(browserErrors).toEqual([]);
   return gateway;
+}
+
+async function selectDemoProject(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "选择项目" }).click();
+  await page.getByRole("menuitem", { name: /Demo project/ }).click();
 }
 
 async function submit(page: Page, text: string): Promise<void> {
@@ -314,8 +371,9 @@ test("keeps events isolated while switching between sessions", async ({ page }) 
   await submit(page, "first session");
   await expect(messages.getByText("Answer: first session")).toBeVisible();
 
-  await page.getByRole("button", { name: "New chat" }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Message input" })).toBeVisible();
+  await selectDemoProject(page);
   gateway.send({ type: "delta", session_id: "session-1", run_id: "foreign", text: "FOREIGN EVENT" });
   await submit(page, "second session");
 
@@ -326,7 +384,7 @@ test("keeps events isolated while switching between sessions", async ({ page }) 
   await expect(messages.getByText("Answer: second session")).toHaveCount(0);
 });
 
-test("handles cancellation, approval choices, user input, scope, and reconnect", async ({ page }) => {
+test("handles cancellation, approval choices, user input, session controls, and reconnect", async ({ page }) => {
   const gateway = await openApp(page);
 
   await submit(page, "slow operation");
@@ -349,9 +407,9 @@ test("handles cancellation, approval choices, user input, scope, and reconnect",
   await page.getByRole("button", { name: "继续" }).click();
   await expect.poll(() => gateway.interactionResponses.at(-1)?.response).toEqual({ answer: "staging" });
 
-  await page.getByRole("button", { name: "Workspace access mode" }).click();
-  await page.getByRole("menuitem", { name: "Full Access" }).click();
-  await expect(page.getByRole("button", { name: "Workspace access mode" })).toContainText("Full Access");
+  await page.getByRole("button", { name: "执行模式" }).click();
+  await page.getByRole("menuitem", { name: "完全自动" }).click();
+  await expect(page.getByRole("button", { name: "执行模式" })).toContainText("完全自动");
 
   await page.getByRole("button", { name: "本机范围" }).click();
   await page.getByRole("menuitemcheckbox", { name: "Node A" }).click();
@@ -361,6 +419,30 @@ test("handles cancellation, approval choices, user input, scope, and reconnect",
   await expect(page.getByRole("status")).toContainText("Reconnecting");
   await expect.poll(() => gateway.socketCount(), { timeout: 5_000 }).toBe(1);
   await expect(page.getByRole("status")).toContainText("Connected");
+});
+
+test("opens project actions beside the sidebar and shows identity in a dialog", async ({ page }) => {
+  await openApp(page);
+
+  await page.getByRole("button", { name: "Chat actions for Demo project" }).click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByText("project-demo")).toHaveCount(0);
+
+  const [sidebarBox, menuBox] = await Promise.all([
+    page.getByRole("navigation", { name: "Sidebar navigation" }).boundingBox(),
+    menu.boundingBox(),
+  ]);
+  expect(sidebarBox).not.toBeNull();
+  expect(menuBox).not.toBeNull();
+  expect(menuBox!.width).toBeGreaterThanOrEqual(300);
+  expect(menuBox!.x).toBeGreaterThanOrEqual(sidebarBox!.x + sidebarBox!.width - 1);
+
+  await menu.getByRole("menuitem", { name: "项目详情" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("project-demo")).toBeVisible();
+  await expect(dialog.getByText("D:/workspace")).toBeVisible();
 });
 
 test("has no root overflow at the required desktop and mobile viewports", async ({ page }) => {
@@ -413,15 +495,15 @@ test("has no root overflow at the required desktop and mobile viewports", async 
   }
 });
 
-test("uses the nanobot Settings shell and mobile Sheet", async ({ page }) => {
+test("uses the FleetOps settings shell and mobile sheet", async ({ page }) => {
   await openApp(page);
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
   await page.getByRole("button", { name: "Models" }).click();
   await expect(page.getByRole("heading", { name: "Models" })).toBeVisible();
-  await page.getByRole("button", { name: "Channels" }).click();
-  await expect(page.getByText("当前版本未接入")).toBeVisible();
+  await page.getByRole("button", { name: "Security" }).click();
+  await expect(page.getByRole("heading", { name: "Security" })).toBeVisible();
   await page.getByRole("button", { name: /Back to chat/i }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });

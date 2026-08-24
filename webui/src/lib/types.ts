@@ -191,7 +191,7 @@ export interface SkillSummary {
   retired: boolean;
   effective_enabled: boolean;
   enablement_revision: number;
-  effective_scope_kind?: "global" | "workspace" | null;
+  effective_scope_kind?: "global" | "project" | null;
   enabled_project_count?: number;
   requirements: SkillRequirements;
 }
@@ -210,8 +210,8 @@ export interface SkillDetail extends SkillSummary {
   files: Array<{ path: string; bytes: number; sha256: string }>;
   metadata_warning_codes: string[];
   enablements: Array<{
-    scope_kind: "global" | "workspace";
-    workspace_root: string | null;
+    scope_kind: "global" | "project";
+    project_id: string | null;
     enabled: boolean;
     revision: number;
   }>;
@@ -220,8 +220,8 @@ export interface SkillDetail extends SkillSummary {
 export interface SkillsPayload { skills: SkillSummary[]; }
 
 export interface SkillEnablementRevision {
-  scope_kind: "global" | "workspace";
-  workspace_root: string | null;
+  scope_kind: "global" | "project";
+  project_id: string | null;
   revision: number;
 }
 
@@ -288,37 +288,19 @@ export interface ChatSummary {
   status?: "open" | "running" | "closed" | "expired" | "failed" | string;
   /** Unix epoch seconds when this session currently has a turn in flight. */
   runStartedAt?: number | null;
-  workspaceScope?: WorkspaceScopePayload | null;
+  project?: ProjectIdentity | null;
 }
 
-export type WorkspaceAccessMode = "restricted" | "full";
+export interface ProjectIdentity {
+  project_id: string;
+  display_name: string;
+  workspace_root: string;
+  status: "active" | "archived";
+  created_at: string;
+  updated_at: string;
+}
+
 export type WebuiDefaultAccessMode = "default" | "full";
-
-export interface WorkspaceScopePayload {
-  project_path: string;
-  project_name?: string;
-  access_mode: WorkspaceAccessMode;
-  restrict_to_workspace?: boolean;
-  sandbox_status?: {
-    restrict_to_workspace: boolean;
-    workspace_root: string;
-    level: string;
-    enforced: boolean;
-    provider: string;
-    provider_label: string;
-    summary: string;
-  };
-}
-
-export interface WorkspacesPayload {
-  schema_version: number;
-  default_access_mode: WebuiDefaultAccessMode;
-  default_scope: WorkspaceScopePayload;
-  controls: {
-    can_change_project: boolean;
-    can_use_full_access: boolean;
-  };
-}
 
 export type SidebarDensity = "comfortable" | "compact";
 export type SidebarSortMode = "updated_desc" | "created_desc" | "title_asc";
@@ -729,104 +711,6 @@ export interface CliAppsPayload {
   };
 }
 
-export interface NanobotFeatureInfo {
-  name: string;
-  display_name: string;
-  type: "channel" | "feature" | string;
-  enabled: boolean;
-  configured?: boolean;
-  config_values?: Record<string, string>;
-  configured_fields?: string[];
-  instances?: NanobotChannelInstanceInfo[];
-  installed: boolean;
-  ready: boolean;
-  status: "enabled" | "missing_dependency" | "not_enabled" | string;
-  install_supported: boolean;
-  requires_restart: boolean;
-}
-
-export interface NanobotChannelInstanceInfo {
-  id: string;
-  name: string;
-  display_name?: string;
-  avatar_url?: string;
-  domain?: "feishu" | "lark" | string;
-  enabled: boolean;
-  configured: boolean;
-  app_id?: string;
-  group_policy?: string;
-  allow_from?: string[];
-}
-
-export interface NanobotFeaturesPayload {
-  features: NanobotFeatureInfo[];
-  enabled_count: number;
-  requires_restart?: boolean;
-  last_action?: {
-    ok: boolean;
-    message: string;
-    enabled?: boolean;
-  };
-}
-
-export type ChannelSetupStatus =
-  | "connected"
-  | "configured"
-  | "needs_setup"
-  | "invalid"
-  | "unsupported"
-  | string;
-
-export type ChannelValidationCheckStatus = "pass" | "warn" | "fail" | "skipped" | string;
-
-export interface ChannelValidationCheck {
-  id: string;
-  label: string;
-  status: ChannelValidationCheckStatus;
-  message?: string;
-  action_url?: string;
-}
-
-export interface ChannelIdentity {
-  name?: string;
-  workspace?: string;
-  account?: string;
-  avatar_url?: string;
-}
-
-export interface ChannelValidationPayload {
-  name: string;
-  status: ChannelSetupStatus;
-  checks: ChannelValidationCheck[];
-  identity?: ChannelIdentity;
-  missing_fields: string[];
-  can_enable: boolean;
-  requires_restart: boolean;
-  checked_at?: string;
-  message?: string;
-}
-
-export interface PairingRequestInfo {
-  code: string;
-  channel: string;
-  sender_id: string;
-  created_at_ms?: number | null;
-  expires_at_ms?: number | null;
-  expires_in_seconds?: number | null;
-}
-
-export interface PairingPayload {
-  requests: PairingRequestInfo[];
-  last_action?: {
-    ok: boolean;
-    action: "approve" | "deny" | string;
-    message: string;
-    code?: string;
-    channel?: string;
-    sender_id?: string;
-  };
-}
-
 export interface McpPresetField {
   name: string;
   label: string;
@@ -894,29 +778,6 @@ export interface McpPresetsPayload {
     checked_at?: string | null;
     error?: string | null;
   };
-}
-
-export type ChannelConnectStatus = "pending" | "succeeded" | "expired" | "cancelled" | "failed";
-
-export interface ChannelConnectPayload {
-  session_id: string;
-  instance_id?: string;
-  status: ChannelConnectStatus;
-  message?: string;
-  qr_url?: string;
-  domain?: string;
-  interval_ms?: number;
-  expires_at_ms?: number;
-  app_id?: string;
-  account?: string;
-  nanobot_features?: NanobotFeaturesPayload;
-}
-
-export interface ChannelConfigurePayload {
-  name: string;
-  saved: boolean;
-  saved_keys?: string[];
-  nanobot_features?: NanobotFeaturesPayload;
 }
 
 export interface SettingsUpdate {
@@ -1098,12 +959,7 @@ export type InboundEvent =
       chat_id: string;
       goal_state: GoalStateWsPayload;
     }
-  | {
-      event: "session_updated";
-      chat_id: string;
-      scope?: "metadata" | "thread" | string;
-      workspace_scope?: WorkspaceScopePayload;
-    }
+  | { event: "session_updated"; chat_id: string; scope?: "metadata" | "thread" | string }
   | { event: "transcription_result"; request_id: string; text: string }
   | {
       event: "transcription_error";
@@ -1154,17 +1010,6 @@ export interface WebuiThreadPagePayload {
   user_message_offset?: number;
 }
 
-export interface WebuiThreadPersistedPayload {
-  schemaVersion: number;
-  sessionKey?: string;
-  savedAt?: string;
-  messages: UIMessage[];
-  fork_boundary_message_count?: number;
-  has_pending_tool_calls?: boolean;
-  page?: WebuiThreadPagePayload;
-  workspace_scope?: WorkspaceScopePayload;
-}
-
 export interface FilePreviewPayload {
   path: string;
   display_path: string;
@@ -1174,23 +1019,3 @@ export interface FilePreviewPayload {
   size: number;
   truncated: boolean;
 }
-
-export type Outbound =
-  | { type: "new_chat"; workspace_scope?: WorkspaceScopePayload }
-  | { type: "fork_chat"; source_chat_id: string; before_user_index: number; title?: string }
-  | { type: "attach"; chat_id: string }
-  | { type: "set_workspace_scope"; chat_id: string; workspace_scope: WorkspaceScopePayload }
-  | { type: "transcribe_audio"; request_id: string; data_url: string; duration_ms?: number }
-  | {
-      type: "message";
-      chat_id: string;
-      content: string;
-      media?: OutboundMedia[];
-      cli_apps?: OutboundCliAppMention[];
-      mcp_presets?: OutboundMcpPresetMention[];
-      workspace_scope?: WorkspaceScopePayload;
-      turn_id?: string;
-      /** Marks messages sent by the embedded WebUI, without changing the
-       * generic websocket protocol for other clients. */
-      webui?: true;
-    };

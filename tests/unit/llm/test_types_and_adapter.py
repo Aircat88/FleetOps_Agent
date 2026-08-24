@@ -194,6 +194,7 @@ def test_retry_after_http_date_in_past_is_zero():
     [
         (asyncio.TimeoutError(), LLMErrorCategory.TIMEOUT, True),
         (ProviderException(401), LLMErrorCategory.AUTHENTICATION, False),
+        (ProviderException(402), LLMErrorCategory.QUOTA, False),
         (ProviderException(429), LLMErrorCategory.RATE_LIMIT, True),
         (ProviderException(429, "insufficient_quota"), LLMErrorCategory.QUOTA, False),
         (ProviderException(400), LLMErrorCategory.INVALID_REQUEST, False),

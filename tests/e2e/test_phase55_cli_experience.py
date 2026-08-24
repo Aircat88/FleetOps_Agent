@@ -34,6 +34,7 @@ from fleetops.testing.fake_event_sink import MemoryEventSink
 from fleetops.testing.fake_llm import FakeLLM
 from fleetops.testing.fake_llm import response_events
 from tests.conftest import make_context
+from tests.fixtures.projects import create_project
 
 
 class GatedStream:
@@ -61,7 +62,7 @@ class GatedStream:
 
 class CancelThenRespondLLM:
     model_id = "fake-model"
-    capabilities = ModelCapabilities(True, False, True, None)
+    capabilities = ModelCapabilities(True, False, True, 128_000)
 
     def __init__(self) -> None:
         self.first_started = asyncio.Event()
@@ -129,7 +130,7 @@ async def test_first_run_can_be_cancelled_by_actor_and_session_remains_open(tmp_
     llm = FakeLLM(
         (),
         model_id="fake-model",
-        capabilities=ModelCapabilities(True, False, True, None),
+        capabilities=ModelCapabilities(True, False, True, 128_000),
         gate=gate,
     )
     settings = FleetOpsSettings(
@@ -144,11 +145,13 @@ async def test_first_run_can_be_cancelled_by_actor_and_session_remains_open(tmp_
     )
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
+    project = await create_project(application, actor_id="operator")
     task = asyncio.create_task(
         application.sessions.start_session(
             query="long first turn",
             environment_id="demo",
             actor_id="operator",
+            project_id=project.project_id,
         )
     )
     try:
@@ -183,11 +186,13 @@ async def test_cancelled_prompt_is_closed_before_the_next_turn(tmp_path):
     )
     application = build_fleetops_application(llm, application_settings=settings)
     await application.start()
+    project = await create_project(application, actor_id="operator")
     first = asyncio.create_task(
         application.sessions.start_session(
             query="PRINT_ONE_HUNDRED_ITEMS",
             environment_id="demo",
             actor_id="operator",
+            project_id=project.project_id,
         )
     )
     try:

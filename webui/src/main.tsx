@@ -24,5 +24,5 @@ if (typeof globalThis.crypto !== "undefined" && !("randomUUID" in globalThis.cry
 const root = document.getElementById("root");
 if (!root) throw new Error("root element missing");
 
-/* StrictMode disabled: dev double-invokes state updaters; delta accumulation must stay pure — see useNanobotStream. */
+/* StrictMode disabled because development double-invokes state updaters during live Gateway delta projection. */
 ReactDOM.createRoot(root).render(<FleetOpsApp />);

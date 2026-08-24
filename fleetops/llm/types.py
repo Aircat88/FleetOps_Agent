@@ -142,6 +142,9 @@ class FinishReason(StrEnum):
     UNKNOWN = "unknown"
 
 
+DEFAULT_CONTEXT_WINDOW_TOKENS = 256_000
+
+
 class LLMResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -160,7 +163,7 @@ class ModelCapabilities:
     tool_calling: bool
     provider_structured_output: bool
     streaming: bool
-    context_window_tokens: int | None
+    context_window_tokens: int | None = DEFAULT_CONTEXT_WINDOW_TOKENS
     # Attachment capability is closed-world: all values default to false and
     # must be explicitly declared by the model registry/provider metadata.
     attachments: bool = False
@@ -173,8 +176,12 @@ class ModelCapabilities:
     attachment_transports: tuple[Literal["media_part", "provider_file", "text_extract"], ...] = ()
 
     def __post_init__(self) -> None:
-        if self.context_window_tokens is not None and self.context_window_tokens <= 0:
-            raise ValueError("context_window_tokens must be positive or None")
+        if self.context_window_tokens is None:
+            object.__setattr__(
+                self, "context_window_tokens", DEFAULT_CONTEXT_WINDOW_TOKENS
+            )
+        elif self.context_window_tokens <= 0:
+            raise ValueError("context_window_tokens must be positive")
         if len(set(self.accepted_mime_types)) != len(self.accepted_mime_types):
             raise ValueError("accepted_mime_types must be unique")
         if any("/" not in value or not value.strip() for value in self.accepted_mime_types):

@@ -18,26 +18,21 @@ The source app is built with Vite + React 18 + TypeScript + Tailwind 3 +
 shadcn/ui. It talks to the gateway over the WebSocket multiplex protocol and
 reads session metadata from the embedded REST surface on the same port.
 
-The production entry remains `main.tsx -> FleetOpsApp.tsx`, but
-`FleetOpsApp.tsx` is only the FleetOps routing and capability assembly layer.
-The visible chat surface uses the reused nanobot `Sidebar`, `ThreadHeader`,
-`ThreadViewport`, `ThreadMessages`, `MessageBubble`, `AgentActivityCluster`,
-and `ThreadComposer` chain. FleetOps replay and live events are converted to a
-single `UIMessage[]` in `src/fleetops/projectThread.ts`; visual components do
-not consume FleetOps WebSocket frames directly.
+The production entry is `main.tsx -> FleetOpsApp.tsx`. FleetOps replay and live
+events are converted to a single `UIMessage[]` in
+`src/fleetops/projectThread.ts`; visual components do not consume raw WebSocket
+frames directly.
 
 Unsupported controls are driven by the `GET /webui/bootstrap` capability
 manifest. Attachments, voice, fork, and guidance queue remain inert when their
 capability is false. Model selection is enabled when the server registers more
 than one model profile; the selected profile is stored on the Session and takes
-effect on its next Run. The UI never calls the copied nanobot Provider, Channel,
-or settings business APIs.
+effect on its next Run.
 
 Phase 7.2 also projects approvals, user-input requests, PreparedAction previews,
 Change Ledger entries, verification facts, Artifacts, provider reasoning, and
 Run terminal states into the same recoverable thread timeline. Settings and the
-mobile sidebar use the nanobot shell with read-only placeholders for unsupported
-FleetOps contracts.
+mobile sidebar expose only FleetOps contracts or clearly read-only placeholders.
 
 ## Layout
 
@@ -105,7 +100,6 @@ The gateway picks up the new bundle on the next restart.
 npm.cmd test
 npm.cmd run lint
 npm.cmd run build
-npm.cmd run check:upstream
 npm.cmd run test:e2e
 npm.cmd run test:e2e:real
 ```
@@ -121,11 +115,6 @@ the Python wheel:
 ```bash
 python -m pytest tests/packaging/test_webui_wheel.py -q
 ```
-
-`NANOBOT_UPSTREAM.json` records the source hash baseline and registered adapter
-files. Set `NANOBOT_WEBUI_ROOT` when the reference checkout is not at
-`D:/CodexWorkSpace/nanobot-main/webui`. Refreshing the baseline is an explicit
-maintainer action: `node ./scripts/check-nanobot-sync.mjs --write`.
 
 ## Desktop development
 

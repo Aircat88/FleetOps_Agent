@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 
-import { fetchSkills } from "@/lib/api";
+import { fetchSkills } from "@/fleetops/skills";
 import type { SkillSummary } from "@/lib/types";
 
-export function useSkills(token: string, workspaceRoot?: string | null): SkillSummary[] {
+export function useSkills(
+  token: string, projectId?: string | null,
+): SkillSummary[] {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
 
   useEffect(() => {
@@ -12,7 +14,7 @@ export function useSkills(token: string, workspaceRoot?: string | null): SkillSu
       setSkills([]);
       return;
     }
-    const load = () => fetchSkills(token, workspaceRoot ?? undefined)
+    const load = () => fetchSkills(token, projectId ?? undefined)
       .then(({ skills: nextSkills }) => !cancelled && setSkills(nextSkills))
       .catch(() => !cancelled && setSkills([]));
     void load();
@@ -21,7 +23,7 @@ export function useSkills(token: string, workspaceRoot?: string | null): SkillSu
       cancelled = true;
       window.removeEventListener("fleetops-skills-changed", load);
     };
-  }, [token, workspaceRoot]);
+  }, [token, projectId]);
 
   return skills;
 }

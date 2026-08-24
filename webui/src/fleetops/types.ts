@@ -15,6 +15,9 @@ export interface SessionUsage {
 
 export interface FleetOpsSession {
   session_id: string;
+  project_id?: string | null;
+  project_display_name?: string | null;
+  project_status?: "active" | "archived" | null;
   environment_id: string;
   model_id: string;
   status: SessionStatus;
@@ -31,6 +34,24 @@ export interface FleetOpsSession {
   title?: string;
   preview?: string;
 }
+
+export interface FleetOpsProject {
+  project_id: string;
+  display_name: string;
+  workspace_root: string;
+  status: "active" | "archived";
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * A draft has no server-side identity until the user confirms project
+ * creation. Existing projects are always selected by immutable ID.
+ */
+export type ProjectSelection =
+  | { kind: "existing"; projectId: string }
+  | { kind: "create"; workspaceRoot: string; displayName?: string };
 
 export interface ReplayEntry {
   entry_id: string;
@@ -109,6 +130,13 @@ export interface Bootstrap {
   capabilities: FleetOpsCapabilities;
   current_model: ModelProfile;
   model_profiles: ModelProfile[];
+  plugins?: Array<{
+    plugin_id: string;
+    status: "starting" | "ready" | "degraded" | "failed" | "stopped";
+    code: string;
+    safe_summary: string;
+    checked_at: string;
+  }>;
 }
 
 export interface FleetOpsCommand {
@@ -167,7 +195,7 @@ export interface RunSkillsSnapshot {
     display_name: string;
     version: string | null;
     content_sha256: string;
-    scope_kind: "global" | "workspace";
+    scope_kind: "global" | "project";
     selected_by_user: boolean;
   }>;
   loaded: Array<{

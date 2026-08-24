@@ -3,12 +3,10 @@ import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { StreamError } from "@/lib/nanobot-client";
-
 export type FleetOpsStreamError = { kind: "fleetops"; message: string };
 
 interface StreamErrorNoticeProps {
-  error: StreamError | FleetOpsStreamError;
+  error: FleetOpsStreamError;
   onDismiss: () => void;
 }
 
@@ -21,7 +19,7 @@ interface StreamErrorNoticeProps {
 export function StreamErrorNotice({ error, onDismiss }: StreamErrorNoticeProps) {
   const { t } = useTranslation();
 
-  const { title, body } = resolveCopy(error, t);
+  const { title, body } = resolveCopy(error);
 
   return (
     <div
@@ -54,31 +52,6 @@ export function StreamErrorNotice({ error, onDismiss }: StreamErrorNoticeProps) 
   );
 }
 
-function resolveCopy(
-  error: StreamError | FleetOpsStreamError,
-  t: (key: string) => string,
-): { title: string; body: string } {
-  switch (error.kind) {
-    case "message_too_big":
-      return {
-        title: t("errors.messageTooBig.title"),
-        body: t("errors.messageTooBig.body"),
-      };
-    case "workspace_scope_rejected":
-      return {
-        title: t("errors.workspaceScopeRejected.title"),
-        body: t("errors.workspaceScopeRejected.body"),
-      };
-    case "fleetops":
-      return {
-        title: "FleetOps request failed",
-        body: error.message,
-      };
-    default: {
-      // Exhaustiveness guard: if a new StreamError kind is added, TS will
-      // complain here until we add a corresponding i18n branch.
-      const _exhaustive: never = error;
-      return { title: String(_exhaustive), body: "" };
-    }
-  }
+function resolveCopy(error: FleetOpsStreamError): { title: string; body: string } {
+  return { title: "FleetOps request failed", body: error.message };
 }

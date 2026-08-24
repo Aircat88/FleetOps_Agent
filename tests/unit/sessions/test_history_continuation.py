@@ -12,6 +12,7 @@ from fleetops.config.application import FleetOpsSettings
 from fleetops.llm.types import FinishReason, LLMResponse, ModelCapabilities
 from fleetops.testing.fake_llm import FakeLLM
 from fleetops.application.services.interaction_service import InteractionKind, InteractionService, InteractionStatus
+from tests.fixtures.projects import create_project
 
 
 @pytest.mark.asyncio
@@ -32,8 +33,9 @@ async def test_expired_history_reopens_in_same_session_without_revoking_authorit
     application = build_fleetops_application(FakeLLM(()), application_settings=settings)
     await application.start()
     try:
+        project = await create_project(application, actor_id="fleetops-webui")
         metadata = await application.sessions.create_session(
-            environment_id="demo", actor_id="fleetops-webui"
+            environment_id="demo", actor_id="fleetops-webui", project_id=project.project_id,
         )
         now = datetime.now(timezone.utc)
         for sequence, (role, kind, content) in enumerate((
@@ -135,14 +137,15 @@ async def test_new_run_uses_current_runtime_not_legacy_session_snapshot(tmp_path
                 text="continued with the current runtime", model="fake-model",
                 latency_ms=1, finish_reason=FinishReason.STOP,
             ),),
-            capabilities=ModelCapabilities(True, False, True, None),
+            capabilities=ModelCapabilities(True, False, True, 128_000),
         ),
         application_settings=settings,
     )
     await application.start()
     try:
+        project = await create_project(application, actor_id="fleetops-webui")
         metadata = await application.sessions.create_session(
-            environment_id="demo", actor_id="fleetops-webui"
+            environment_id="demo", actor_id="fleetops-webui", project_id=project.project_id,
         )
         created = await application.session_store.get_session(metadata.session_id)
         assert created is not None
@@ -171,4 +174,5 @@ async def test_new_run_uses_current_runtime_not_legacy_session_snapshot(tmp_path
     assert run is not None
     assert run.prompt_snapshot["version"] != "legacy-prompt"
     assert run.policy_snapshot["version"] != "legacy-policy"
-    assert "read_skill" in run.toolset_snapshot["names"]
+    assert "names" not in run.toolset_snapshot
+    assert "read_skill" in {item["name"] for item in run.toolset_snapshot["tools"]}

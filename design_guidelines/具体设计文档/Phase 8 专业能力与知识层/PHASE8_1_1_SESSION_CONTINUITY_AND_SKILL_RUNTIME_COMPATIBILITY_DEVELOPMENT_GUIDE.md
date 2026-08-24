@@ -357,16 +357,18 @@ Gateway 不得把可预期异常折叠为“FleetOps run failed”。增加或�
 
 以下全部通过才可标记 Phase 8.1.1 完成：
 
-- [ ] 历史 Session 使用同一 ID 继续对话，不因 Prompt/Tool/Policy/Skill 演进而发生运行时版本不匹配。
-- [ ] 每个新 Run 使用当前运行时并保存自己的不可变 Run snapshot。
-- [ ] 旧 Session 的历史和审计事实不被改写、删除或自动重放。
-- [ ] Session 恢复不再无条件撤销 grant、authorization、Interaction 或 full_auto。
-- [ ] grant、authorization 与待审批卡仅在真实复用时按当前绑定事实复核。
-- [ ] Scope revision 只在范围真实变化时增加。
-- [ ] 新增 Skill ZIP 不要求新增 Tool；read_skill 是唯一固定的渐进读取入口。
-- [ ] claim 后任意异常不会留下 running Run 或永久 busy Session。
-- [ ] 启动期可恢复旧进程遗留的孤儿 Run，未知副作用明确标记且不重放。
-- [ ] Python 单元/集成测试、WebUI 测试、构建、lint、import 边界、数据库迁移和 git diff --check 全部通过。
+- [x] 历史 Session 使用同一 ID 继续对话，不因 Prompt/Tool/Policy/Skill 演进而发生运行时版本不匹配。
+- [x] 每个新 Run 使用当前运行时并保存自己的不可变 Run snapshot。
+- [x] 旧 Session 的历史和审计事实不被改写、删除或自动重放。
+- [x] Session 恢复不再无条件撤销 grant、authorization、Interaction 或 full_auto。
+- [x] grant、authorization 与待审批卡仅在真实复用时按当前绑定事实复核。
+- [x] Scope revision 只在范围真实变化时增加。
+- [x] 新增 Skill ZIP 不要求新增 Tool；read_skill 是唯一固定的渐进读取入口。
+- [x] claim 后任意异常不会留下 running Run 或永久 busy Session。
+- [x] 启动期可恢复旧进程遗留的孤儿 Run，未知副作用明确标记且不重放。
+- [x] Python 单元/集成测试、WebUI 测试、构建、lint、import 边界、数据库迁移和 git diff --check 全部通过。
+
+完成记录（2026-08-22）：上述连续性、当前 Runtime 重解析、Run snapshot、孤儿 Run 恢复和取消收口均已在 Session/Run/WebUI 回归中验证，Phase 8.1.1 状态为“已完成”。
 
 ## 11. 参考实现索引
 

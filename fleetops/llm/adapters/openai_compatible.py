@@ -178,7 +178,7 @@ def _map_error(exc: Exception) -> LLMCallError:
     elif "connection" in class_name:
         category = LLMErrorCategory.CONNECTION
         retryable = True
-    elif status == 429 and code and "quota" in code.lower():
+    elif status == 402 or (status == 429 and code and "quota" in code.lower()):
         category = LLMErrorCategory.QUOTA
         retryable = False
     elif status == 429:

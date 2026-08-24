@@ -531,3 +531,7 @@ prepared_at
 10. UI 明确区分 stored、previewable、model_readable、text_extracted、unsupported 和 preparation_failed；
 11. 附件中的不可信内容不能改变 FleetOps 的 System、Policy、Scope、Approval 或 ToolRuntime；
 12. nanobot/OpenCode 复用行为、版本、路径、测试和许可证记录完整。
+
+## 13. 完成记录
+
+Phase 8.3 已完成 Resolver、LLM content parts、闭世界模型能力、Provider lowering、TXT/MD/PDF/Office 准备、原子取消、迟到交互拒绝、Electron 主进程文件隔离、图片 derivative、快照审计和浏览器/Electron 回归。本文第 1 节记录的是实施前现场证据；其中“尚未实现”均指当时基线，不代表当前状态。

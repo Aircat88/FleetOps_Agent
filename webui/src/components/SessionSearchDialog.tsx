@@ -201,6 +201,11 @@ export function SessionSearchDialog({
                               {preview}
                             </span>
                           ) : null}
+                          {session.project ? (
+                            <span className="block truncate text-[11px] leading-4 text-muted-foreground">
+                              {session.project.display_name} · {session.project.project_id.slice(0, 12)} · {session.project.workspace_root}
+                            </span>
+                          ) : null}
                         </span>
                         {active ? (
                           <span className="shrink-0 rounded-full bg-muted-foreground/10 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
@@ -229,6 +234,9 @@ function sessionMatchesTerms(
     titleOverride,
     session.title,
     session.preview,
+    session.project?.display_name,
+    session.project?.project_id,
+    session.project?.workspace_root,
   ]
     .filter(Boolean)
     .join(" ")

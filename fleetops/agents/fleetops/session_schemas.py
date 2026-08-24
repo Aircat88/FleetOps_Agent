@@ -32,6 +32,8 @@ class SessionErrorCode(StrEnum):
     ATTACHMENT_PREPARATION_FAILED = "attachment_preparation_failed"
     SELECTED_SKILL_INVALID = "selected_skill_invalid"
     SELECTED_SKILL_LIMIT_EXCEEDED = "selected_skill_limit_exceeded"
+    PROJECT_NOT_FOUND = "project_not_found"
+    PROJECT_ARCHIVED = "project_archived"
 
 
 _SAFE_ERROR_MESSAGES = {
@@ -55,6 +57,8 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.ATTACHMENT_PREPARATION_FAILED: "Attachment preparation failed; the model request was not started",
     SessionErrorCode.SELECTED_SKILL_INVALID: "Selected Skill is not available in this workspace",
     SessionErrorCode.SELECTED_SKILL_LIMIT_EXCEEDED: "At most five Skills can be selected per message",
+    SessionErrorCode.PROJECT_NOT_FOUND: "Project was not found",
+    SessionErrorCode.PROJECT_ARCHIVED: "Archived projects cannot run new work",
 }
 
 
@@ -122,6 +126,7 @@ class SessionMetadata(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     session_id: str = Field(min_length=1)
+    project_id: str = Field(min_length=1)
     actor_id: str = Field(min_length=1)
     environment_id: str = Field(min_length=1)
     agent_id: str = Field(min_length=1)

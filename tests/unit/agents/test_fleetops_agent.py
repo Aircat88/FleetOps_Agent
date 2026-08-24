@@ -39,20 +39,20 @@ def _agent(
     registry = ToolRegistry().freeze()
     llm = FakeLLM(
         responses, model_id="fake-model",
-        capabilities=ModelCapabilities(True, False, True, None),
+        capabilities=ModelCapabilities(True, False, True, 128_000),
     )
     agent = FleetOpsAgent.create(
         AgentRuntime(None, llm), (), registry, FakeToolRuntime(()),
         FleetOpsContextAssembler(ContextSettings()), run_audit=run_audit,
     )
     spec = make_spec(
-        model_id="fake-model", tool_names=(), workflow_id=WORKFLOW_ID,
+        model_id="fake-model", tool_snapshot=(), workflow_id=WORKFLOW_ID,
         workflow_version=WORKFLOW_VERSION,
     )
     spec = spec.__class__(
         agent_id=AGENT_ID, agent_version=AGENT_VERSION,
         workflow_id=WORKFLOW_ID, workflow_version=WORKFLOW_VERSION,
-        environment_id="demo", model_id="fake-model", tool_names=(),
+        environment_id="demo", model_id="fake-model", tool_snapshot=(),
         prompt_version=PROMPT_VERSION, policy_version=spec.policy_version,
     )
     return agent, llm, spec

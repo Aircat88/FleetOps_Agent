@@ -2,7 +2,7 @@
 
 - 状态：已完成（2026-08-22；受管附件导入、持久化、认领、预览与清理闭环已完成）
 - 文档日期：2026-08-21
-- 前置阶段：Phase 7、Phase 7.1、Phase 7.2 已完成；Phase 8.1 Skill 设计已评审
+- 前置阶段：Phase 7、Phase 7.1、Phase 7.2、Phase 8.1、Phase 8.1.1 已完成
 - 产品定位：FleetOps 正式交付物是桌面应用；浏览器仅用于开发、预览和自动化测试
 参考基线：`design_guidelines/参考代码/opencode`、`D:\CodexWorkSpace\nanobot-main`
 
@@ -496,3 +496,5 @@ Phase 8.2 完成必须同时满足：
 9. multipart 导入全程流式、可取消、幂等；失败或断开不会留下 `.part`、无主 blob、可认领 attachment 或泄漏路径的日志。
 10. 跨附件 SHA-256 去重经 `attachment_blobs.reference_count` 与可重试删除队列验证：释放一个 actor/session 的附件不会影响另一个引用。
 11. §9 中每一个 R1–R15 都在实施 PR 中有对应测试或显式“不适用”说明；任何 nanobot/OpenCode 实质代码复用均已记录版本、路径和 MIT notice。
+
+完成记录（2026-08-22）：Phase 8.2 已完成浏览器/Electron 受管上传、AttachmentRef、流式 multipart、MIME 与大小限制、认领/消息关联、预览下载、blob 去重、staged TTL、清理和权限边界。Phase 8.3 在本阶段事实源上继续完成附件到模型输入的投影。

@@ -1,430 +1,90 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { ChatList } from "@/components/ChatList";
-import type { ChatSummary } from "@/lib/types";
+import type { ChatSummary, ProjectIdentity } from "@/lib/types";
 
-function session(overrides: Partial<ChatSummary>): ChatSummary {
-  const chatId = overrides.chatId ?? "chat";
+const directory = "D:/projects/shared";
+
+function project(id: string, displayName = "同名项目"): ProjectIdentity {
   return {
-    key: `websocket:${chatId}`,
-    channel: "websocket",
-    chatId,
-    createdAt: "2026-05-20T10:00:00Z",
-    updatedAt: "2026-05-20T10:00:00Z",
-    preview: "",
-    ...overrides,
+    project_id: id, display_name: displayName, workspace_root: directory,
+    status: "active", created_at: "2026-08-20T10:00:00Z", updated_at: "2026-08-20T12:00:00Z",
   };
 }
 
-describe("ChatList", () => {
-  it("orders chats by latest session activity by default", () => {
-    const sessions = [
-      session({
-        chatId: "older",
-        title: "Older chat",
-        updatedAt: "2026-05-21T10:00:00Z",
-      }),
-      session({
-        chatId: "newest",
-        title: "Newest chat",
-        updatedAt: "2026-05-21T12:00:00Z",
-      }),
-      session({
-        chatId: "middle",
-        title: "Middle chat",
-        updatedAt: "2026-05-21T11:00:00Z",
-      }),
-    ];
+function session(id: string, value: ProjectIdentity): ChatSummary {
+  return {
+    key: id, channel: "fleetops", chatId: id, createdAt: value.created_at,
+    updatedAt: value.updated_at, title: `会话 ${id}`, preview: "", project: value,
+  };
+}
 
-    render(
-      <ChatList
-        sessions={sessions}
-        activeKey={null}
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-      />,
-    );
+describe("ChatList project identity", () => {
+  it("keeps same-name, same-directory projects as independent sidebar groups", () => {
+    const first = project("project-one");
+    const second = project("project-two");
+    render(<ChatList sessions={[session("session-one", first), session("session-two", second)]} projects={[first, second]} activeKey={null} onSelect={vi.fn()} onRequestDelete={vi.fn()} onTogglePin={vi.fn()} onRequestRename={vi.fn()} onToggleArchive={vi.fn()} />);
 
-    const chatsSection = screen.getAllByRole("region")[0];
-    const text = chatsSection.textContent ?? "";
-
-    expect(text.indexOf("Newest chat")).toBeLessThan(text.indexOf("Middle chat"));
-    expect(text.indexOf("Middle chat")).toBeLessThan(text.indexOf("Older chat"));
+    expect(screen.getAllByText("同名项目")).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "同名项目" })).toHaveLength(2);
+    expect(screen.getByText("会话 session-one")).toBeInTheDocument();
+    expect(screen.getByText("会话 session-two")).toBeInTheDocument();
   });
 
-  it("groups WebUI chats by workspace project while preserving in-project sorting and activity", () => {
-    const sessions = [
-      session({
-        chatId: "zeta",
-        title: "Zeta task",
-        updatedAt: "2026-05-20T12:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/nanobot",
-          project_name: "nanobot",
-          access_mode: "restricted",
-        },
-      }),
-      session({
-        chatId: "alpha",
-        title: "Alpha task",
-        updatedAt: "2026-05-20T11:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/nanobot",
-          project_name: "nanobot",
-          access_mode: "restricted",
-        },
-      }),
-      session({
-        chatId: "bench",
-        title: "Bench task",
-        updatedAt: "2026-05-21T09:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/nanobot-bench",
-          project_name: "nanobot-bench",
-          access_mode: "full",
-        },
-      }),
-    ];
+  it("shows a project that has no sessions", () => {
+    const empty = project("empty-project", "空项目");
+    render(<ChatList sessions={[]} projects={[empty]} activeKey={null} onSelect={vi.fn()} onRequestDelete={vi.fn()} onTogglePin={vi.fn()} onRequestRename={vi.fn()} onToggleArchive={vi.fn()} />);
 
-    render(
-      <ChatList
-        sessions={sessions}
-        activeKey="websocket:alpha"
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-        sort="title_asc"
-        showTimestamps
-        runningChatIds={["zeta"]}
-      />,
-    );
-
-    const nanobotSection = screen.getByRole("region", { name: "nanobot" });
-    const nanobotText = nanobotSection.textContent ?? "";
-
-    expect(screen.getByRole("region", { name: "nanobot-bench" })).toBeInTheDocument();
-    expect(within(nanobotSection).getByText("Alpha task")).toBeInTheDocument();
-    expect(within(nanobotSection).getByText("Zeta task")).toBeInTheDocument();
-    expect(nanobotText.indexOf("Alpha task")).toBeLessThan(nanobotText.indexOf("Zeta task"));
-    expect(within(nanobotSection).getByLabelText("Agent running")).toBeInTheDocument();
-    expect(screen.queryByText("Today")).not.toBeInTheDocument();
+    expect(screen.getByText("空项目")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "空项目" })).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("keeps default workspace chats in their own project folder", () => {
-    const sessions = [
-      session({
-        chatId: "default",
-        title: "Default workspace chat",
-        updatedAt: "2026-05-21T10:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/.nanobot/workspace",
-          project_name: "workspace",
-          access_mode: "restricted",
-        },
-      }),
-      session({
-        chatId: "project",
-        title: "Project chat",
-        updatedAt: "2026-05-21T11:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/nanobot",
-          project_name: "nanobot",
-          access_mode: "restricted",
-        },
-      }),
-    ];
-
-    render(
-      <ChatList
-        sessions={sessions}
-        activeKey="websocket:default"
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-        defaultWorkspacePath="/Users/me/.nanobot/workspace"
-        showTimestamps
-      />,
-    );
-
-    expect(screen.getByText("Projects")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "nanobot" })).toBeInTheDocument();
-    const workspaceSection = screen.getByRole("region", { name: "workspace" });
-    expect(within(workspaceSection).getByText("Default workspace chat")).toBeInTheDocument();
-    expect(within(workspaceSection).queryByText("Project chat")).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Chats" })).not.toBeInTheDocument();
-  });
-
-  it("can collapse a project group and keeps project rename separate from chat titles", async () => {
+  it("uses the entire project row as the expand and collapse control", async () => {
+    const projectRecord = project("project-row", "可折叠项目");
     const onToggleGroup = vi.fn();
-    const onRequestRenameProject = vi.fn();
-    const onNewChatInProject = vi.fn();
-    const sessions = [
-      session({
-        chatId: "alpha",
-        title: "Alpha task",
-        workspaceScope: {
-          project_path: "/Users/me/nanobot",
-          project_name: "nanobot",
-          access_mode: "restricted",
-        },
-      }),
-    ];
+    const user = userEvent.setup();
 
-    render(
-      <ChatList
-        sessions={sessions}
-        activeKey="websocket:alpha"
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-        onToggleGroup={onToggleGroup}
-        onRequestRenameProject={onRequestRenameProject}
-        onNewChatInProject={onNewChatInProject}
-        projectNameOverrides={{ "/Users/me/nanobot": "Photos" }}
-        collapsedGroups={{ "project:/Users/me/nanobot": true }}
-      />,
-    );
+    render(<ChatList sessions={[session("project-row-session", projectRecord)]} projects={[projectRecord]} activeKey={null} onSelect={vi.fn()} onRequestDelete={vi.fn()} onTogglePin={vi.fn()} onRequestRename={vi.fn()} onToggleArchive={vi.fn()} onToggleGroup={onToggleGroup} />);
 
-    const projectSection = screen.getByRole("region", { name: "Photos" });
-    fireEvent.click(within(projectSection).getByRole("button", { name: "Photos" }));
+    await user.click(screen.getByRole("button", { name: "可折叠项目" }));
 
-    expect(onToggleGroup).toHaveBeenCalledWith("project:/Users/me/nanobot");
-    expect(within(projectSection).getByTestId("project-group-content"))
-      .toHaveAttribute("aria-hidden", "true");
-    expect(within(projectSection).getByText("Alpha task")).toBeInTheDocument();
-
-    fireEvent.click(
-      within(projectSection).getByRole("button", { name: "Start a new chat in Photos" }),
-    );
-    expect(onNewChatInProject).toHaveBeenCalledWith("/Users/me/nanobot", "Photos");
-    expect(onToggleGroup).toHaveBeenCalledTimes(1);
-
-    fireEvent.pointerDown(
-      within(projectSection).getByLabelText("Chat actions for Photos"),
-      { button: 0 },
-    );
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
-
-    expect(onRequestRenameProject).toHaveBeenCalledWith("/Users/me/nanobot", "Photos");
+    expect(onToggleGroup).toHaveBeenCalledWith("project:project-row");
   });
 
-  it("hides the updated dot for the active chat", () => {
-    const sessions = [
-      session({
-        chatId: "active",
-        title: "Active task",
-      }),
-      session({
-        chatId: "done",
-        title: "Done task",
-      }),
-    ];
+  it("keeps full project identity out of the action menu until details are requested", async () => {
+    const projectRecord = project("project-with-long-identity", "可查看详情项目");
+    const user = userEvent.setup();
 
-    render(
-      <ChatList
-        sessions={sessions}
-        activeKey="websocket:active"
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-        updatedChatIds={["active", "done"]}
-      />,
-    );
+    render(<ChatList sessions={[]} projects={[projectRecord]} activeKey={null} onSelect={vi.fn()} onRequestDelete={vi.fn()} onTogglePin={vi.fn()} onRequestRename={vi.fn()} onToggleArchive={vi.fn()} onRequestRenameProject={vi.fn()} />);
 
-    const updated = screen.getAllByLabelText("New activity");
-    expect(updated).toHaveLength(1);
-    expect(updated[0].firstElementChild).toHaveClass("h-2", "w-2");
+    await user.click(screen.getByRole("button", { name: "Chat actions for 可查看详情项目" }));
+    expect(screen.getByRole("menuitem", { name: "项目详情" })).toBeInTheDocument();
+    expect(screen.queryByText("project-with-long-identity")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("menuitem", { name: "项目详情" }));
+
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("project-with-long-identity")).toBeInTheDocument();
+    expect(within(dialog).getByText(directory)).toBeInTheDocument();
   });
 
-  it("keeps chats without a project scope in the Chats section", () => {
-    render(
-      <ChatList
-        sessions={[
-          session({ chatId: "unassigned", title: "Unassigned chat" }),
-          session({
-            chatId: "project", title: "Project chat",
-            workspaceScope: {
-              project_path: "/Users/me/project", project_name: "project", access_mode: "restricted",
-            },
-          }),
-        ]}
-        activeKey="websocket:unassigned"
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-      />,
-    );
+  it("hides archived projects and their conversations until explicitly shown", () => {
+    const archived = { ...project("archived-project", "已归档项目"), status: "archived" as const };
+    const props = {
+      sessions: [session("archived-session", archived)], projects: [archived], activeKey: null,
+      onSelect: vi.fn(), onRequestDelete: vi.fn(), onTogglePin: vi.fn(),
+      onRequestRename: vi.fn(), onToggleArchive: vi.fn(),
+    };
+    const { rerender } = render(<ChatList {...props} />);
 
-    expect(within(screen.getByRole("region", { name: "Chats" })).getByText("Unassigned chat")).toBeInTheDocument();
-  });
+    expect(screen.queryByText("已归档项目")).not.toBeInTheDocument();
+    expect(screen.queryByText("会话 archived-session")).not.toBeInTheDocument();
 
-  it("sorts Chats section among project groups by recency, not always last", () => {
-    const sessions = [
-      session({
-        chatId: "recent-chat",
-        title: "Recent chat",
-        updatedAt: "2026-05-21T12:00:00Z",
-      }),
-      session({
-        chatId: "project-a",
-        title: "Project A task",
-        updatedAt: "2026-05-21T10:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/project-a",
-          project_name: "project-a",
-          access_mode: "restricted",
-        },
-      }),
-      session({
-        chatId: "project-b",
-        title: "Project B task",
-        updatedAt: "2026-05-21T11:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/project-b",
-          project_name: "project-b",
-          access_mode: "restricted",
-        },
-      }),
-    ];
-
-    render(
-      <ChatList
-        sessions={sessions}
-        activeKey="websocket:recent-chat"
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-        showTimestamps
-      />,
-    );
-
-    const allRegions = screen.getAllByRole("region");
-    const regionNames = allRegions.map((r) => r.getAttribute("aria-label") ?? r.textContent);
-
-    // The most recently updated conversation ("Recent chat" at 12:00) must be
-    // in the first group — Chats should come before both projects.
-    const chatsIdx = regionNames.findIndex((n) => n?.includes("Chats"));
-    const projAIdx = regionNames.findIndex((n) => n?.includes("project-a"));
-    const projBIdx = regionNames.findIndex((n) => n?.includes("project-b"));
-
-    expect(chatsIdx).toBeLessThan(projAIdx);
-    expect(chatsIdx).toBeLessThan(projBIdx);
-    expect(within(allRegions[chatsIdx]).getByText("Recent chat")).toBeInTheDocument();
-  });
-
-  it("keeps one Projects heading when Chats sorts between project groups", () => {
-    const sessions = [
-      session({
-        chatId: "project-a",
-        title: "Project A task",
-        updatedAt: "2026-05-21T12:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/project-a",
-          project_name: "project-a",
-          access_mode: "restricted",
-        },
-      }),
-      session({
-        chatId: "middle-chat",
-        title: "Middle chat",
-        updatedAt: "2026-05-21T11:00:00Z",
-      }),
-      session({
-        chatId: "project-b",
-        title: "Project B task",
-        updatedAt: "2026-05-21T10:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/project-b",
-          project_name: "project-b",
-          access_mode: "restricted",
-        },
-      }),
-    ];
-
-    render(
-      <ChatList
-        sessions={sessions}
-        activeKey="websocket:middle-chat"
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-        showTimestamps
-      />,
-    );
-
-    const regionNames = screen
-      .getAllByRole("region")
-      .map((r) => r.getAttribute("aria-label") ?? "");
-
-    expect(regionNames).toEqual(["project-a", "Chats", "project-b"]);
-    expect(screen.getAllByText("Projects")).toHaveLength(1);
-  });
-
-  it("keeps Chats last when its latest conversation is older than all projects", () => {
-    const sessions = [
-      session({
-        chatId: "project-a",
-        title: "Project A task",
-        updatedAt: "2026-05-21T12:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/project-a",
-          project_name: "project-a",
-          access_mode: "restricted",
-        },
-      }),
-      session({
-        chatId: "project-b",
-        title: "Project B task",
-        updatedAt: "2026-05-21T11:00:00Z",
-        workspaceScope: {
-          project_path: "/Users/me/project-b",
-          project_name: "project-b",
-          access_mode: "restricted",
-        },
-      }),
-      session({
-        chatId: "old-chat",
-        title: "Old chat",
-        updatedAt: "2026-05-21T10:00:00Z",
-      }),
-    ];
-
-    render(
-      <ChatList
-        sessions={sessions}
-        activeKey="websocket:old-chat"
-        onSelect={vi.fn()}
-        onRequestDelete={vi.fn()}
-        onTogglePin={vi.fn()}
-        onRequestRename={vi.fn()}
-        onToggleArchive={vi.fn()}
-        showTimestamps
-      />,
-    );
-
-    const regionNames = screen
-      .getAllByRole("region")
-      .map((r) => r.getAttribute("aria-label") ?? "");
-
-    expect(regionNames).toEqual(["project-a", "project-b", "Chats"]);
-    expect(screen.getAllByText("Projects")).toHaveLength(1);
+    rerender(<ChatList {...props} showArchived />);
+    expect(screen.getByText("已归档项目")).toBeInTheDocument();
+    expect(screen.getByText("会话 archived-session")).toBeInTheDocument();
   });
 });

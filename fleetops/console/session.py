@@ -80,6 +80,7 @@ class OperatorSession:
         self._environment_id = environment_id
         self._actor_id = actor_id
         self._session_id: str | None = None
+        self._project_id: str | None = None
         self._revision: int | None = None
         self._pending_interaction: InteractionRequest | None = None
         self._mode = SessionMode.APPROVAL_REQUIRED
@@ -437,6 +438,7 @@ class OperatorSession:
 
     def _new_console(self) -> None:
         self._session_id = None
+        self._project_id = None
         self._revision = None
         self._pending_interaction = None
         self._close_confirmation = False
@@ -453,11 +455,19 @@ class OperatorSession:
             f"local-user:{self._input_sequence}", user_input,
         ))
         if self._session_id is None:
+            if self._application.projects is None:
+                raise RuntimeError("Project service is unavailable")
+            workspace_root = self._workspace_root or str(self._application.default_workspace_root)
+            project = await self._application.projects.create_project(
+                actor_id=self._actor_id,
+                display_name=Path(workspace_root).name or "Project",
+                workspace_root=workspace_root,
+            )
             result = await self._application.sessions.start_session(
                 query=user_input,
                 environment_id=self._environment_id,
                 actor_id=self._actor_id,
-                workspace_root=self._workspace_root or None,
+                project_id=project.project_id,
                 mode=self._mode,
                 machine_scope=self._machine_scope,
             )
@@ -610,15 +620,10 @@ class OperatorSession:
             return
         resolved = os.path.realpath(path)
         if self._session_id is not None:
-            assert self._revision is not None
-            metadata = await self._application.sessions.set_workspace(
-                session_id=self._session_id,
-                workspace_root=resolved,
-                actor_id=self._actor_id,
-                expected_revision=self._revision,
-            )
-            self._revision = metadata.revision
-            self._pending_interaction = None
+            self._io.dispatch(CommandFailed(
+                "Workspace is immutable after a Session starts. Start a new Console to choose another project."
+            ))
+            return
         self._workspace_root = resolved
         self._io.dispatch(CommandSucceeded(f"Workspace set to {resolved}"))
         self._io.event("workspace_changed", {"workspace_root": resolved})
@@ -747,6 +752,7 @@ class OperatorSession:
         )
         metadata = resumed.metadata
         self._session_id = metadata.session_id
+        self._project_id = metadata.project_id
         self._revision = metadata.revision
         self._workspace_root = metadata.workspace_root or ""
         self._machine_scope = metadata.machine_scope

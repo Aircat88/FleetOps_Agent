@@ -458,7 +458,7 @@ describe("AgentActivityCluster", () => {
 
   it("renders GitHub-like file edit diffs when the local preference is enabled", () => {
     localStorage.setItem(
-      "nanobot-webui.settings-preferences",
+      "fleetops-webui.settings-preferences",
       JSON.stringify({ fileEditDisplayMode: "diff" }),
     );
 
@@ -505,13 +505,13 @@ describe("AgentActivityCluster", () => {
       expect(screen.queryByTestId("activity-file-reference")).not.toBeInTheDocument();
       expect(screen.getAllByTestId("activity-diff-pair")).toHaveLength(1);
     } finally {
-      localStorage.removeItem("nanobot-webui.settings-preferences");
+      localStorage.removeItem("fleetops-webui.settings-preferences");
     }
   });
 
   it("renders folded separators between separated file edit hunks", () => {
     localStorage.setItem(
-      "nanobot-webui.settings-preferences",
+      "fleetops-webui.settings-preferences",
       JSON.stringify({ fileEditDisplayMode: "diff" }),
     );
 
@@ -561,13 +561,13 @@ describe("AgentActivityCluster", () => {
       expect(screen.queryByText("@@ -25,3 +25,3 @@")).not.toBeInTheDocument();
       expect(screen.getByText("return newSecond;")).toBeInTheDocument();
     } finally {
-      localStorage.removeItem("nanobot-webui.settings-preferences");
+      localStorage.removeItem("fleetops-webui.settings-preferences");
     }
   });
 
   it("keeps long file edit diffs collapsed until opened", () => {
     localStorage.setItem(
-      "nanobot-webui.settings-preferences",
+      "fleetops-webui.settings-preferences",
       JSON.stringify({ fileEditDisplayMode: "diff" }),
     );
     const lines = Array.from({ length: 165 }, (_, index) => `line-${index + 1}`);
@@ -633,13 +633,13 @@ describe("AgentActivityCluster", () => {
       expect(toggle).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByTestId("file-edit-diff")).not.toBeInTheDocument();
     } finally {
-      localStorage.removeItem("nanobot-webui.settings-preferences");
+      localStorage.removeItem("fleetops-webui.settings-preferences");
     }
   });
 
   it("does not mount collapsed file edit diff rows until opened", () => {
     localStorage.setItem(
-      "nanobot-webui.settings-preferences",
+      "fleetops-webui.settings-preferences",
       JSON.stringify({ fileEditDisplayMode: "collapsed_diff" }),
     );
 
@@ -690,13 +690,13 @@ describe("AgentActivityCluster", () => {
       expect(screen.getByTestId("file-edit-diff")).toBeInTheDocument();
       expect(screen.getByText("return <New />;")).toBeInTheDocument();
     } finally {
-      localStorage.removeItem("nanobot-webui.settings-preferences");
+      localStorage.removeItem("fleetops-webui.settings-preferences");
     }
   });
 
   it("offers the file preview entry point when a diff payload is truncated", () => {
     localStorage.setItem(
-      "nanobot-webui.settings-preferences",
+      "fleetops-webui.settings-preferences",
       JSON.stringify({ fileEditDisplayMode: "diff" }),
     );
     const onOpenFilePreview = vi.fn();
@@ -747,7 +747,7 @@ describe("AgentActivityCluster", () => {
 
       expect(onOpenFilePreview).toHaveBeenCalledWith("/repo/src/app.tsx");
     } finally {
-      localStorage.removeItem("nanobot-webui.settings-preferences");
+      localStorage.removeItem("fleetops.settings-preferences");
     }
   });
 
@@ -1291,7 +1291,7 @@ describe("AgentActivityCluster", () => {
 
   it("renders repeated edits for the same path as separate actions", () => {
     localStorage.setItem(
-      "nanobot-webui.settings-preferences",
+      "fleetops-webui.settings-preferences",
       JSON.stringify({ fileEditDisplayMode: "diff" }),
     );
     try {
@@ -1375,7 +1375,7 @@ describe("AgentActivityCluster", () => {
       expect(screen.getAllByText("+6").length).toBeGreaterThan(0);
       expect(screen.getAllByText("-6").length).toBeGreaterThan(0);
     } finally {
-      localStorage.removeItem("nanobot-webui.settings-preferences");
+      localStorage.removeItem("fleetops-webui.settings-preferences");
     }
   });
 

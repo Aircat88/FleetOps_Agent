@@ -11,6 +11,7 @@ class RunAuditContext:
     run_id: str
     session_id: str | None
     session_revision: int | None
+    project_id: str | None
     actor_id: str
     environment_id: str
     model_id: str
@@ -40,6 +41,7 @@ class RunAuditService:
                 run_id=run.run_id,
                 session_id=run.session_id,
                 session_revision=run.session_revision,
+                project_id=run.project_id,
                 actor_id=run.actor_id,
                 environment_id=run.environment_id,
                 model_id=run.model_id,
