@@ -379,6 +379,7 @@ test("keeps events isolated while switching between sessions", async ({ page }) 
 
   await expect(messages.getByText("Answer: second session")).toBeVisible();
   await expect(messages.getByText("FOREIGN EVENT")).toHaveCount(0);
+  await page.getByRole("button", { name: "Demo project", exact: true }).click();
   await page.getByText("first session", { exact: true }).first().click();
   await expect(messages.getByText("Answer: first session")).toBeVisible();
   await expect(messages.getByText("Answer: second session")).toHaveCount(0);
@@ -497,6 +498,7 @@ test("has no root overflow at the required desktop and mobile viewports", async 
 
 test("uses the FleetOps settings shell and mobile sheet", async ({ page }) => {
   await openApp(page);
+  await expect(page.getByRole("button", { name: "Toggle sidebar" })).toBeHidden();
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Settings sections" })).toBeVisible();

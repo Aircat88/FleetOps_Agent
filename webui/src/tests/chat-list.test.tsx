@@ -29,8 +29,10 @@ describe("ChatList project identity", () => {
 
     expect(screen.getAllByText("同名项目")).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: "同名项目" })).toHaveLength(2);
-    expect(screen.getByText("会话 session-one")).toBeInTheDocument();
-    expect(screen.getByText("会话 session-two")).toBeInTheDocument();
+    expect(screen.getAllByTestId("project-group-content")).toHaveLength(2);
+    for (const content of screen.getAllByTestId("project-group-content")) {
+      expect(content).toHaveAttribute("aria-hidden", "true");
+    }
   });
 
   it("shows a project that has no sessions", () => {
@@ -38,7 +40,7 @@ describe("ChatList project identity", () => {
     render(<ChatList sessions={[]} projects={[empty]} activeKey={null} onSelect={vi.fn()} onRequestDelete={vi.fn()} onTogglePin={vi.fn()} onRequestRename={vi.fn()} onToggleArchive={vi.fn()} />);
 
     expect(screen.getByText("空项目")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "空项目" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "空项目" })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("uses the entire project row as the expand and collapse control", async () => {
@@ -51,6 +53,14 @@ describe("ChatList project identity", () => {
     await user.click(screen.getByRole("button", { name: "可折叠项目" }));
 
     expect(onToggleGroup).toHaveBeenCalledWith("project:project-row");
+  });
+
+  it("expands a project only when its explicit expanded state is set", () => {
+    const projectRecord = project("expanded-project", "展开项目");
+    render(<ChatList sessions={[session("expanded-session", projectRecord)]} projects={[projectRecord]} activeKey={null} onSelect={vi.fn()} onRequestDelete={vi.fn()} onTogglePin={vi.fn()} onRequestRename={vi.fn()} onToggleArchive={vi.fn()} expandedGroups={{ "project:expanded-project": true }} />);
+
+    expect(screen.getByRole("button", { name: "展开项目" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("project-group-content")).not.toHaveAttribute("aria-hidden");
   });
 
   it("keeps full project identity out of the action menu until details are requested", async () => {
@@ -85,6 +95,7 @@ describe("ChatList project identity", () => {
 
     rerender(<ChatList {...props} showArchived />);
     expect(screen.getByText("已归档项目")).toBeInTheDocument();
+    expect(screen.getByText("Archived")).toBeInTheDocument();
     expect(screen.getByText("会话 archived-session")).toBeInTheDocument();
   });
 });

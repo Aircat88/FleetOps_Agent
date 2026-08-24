@@ -576,6 +576,18 @@
     container-type: inline-size;
   }
 
+  .sidebar-project-row,
+  .sidebar-session-row {
+    container-type: inline-size;
+  }
+
+  @container (max-width: 15.5rem) {
+    .sidebar-project-timestamp,
+    .sidebar-session-timestamp {
+      display: none;
+    }
+  }
+
   .thread-prompt-rail {
     display: none;
     left: 1.75rem;

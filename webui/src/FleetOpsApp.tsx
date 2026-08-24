@@ -70,7 +70,7 @@ export default function FleetOpsApp() {
   const [resizePointerId, setResizePointerId] = useState<number | null>(null);
   const resizeHandleRef = useRef<HTMLDivElement>(null);
   const sidebarWidthRef = useRef(sidebarWidth);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionKey>("overview");
   const [deleteTarget, setDeleteTarget] = useState<FleetOpsSession | null>(null);
@@ -157,9 +157,9 @@ export default function FleetOpsApp() {
       onRequestRename={() => {}}
       onToggleArchive={() => {}}
       onToggleGroup={(groupId) => {
-        setCollapsedGroups((current) => ({
+        setExpandedGroups((current) => ({
           ...current,
-          [groupId]: !current[groupId],
+          [groupId]: current[groupId] !== true,
         }));
       }}
       onRequestRenameProject={(projectId, currentName) => {
@@ -185,7 +185,7 @@ export default function FleetOpsApp() {
       onCollapse={() => setSidebarCollapsed(true)}
       onExpand={() => setSidebarCollapsed(false)}
       collapsed={sidebarCollapsed}
-      collapsedGroups={collapsedGroups}
+      expandedGroups={expandedGroups}
       runningChatIds={runningIds}
       connectionStatus={connectionStatus(fleet.connection)}
       sessionActionCapabilities={{ pin: false, rename: false, archive: false }}
@@ -281,6 +281,7 @@ export default function FleetOpsApp() {
             if (window.matchMedia("(min-width: 1024px)").matches) setSidebarCollapsed((value) => !value);
             else setMobileSidebar(true);
           }}
+          hideSidebarToggleOnDesktop
           theme={theme}
           onToggleTheme={toggleTheme}
           sessionInfoAction={fleet.activeSession ? (

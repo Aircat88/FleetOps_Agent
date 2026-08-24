@@ -53,7 +53,7 @@ interface SidebarProps {
   pinnedKeys?: string[];
   archivedKeys?: string[];
   titleOverrides?: Record<string, string>;
-  collapsedGroups?: Record<string, boolean>;
+  expandedGroups?: Record<string, boolean>;
   runningChatIds?: string[];
   updatedChatIds?: string[];
   viewState?: SidebarViewState;
@@ -219,7 +219,7 @@ export function Sidebar(props: SidebarProps) {
             pinnedKeys={props.pinnedKeys}
             archivedKeys={props.archivedKeys}
             titleOverrides={props.titleOverrides}
-            collapsedGroups={props.collapsedGroups}
+            expandedGroups={props.expandedGroups}
             runningChatIds={props.runningChatIds}
             updatedChatIds={props.updatedChatIds}
             density={props.viewState?.density}

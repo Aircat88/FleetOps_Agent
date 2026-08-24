@@ -68,7 +68,7 @@ interface ChatListProps {
   pinnedKeys?: string[];
   archivedKeys?: string[];
   titleOverrides?: Record<string, string>;
-  collapsedGroups?: Record<string, boolean>;
+  expandedGroups?: Record<string, boolean>;
   runningChatIds?: string[];
   updatedChatIds?: string[];
   density?: SidebarDensity;
@@ -103,7 +103,7 @@ export const ChatList = memo(function ChatList({
   pinnedKeys = [],
   archivedKeys = [],
   titleOverrides = {},
-  collapsedGroups = {},
+  expandedGroups = {},
   runningChatIds = [],
   updatedChatIds = [],
   density = "comfortable",
@@ -157,16 +157,16 @@ export const ChatList = memo(function ChatList({
     ],
   );
   const limitedGroups = useMemo(
-    () => limitGroups(groups, visibleLimit, activeKey, collapsedGroups),
-    [activeKey, collapsedGroups, groups, visibleLimit],
+    () => limitGroups(groups, visibleLimit, activeKey, expandedGroups),
+    [activeKey, expandedGroups, groups, visibleLimit],
   );
   const totalSessionCount = useMemo(
     () => groups.reduce(
       (total, group) =>
-        total + (isCollapsedProject(group, collapsedGroups) ? 0 : group.sessions.length),
+        total + (isCollapsedProject(group, expandedGroups) ? 0 : group.sessions.length),
       0,
     ),
-    [collapsedGroups, groups],
+    [expandedGroups, groups],
   );
   const visibleSessionCount = useMemo(
     () => limitedGroups.reduce((total, group) => total + group.sessions.length, 0),
@@ -207,13 +207,13 @@ export const ChatList = memo(function ChatList({
         {limitedGroups.map((group, index) => {
           const project = group.project;
           const foldableChatsGroup = isFoldableChatsGroup(group);
-          const foldedChatsGroup = isFoldedChatsGroup(group, collapsedGroups);
+          const foldedChatsGroup = isFoldedChatsGroup(group, expandedGroups);
           const visibleSessions = visibleSessionsForGroup(
             group,
             activeKey,
-            collapsedGroups,
+            expandedGroups,
           );
-          const projectCollapsed = group.kind === "project" && Boolean(collapsedGroups[group.id]);
+          const projectCollapsed = isCollapsedProject(group, expandedGroups);
           const hiddenInGroup = Math.max(0, group.sessions.length - visibleSessions.length);
           const canToggleFold = group.sessions.length > COLLAPSED_CHATS_VISIBLE_COUNT;
 
@@ -238,7 +238,7 @@ export const ChatList = memo(function ChatList({
                   sharedDirectoryCount={project
                     ? sharedDirectoryCounts.get(normalizeWorkspacePath(project.workspace_root)) ?? 0
                     : 0}
-                  collapsed={Boolean(collapsedGroups[group.id])}
+                  collapsed={projectCollapsed}
                   onToggle={() => onToggleGroup?.(group.id)}
                   onRequestRename={
                     project && onRequestRenameProject
@@ -304,7 +304,7 @@ export const ChatList = memo(function ChatList({
                       <li key={s.key} className="min-w-0">
                         <div
                           className={cn(
-                            "group flex min-w-0 max-w-full items-center gap-2 rounded-xl px-2 text-[13px] transition-colors",
+                            "sidebar-session-row group flex min-w-0 max-w-full items-center gap-2 rounded-xl px-2 text-[13px] transition-colors",
                             compact ? "min-h-7" : "min-h-8",
                             active
                               ? "bg-sidebar-accent/70 text-sidebar-accent-foreground shadow-[inset_0_0_0_1px_hsl(var(--sidebar-border)/0.28)]"
@@ -330,7 +330,7 @@ export const ChatList = memo(function ChatList({
                                   <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">历史</span>
                                 ) : null}
                                 {timestamp ? (
-                                  <span className="shrink-0 text-[11.5px] font-medium text-muted-foreground/58">
+                                  <span className="sidebar-session-timestamp shrink-0 text-[11.5px] font-normal text-muted-foreground/58">
                                     {timestamp}
                                   </span>
                                 ) : null}
@@ -349,7 +349,7 @@ export const ChatList = memo(function ChatList({
                               </span>
                             ) : null}
                             {timestamp && !projectMode ? (
-                              <span className="block w-full truncate text-[11px] leading-4 text-muted-foreground/58">
+                              <span className="sidebar-session-timestamp block w-full truncate text-[11px] font-normal leading-4 text-muted-foreground/58">
                                 {timestamp}
                               </span>
                             ) : null}
@@ -487,7 +487,7 @@ function ProjectGroupHeader({
   return (
     <div
       title={`${projectId}\n${path}`}
-      className="group flex min-w-0 items-center gap-1 px-1 py-1 text-[12px] font-medium text-muted-foreground/78"
+      className="sidebar-project-row group flex min-w-0 items-center gap-1 px-1 py-1 text-[12px] font-medium text-muted-foreground/78"
     >
       <button
         type="button"
@@ -506,14 +506,21 @@ function ProjectGroupHeader({
           <FolderOpen className="h-4 w-4 shrink-0" aria-hidden />
         )}
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-semibold leading-5">{label}</span>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-5">{label}</span>
+            {projectStatus === "archived" ? (
+              <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+                {t("chat.groups.archived")}
+              </span>
+            ) : null}
+          </span>
           <span className="block truncate text-[11px] font-normal leading-4 text-muted-foreground/62" title={path}>
             {shortWorkspacePath(path)}
           </span>
         </span>
       </button>
       {updatedAt ? (
-        <span className="shrink-0 text-[11px] text-muted-foreground/55">
+        <span className="sidebar-project-timestamp shrink-0 text-[11px] font-normal text-muted-foreground/55">
           {relativeTime(updatedAt)}
         </span>
       ) : null}

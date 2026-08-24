@@ -128,14 +128,14 @@ export function limitGroups(
   groups: SessionGroup[],
   limit: number,
   activeKey: string | null,
-  collapsedGroups: Record<string, boolean>,
+  expandedGroups: Record<string, boolean>,
 ): SessionGroup[] {
   let remaining = Math.max(0, limit);
   let activeVisible = !activeKey;
   const out: SessionGroup[] = [];
 
   for (const group of groups) {
-    if (isCollapsedProject(group, collapsedGroups)) {
+    if (isCollapsedProject(group, expandedGroups)) {
       // Preserve the visible rows so ChatList can collapse their container
       // instead of abruptly unmounting it.
       out.push({ ...group, sessions: group.sessions.slice(0, Math.max(0, limit)) });
@@ -156,7 +156,7 @@ export function limitGroups(
   if (activeVisible || !activeKey) return out;
 
   for (const group of groups) {
-    if (isCollapsedProject(group, collapsedGroups)) continue;
+    if (isCollapsedProject(group, expandedGroups)) continue;
     const active = group.sessions.find((session) => session.key === activeKey);
     if (!active) continue;
     const existing = out.find((item) => item.id === group.id);
@@ -173,9 +173,9 @@ export function limitGroups(
 
 export function isCollapsedProject(
   group: SessionGroup,
-  collapsedGroups: Record<string, boolean>,
+  expandedGroups: Record<string, boolean>,
 ): boolean {
-  return group.kind === "project" && Boolean(collapsedGroups[group.id]);
+  return group.kind === "project" && expandedGroups[group.id] !== true;
 }
 
 export function isFoldableChatsGroup(group: SessionGroup): boolean {
@@ -184,21 +184,21 @@ export function isFoldableChatsGroup(group: SessionGroup): boolean {
 
 export function isFoldedChatsGroup(
   group: SessionGroup,
-  collapsedGroups: Record<string, boolean>,
+  expandedGroups: Record<string, boolean>,
 ): boolean {
   return (
     isFoldableChatsGroup(group)
     && group.sessions.length > COLLAPSED_CHATS_VISIBLE_COUNT
-    && collapsedGroups[group.id] !== false
+    && expandedGroups[group.id] !== true
   );
 }
 
 export function visibleSessionsForGroup(
   group: SessionGroup,
   activeKey: string | null,
-  collapsedGroups: Record<string, boolean>,
+  expandedGroups: Record<string, boolean>,
 ): ChatSummary[] {
-  if (!isFoldedChatsGroup(group, collapsedGroups)) {
+  if (!isFoldedChatsGroup(group, expandedGroups)) {
     return group.sessions;
   }
   const visible = group.sessions.slice(0, COLLAPSED_CHATS_VISIBLE_COUNT);

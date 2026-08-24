@@ -123,20 +123,22 @@ describe("FleetOps application surface", () => {
     });
   });
 
-  it("folds and reopens a workspace's conversations from its project name", () => {
+  it("defaults a workspace collapsed and reopens it from its project name", () => {
     render(<FleetOpsApp />);
 
     const project = screen.getByRole("region", { name: "workspace" });
     const toggle = within(project).getByRole("button", { name: "workspace" });
 
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(within(project).getByTestId("project-group-content"))
       .toHaveAttribute("aria-hidden", "true");
-
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(project).getByTestId("project-group-content"))
+      .not.toHaveAttribute("aria-hidden");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 
   it("resizes the desktop sidebar from its keyboard-accessible separator", () => {
