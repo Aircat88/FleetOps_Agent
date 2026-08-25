@@ -9,6 +9,7 @@ import {
   appendMemoryReviewCard,
   appendMemoryActivityCard,
   applyLiveFrame,
+  ensureFinalAnswer,
   finishRun,
   prependReplay,
   projectReplay,
@@ -23,6 +24,7 @@ import type {
   FleetOpsSession,
   FleetOpsProject,
   Interaction,
+  MemoryCandidate,
   ServerFrame,
   SettingsSnapshot,
   ThreadSnapshot,
@@ -34,6 +36,7 @@ export type ConnectionState = "connecting" | "connected" | "reconnecting" | "off
 
 interface SessionView {
   messages: UIMessage[];
+  memoryCandidates: MemoryCandidate[];
   interaction: Interaction | null;
   running: boolean;
   runStartedAt: number | null;
@@ -49,7 +52,7 @@ interface PendingScopeMutation {
 }
 
 const EMPTY_VIEW: SessionView = {
-  messages: [], interaction: null, running: false, runStartedAt: null,
+  messages: [], memoryCandidates: [], interaction: null, running: false, runStartedAt: null,
   terminalStatus: null, hasMoreBefore: false, beforeCursor: null, loadingOlder: false,
 };
 
@@ -68,6 +71,7 @@ export function useFleetOps() {
   const draftIdRef = useRef(`draft_${crypto.randomUUID().replaceAll("-", "")}`);
   const pendingScopeRef = useRef<Record<string, PendingScopeMutation>>({});
   const activeIdRef = useRef<string | null>(initialSessionId());
+  const sessionsRef = useRef<FleetOpsSession[]>([]);
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
   const [commands, setCommands] = useState<FleetOpsCommand[]>([]);
@@ -82,6 +86,10 @@ export function useFleetOps() {
   const [preferredModelId, setPreferredModelId] = useState<string | null>(null);
   const [draftProjectSelection, setDraftProjectSelection] = useState<ProjectSelection | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
+
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
 
   const setActiveId = useCallback((id: string | null) => {
     activeIdRef.current = id;
@@ -128,14 +136,18 @@ export function useFleetOps() {
       const projectId = snapshot.session.project_id;
       if (projectId) {
         try {
-          const [reviews, activity] = await Promise.all([
+          const [reviews, activity, candidates] = await Promise.all([
             api.memoryReviews(projectId, sessionId), api.memoryActivity(projectId, sessionId),
+            api.memoryCandidates(projectId, sessionId),
           ]);
+          const candidatesById = new Map(candidates.map((candidate) => [candidate.candidate_id, candidate]));
           setViews((current) => updateView(current, sessionId, (view) => ({
             ...view,
+            memoryCandidates: candidates.filter((candidate) => candidate.status === "pending"),
             messages: activity.activities.reduce(
               (messages, item) => appendMemoryActivityCard(messages, {
                 type: "activity", event: "memory_activity", ...item,
+                candidate: item.candidate_id ? candidatesById.get(item.candidate_id) : undefined,
               } as ServerFrame),
               reviews.jobs.reduce(
               (messages, job) => appendMemoryReviewCard(messages, {
@@ -156,6 +168,20 @@ export function useFleetOps() {
       if (sessionId === activeIdRef.current) setError(errorMessage(reason, "无法刷新 Session 事实"));
     }
   }, [api, replaceThread]);
+
+  const refreshMemoryCandidates = useCallback(async (sessionId: string) => {
+    const session = sessionsRef.current.find((item) => item.session_id === sessionId);
+    if (!session?.project_id) return;
+    try {
+      const candidates = await api.memoryCandidates(session.project_id, sessionId);
+      setViews((current) => updateView(current, sessionId, (view) => ({
+        ...view,
+        memoryCandidates: candidates.filter((candidate) => candidate.status === "pending"),
+      })));
+    } catch {
+      // A pending candidate must not block the main conversation when Memory is unavailable.
+    }
+  }, [api]);
 
   const retryScopeAfterStaleRevision = useCallback(async (
     sessionId: string,
@@ -294,6 +320,9 @@ export function useFleetOps() {
         runStartedAt: view.runStartedAt ?? frameStartedAt(frame),
         terminalStatus: null,
       })));
+      if (frame.type === "activity" && frame.event === "memory_candidate_proposed") {
+        void refreshMemoryCandidates(sessionId);
+      }
       return;
     }
     if (frame.type === "fleetops_approval" || frame.type === "fleetops_input") {
@@ -318,7 +347,11 @@ export function useFleetOps() {
       setViews((current) => updateView(current, sessionId, (view) => ({
         ...view,
         messages: upsertRunStatus(
-          finishRun(view.messages, runId),
+          ensureFinalAnswer(
+            finishRun(view.messages, runId),
+            runId,
+            typeof frame.answer === "string" ? frame.answer : "",
+          ),
           runId,
           String(frame.status || "completed"),
           Date.now(),
@@ -340,7 +373,7 @@ export function useFleetOps() {
       })));
       return;
     }
-  }, [reconcileThread, refreshSessions, replaceThread, retryScopeAfterStaleRevision, setActiveId]);
+  }, [reconcileThread, refreshMemoryCandidates, refreshSessions, replaceThread, retryScopeAfterStaleRevision, setActiveId]);
 
   const connect = useCallback(async () => {
     setConnection(retryRef.current ? "reconnecting" : "connecting");
@@ -593,6 +626,83 @@ export function useFleetOps() {
     }
   }, [send, sessions, views]);
 
+  const resolveMemoryCandidate = useCallback(async (
+    candidateId: string,
+    decision: "confirm" | "reject",
+  ) => {
+    const session = sessions.find((item) => item.session_id === activeIdRef.current);
+    if (!session?.project_id) throw new Error("当前对话没有可用的项目记忆范围。");
+    try {
+      const candidates = await api.memoryCandidates(session.project_id, session.session_id);
+      const candidate = candidates.find((item) => item.candidate_id === candidateId);
+      if (!candidate) throw new Error("记忆候选已不存在，请刷新对话。");
+      if (candidate.status !== "pending") {
+        await reconcileThread(session.session_id);
+        return;
+      }
+      if (decision === "confirm") {
+        await api.confirmMemoryCandidate(
+          session.project_id,
+          candidate,
+          candidate.scope,
+          session.session_id,
+        );
+      } else {
+        await api.rejectMemoryCandidate(session.project_id, candidate.candidate_id, session.session_id);
+      }
+      setViews((current) => updateView(current, session.session_id, (view) => ({
+        ...view,
+        memoryCandidates: view.memoryCandidates.filter((candidate) => candidate.candidate_id !== candidateId),
+        messages: view.messages.map((message) => (
+          message.memoryCandidate?.candidateId === candidateId
+            ? {
+                ...message,
+                memoryCandidate: {
+                  ...message.memoryCandidate,
+                  status: decision === "confirm" ? "confirmed" : "rejected",
+                },
+              }
+            : message
+        )),
+      })));
+      await reconcileThread(session.session_id);
+    } catch (reason) {
+      setError(errorMessage(reason, "记忆候选操作失败"));
+      throw reason;
+    }
+  }, [api, reconcileThread, sessions]);
+
+  const updateMemoryCandidate = useCallback(async (
+    candidateId: string,
+    body: Pick<MemoryCandidate, "title" | "content" | "applicable_conditions" | "scope">,
+  ) => {
+    const session = sessions.find((item) => item.session_id === activeIdRef.current);
+    if (!session?.project_id) throw new Error("当前对话没有可用的项目记忆范围。");
+    try {
+      const candidates = await api.memoryCandidates(session.project_id, session.session_id);
+      const candidate = candidates.find((item) => item.candidate_id === candidateId);
+      if (!candidate || candidate.status !== "pending") {
+        throw new Error("记忆候选已更新，请刷新后重试。");
+      }
+      const result = await api.updateMemoryCandidate(
+        session.project_id,
+        candidate,
+        { ...body, reason: "user_edit" },
+        session.session_id,
+      );
+      setViews((current) => updateView(current, session.session_id, (view) => ({
+        ...view,
+        memoryCandidates: [result.candidate, ...view.memoryCandidates.filter(
+          (item) => item.candidate_id !== candidateId,
+        )],
+      })));
+      await reconcileThread(session.session_id);
+    } catch (reason) {
+      setError(errorMessage(reason, "记忆候选编辑失败"));
+      throw reason;
+    }
+  }, [api, reconcileThread, sessions]);
+
   const setScope = useCallback((changes: {
     mode?: FleetOpsSession["mode"];
     machine_scope?: string[];
@@ -712,7 +822,7 @@ export function useFleetOps() {
     commands, sessions, projects, activeSession, ...activeView, error, notice, workspaces, settings,
     draftProjectSelection, creatingSession,
     preferredModelId, selectModel,
-    newChat, attach, submit, cancel, compact, reply, setScope, setDraftProject, loadOlder, closeSession, loadSessionInfo, loadRunSkills, refreshThread: reconcileThread, renameProject, setProjectArchived, deleteProject,
+    newChat, attach, submit, cancel, compact, reply, resolveMemoryCandidate, updateMemoryCandidate, setScope, setDraftProject, loadOlder, closeSession, loadSessionInfo, loadRunSkills, refreshThread: reconcileThread, renameProject, setProjectArchived, deleteProject,
     clearError: () => setError(null),
     clearNotice: () => setNotice(null),
   };

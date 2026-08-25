@@ -8,7 +8,13 @@ import pytest
 from fleetops.agent_runtime.budgets import ModelRetryExhausted
 from fleetops.agent_runtime.workflow.node import NodeContext
 from fleetops.llm.errors import LLMCallError, LLMErrorCategory, LLMErrorInfo
-from fleetops.llm.events import response_start, text_delta, text_start
+from fleetops.llm.events import (
+    reasoning_delta,
+    reasoning_start,
+    response_start,
+    text_delta,
+    text_start,
+)
 from fleetops.llm.retry import LLMRetryPolicy
 from fleetops.llm.types import LLMMessage, LLMRequest, LLMRole, ModelCapabilities
 from tests.conftest import make_context
@@ -82,6 +88,23 @@ class WaitingStream:
             self.closed = True
 
 
+class ReasoningThenWait:
+    model_id = "fake-model"
+    capabilities = ModelCapabilities(False, False, True, None)
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def stream(self, _request):
+        try:
+            yield response_start("response-3", self.model_id, datetime.now(timezone.utc))
+            yield reasoning_start("reasoning-0")
+            yield reasoning_delta("reasoning-0", "source ID is unavailable")
+            await asyncio.Event().wait()
+        finally:
+            self.closed = True
+
+
 @pytest.mark.asyncio
 async def test_task_cancellation_closes_waiting_provider_iterator():
     client = WaitingStream()
@@ -92,4 +115,28 @@ async def test_task_cancellation_closes_waiting_provider_iterator():
 
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert client.closed
+
+
+@pytest.mark.asyncio
+async def test_timeout_persists_reasoning_summary():
+    client = ReasoningThenWait()
+    run, sink = make_context()
+    node = NodeContext(run=run, _llm=client, provider_timeout_seconds=0.01)
+
+    with pytest.raises(ModelRetryExhausted):
+        await node.call_llm(request())
+
+    summaries = [
+        event for event in sink.events
+        if event.type.value == "llm_reasoning_summary"
+    ]
+    assert len(summaries) == 1
+    assert summaries[0].payload == {
+        "text": "source ID is unavailable",
+        "delta_count": 1,
+        "character_count": 24,
+        "utf8_byte_count": 24,
+        "outcome": "timeout",
+    }
     assert client.closed

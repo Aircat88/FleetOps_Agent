@@ -492,15 +492,11 @@ class ToolRuntime:
             digest = self._audit.input_digest(call.input)
             if preflight is None:
                 target_ids = await self._resolve_targets(definition, call.input, run)
-                permission = await asyncio.to_thread(
-                    self._permission, call, target_ids, run
-                )
             else:
                 target_ids = preflight.target_ids
-                permission = preflight.permission
         except asyncio.CancelledError:
             raise
-        except (TargetResolutionError, CapabilityAnalysisError) as exc:
+        except TargetResolutionError as exc:
             return await self._settle(
                 self._failure(
                     getattr(exc, "code", "preparation_denied"),
@@ -541,6 +537,42 @@ class ToolRuntime:
                     failed_precondition="prepare_result_type",
                     required_change="Tool prepare must return PreparedOperation or InteractionIntent.",
                 ), intent, run
+            )
+        try:
+            permission = (
+                preflight.permission
+                if preflight is not None
+                else await asyncio.to_thread(
+                    self._permission,
+                    call,
+                    target_ids,
+                    run,
+                    read_only=not operation.effect.external_side_effect,
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except CapabilityAnalysisError as exc:
+            return await self._settle(
+                self._failure(
+                    exc.code,
+                    ToolErrorCategory.PERMISSION,
+                    exc.safe_message,
+                    repair_owner=RepairOwner.MODEL,
+                    retry_policy=RetryPolicy.AFTER_INPUT_CHANGE,
+                    failed_precondition="governed_preparation",
+                    required_change="Change the semantic input or requested scope.",
+                ),
+                intent,
+                run,
+            )
+        except Exception as exc:
+            return await self._prepare_failure(
+                intent,
+                run,
+                exc,
+                stage="permission_analysis",
+                failed_precondition="permission_request_build",
             )
         operation = self._classify_actual_effect(operation, permission)
         if operation.resolved_targets != target_ids:
@@ -1432,13 +1464,19 @@ class ToolRuntime:
         return targets
 
     def _permission(
-        self, call: ValidatedCall, targets: tuple[str, ...], run: RunContext
+        self,
+        call: ValidatedCall,
+        targets: tuple[str, ...],
+        run: RunContext,
+        *,
+        read_only: bool | None = None,
     ) -> PermissionRequest:
         definition = call.registration.definition
         return self._permission_requests.build(
             actor_id=run.actor_id, environment_id=run.spec.environment_id,
             protocol=definition.protocol, target_ids=targets, validated_input=call.input,
-            read_only=definition.read_only, risk=definition.risk.value,
+            read_only=definition.read_only if read_only is None else read_only,
+            risk=definition.risk.value,
             timeout_seconds=definition.timeout_seconds,
             concurrency_safe=definition.concurrency_safe, tool_name=definition.name,
             tool_schema_hash=definition.schema_hash,

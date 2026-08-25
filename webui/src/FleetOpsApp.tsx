@@ -501,6 +501,9 @@ function FleetOpsThread({
       loadingOlder={fleet.loadingOlder}
       onLoadOlder={fleet.loadOlder}
       onInteractionReply={fleet.reply}
+      memoryCandidates={fleet.memoryCandidates}
+      onMemoryCandidateDecision={fleet.resolveMemoryCandidate}
+      onMemoryCandidateUpdate={fleet.updateMemoryCandidate}
     />
   );
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
+  Brain,
   CheckCircle2,
   ChevronRight,
   FileImage,
@@ -240,20 +241,12 @@ export function AgentActivityCluster({
   } = countActivity(messages, fileEdits, cliRuns, mcpRuns);
   const hasPendingFileEdit = fileEdits.some((edit) => edit.pending);
 
-  const [userToggledOuter, setUserToggledOuter] = useState(false);
-  const [outerOpenLocal, setOuterOpenLocal] = useState(false);
-  const [completionHoldOpen, setCompletionHoldOpen] = useState(false);
+  const [outerExpanded, setOuterExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const activityScrollRef = useRef<HTMLDivElement>(null);
   const activityContentRef = useRef<HTMLDivElement>(null);
   const autoFollowActivityRef = useRef(true);
   const scrollFrameRef = useRef<number | null>(null);
-  const wasTurnStreamingRef = useRef(isTurnStreaming);
-  const wasTurnStreaming = wasTurnStreamingRef.current;
-  /** Live work stays open; completed work briefly shows the done state, then tucks away. */
-  const outerExpanded = userToggledOuter
-    ? outerOpenLocal
-    : isTurnStreaming || completionHoldOpen || (wasTurnStreaming && !isTurnStreaming);
 
   const hasLiveEditingFiles = isTurnStreaming && hasEditingFiles;
   const singleFilePath = fileCount === 1 ? primaryFilePath : undefined;
@@ -385,12 +378,11 @@ export function AgentActivityCluster({
   }, [cancelActivityScrollFrame, scrollActivityToBottom]);
 
   const toggleOuter = () => {
-    const nextOpen = userToggledOuter ? !outerOpenLocal : !outerExpanded;
+    const nextOpen = !outerExpanded;
     if (nextOpen) {
       autoFollowActivityRef.current = true;
     }
-    setUserToggledOuter(true);
-    setOuterOpenLocal(nextOpen);
+    setOuterExpanded(nextOpen);
   };
 
   useLayoutEffect(() => {
@@ -421,19 +413,6 @@ export function AgentActivityCluster({
     const interval = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(interval);
   }, [isTurnStreaming]);
-
-  useEffect(() => {
-    const wasStreaming = wasTurnStreamingRef.current;
-    wasTurnStreamingRef.current = isTurnStreaming;
-    if (isTurnStreaming) {
-      setCompletionHoldOpen(false);
-      return undefined;
-    }
-    if (!wasStreaming || userToggledOuter) return undefined;
-    setCompletionHoldOpen(true);
-    const timeout = window.setTimeout(() => setCompletionHoldOpen(false), 900);
-    return () => window.clearTimeout(timeout);
-  }, [isTurnStreaming, userToggledOuter]);
 
   const onActivityScroll = useCallback(() => {
     const el = activityScrollRef.current;
@@ -512,12 +491,13 @@ export function AgentActivityCluster({
         />
       </button>
 
-      {outerExpanded && (
-        <div
-          className={cn(
-            "ml-1 mt-1 overflow-hidden pl-1",
-          )}
-        >
+      <div
+        className={cn(
+          "ml-1 mt-1 overflow-hidden pl-1",
+          !outerExpanded && "hidden",
+        )}
+        aria-hidden={!outerExpanded}
+      >
           <div
             ref={activityScrollRef}
             data-testid="agent-activity-scroll"
@@ -561,8 +541,7 @@ export function AgentActivityCluster({
               ) : null}
             </div>
           </div>
-        </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -936,7 +915,7 @@ function describeActivityGroup(
   mediaEvidence: ActivityEvidence[],
 ): { title: string; icon: LucideIcon } {
   const names = [
-    ...traceLines(message).map((line) => /^([a-zA-Z0-9_.-]+)\(/.exec(line.trim())?.[1] ?? line),
+    ...traceLines(message).map(traceToolName),
     ...(message.toolEvents ?? []).map(toolEventDisplayName),
   ].map((name) => name.toLowerCase());
   const evidence = [...allToolEvidence(evidenceByLine), ...mediaEvidence];
@@ -945,6 +924,7 @@ function describeActivityGroup(
     return { title: "Vision", icon: FileImage };
   }
   if (names.some((name) => /browser|screenshot/.test(name))) return { title: "Browser", icon: FileImage };
+  if (names.some((name) => /memory/.test(name))) return { title: "Memory", icon: Brain };
   if (names.some((name) => /web|search|fetch|read|open/.test(name))) return { title: "Web", icon: Search };
   if (names.some((name) => /exec|shell|terminal|bash|run_cli_app|cli_anything/.test(name))) return { title: "Shell", icon: Terminal };
   if (names.some((name) => /^mcp_|mcp/.test(name))) return { title: "MCP", icon: Server };
@@ -1025,39 +1005,60 @@ function TraceIconMark({
 
 function describeTraceLine(line: string): TraceDescription {
   const trimmed = line.trim();
-  const functionMatch = /^([a-zA-Z0-9_.-]+)\((.*)\)$/.exec(trimmed);
-  const name = functionMatch?.[1] ?? "";
+  const statusMatch = /^(.*?)\s+-\s+([a-z_]+)$/i.exec(trimmed);
+  const action = statusMatch?.[1] ?? trimmed;
+  const status = statusMatch?.[2]?.toLowerCase() ?? "";
+  const functionMatch = /^([a-zA-Z0-9_.-]+)\((.*)\)$/.exec(action);
+  const name = functionMatch?.[1] ?? /^([a-zA-Z0-9_.-]+)$/.exec(action)?.[1] ?? "";
   const args = functionMatch?.[2] ?? "";
+  const withStatus = (detail: string) => status ? `${detail} · ${status}` : detail;
+  const kind = succeededToolStatus(status) ? "done" as const : "tool" as const;
   const parsedUrl = traceUrlFromArgs(args, trimmed);
   const webDetail = parsedUrl ? formatTraceUrl(parsedUrl) : "";
   const plainWebReadTrace =
     !!parsedUrl && /\b(fetch(?:ing|ed)?|read(?:ing)?|opened?|opening)\b/i.test(trimmed);
   if (/search/i.test(name)) {
-    return { kind: "search", label: "Searching", detail: previewTraceDetail(args, trimmed) };
+    return { kind: "search", label: "Searching", detail: withStatus(previewTraceDetail(args, action)) };
   }
   if (/fetch|read|open/i.test(name) || plainWebReadTrace) {
     return {
-      kind: "tool",
+      kind,
       label: "Reading",
-      detail: webDetail || previewTraceDetail(args, trimmed),
+      detail: withStatus(webDetail || previewTraceDetail(args, action)),
       url: parsedUrl?.href,
       host: parsedUrl ? displayHost(parsedUrl.hostname) : undefined,
     };
   }
   if (isShellTraceName(name)) {
     return {
-      kind: "tool",
+      kind,
       label: "Command",
-      detail: previewShellTraceDetail(args, trimmed),
+      detail: withStatus(previewShellTraceDetail(args, action)),
+    };
+  }
+  if (/memory/.test(name)) {
+    return {
+      kind,
+      label: name === "propose_memory" ? "Memory candidate" : "Memory",
+      detail: withStatus(genericToolTraceDetail(name, args)),
     };
   }
   if (name) {
-    return { kind: "tool", label: "Using", detail: genericToolTraceDetail(name, args) };
+    return { kind, label: "Using", detail: withStatus(genericToolTraceDetail(name, args)) };
   }
   if (/done|complete|success/i.test(trimmed)) {
     return { kind: "done", label: "Done", detail: trimmed };
   }
   return { kind: "trace", label: "Working", detail: trimmed };
+}
+
+function traceToolName(line: string): string {
+  const action = line.trim().replace(/\s+-\s+[a-z_]+$/i, "");
+  return /^([a-zA-Z0-9_.-]+)/.exec(action)?.[1] ?? line;
+}
+
+function succeededToolStatus(status: string): boolean {
+  return ["succeeded", "success", "completed", "done"].includes(status);
 }
 
 function isShellTraceName(name: string): boolean {

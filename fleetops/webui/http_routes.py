@@ -104,6 +104,19 @@ async def _memory_access_for_project(
         raise MemoryServiceError(exc.code, exc.safe_message) from exc
 
 
+async def _memory_access_for_candidate(request: Request, service, candidate_id: str):
+    """Use the original candidate session only when a settings request has no open project."""
+
+    project_id = str(request.query_params.get("project_id") or "")
+    if project_id:
+        session_id = str(request.query_params.get("session_id") or "webui-memory")
+        return await _memory_access_for_project(request, project_id, session_id)
+    origin = await service.candidate_origin(request.app.state.gateway.actor_id, candidate_id)
+    if origin is None:
+        raise MemoryServiceError("memory_scope_denied", "The candidate source project is unavailable.")
+    return await _memory_access_for_project(request, origin[0], origin[1])
+
+
 async def _memory_mutation(
     request: Request, service, access, operation: str, *, status_code: int = 200,
 ) -> tuple[str | None, JSONResponse | None]:
@@ -183,6 +196,25 @@ async def memory_candidates(request: Request) -> JSONResponse:
         return _memory_error(exc)
 
 
+async def memory_overview(request: Request) -> JSONResponse:
+    """List the authenticated actor's memory without requiring an open Session."""
+
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        actor_id = request.app.state.gateway.actor_id
+        memories, candidates = await service.list_actor_overview(actor_id)
+        return _json({
+            "memories": [_record_payload(item) for item in memories],
+            "candidates": [_candidate_payload(item) for item in candidates],
+        })
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+
+
 async def memory_candidate_mutation(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _reject_auth()
@@ -190,8 +222,8 @@ async def memory_candidate_mutation(request: Request) -> JSONResponse:
     if service is None:
         return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
     try:
-        access = await _memory_access(request)
         candidate_id = request.path_params["candidate_id"]
+        access = await _memory_access_for_candidate(request, service, candidate_id)
         body = await request.json()
         candidate = await service.get_candidate(access, candidate_id)
         if request.url.path.endswith("/reject"):
@@ -228,14 +260,15 @@ async def memory_candidate_update(request: Request) -> JSONResponse:
         return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
     try:
         from fleetops.application.ports.memory import CandidateUpdate
-        access = await _memory_access(request)
         body = await request.json()
-        operation = "memory_candidate_update:" + request.path_params["candidate_id"]
+        candidate_id = request.path_params["candidate_id"]
+        access = await _memory_access_for_candidate(request, service, candidate_id)
+        operation = "memory_candidate_update:" + candidate_id
         key, replay = await _memory_mutation(request, service, access, operation)
         if replay is not None:
             return replay
         assert key is not None
-        candidate = await service.update_candidate(access, request.path_params["candidate_id"], CandidateUpdate(
+        candidate = await service.update_candidate(access, candidate_id, CandidateUpdate(
             expected_revision=int(body["expected_revision"]), content_hash=str(body["content_hash"]),
             title=str(body["title"]), content=str(body["content"]),
             applicable_conditions=str(body.get("applicable_conditions") or ""),

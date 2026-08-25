@@ -148,6 +148,7 @@ describe("AgentActivityCluster", () => {
           hasBodyBelow={false}
         />,
       );
+      fireEvent.click(screen.getByRole("button", { name: /working/i }));
 
       const scrollport = screen.getByTestId("agent-activity-scroll");
       setScrollGeometry(scrollport, {
@@ -176,6 +177,7 @@ describe("AgentActivityCluster", () => {
           hasBodyBelow={false}
         />,
       );
+      fireEvent.click(screen.getByRole("button", { name: /working/i }));
 
       const scrollport = screen.getByTestId("agent-activity-scroll");
       setScrollGeometry(scrollport, {
@@ -227,6 +229,7 @@ describe("AgentActivityCluster", () => {
           hasBodyBelow={false}
         />,
       );
+      fireEvent.click(screen.getByRole("button", { name: /working/i }));
 
       const scrollport = screen.getByTestId("agent-activity-scroll");
       setScrollGeometry(scrollport, {
@@ -302,8 +305,7 @@ describe("AgentActivityCluster", () => {
     await waitFor(() => expect(marker).toHaveClass("animate-in"));
   });
 
-  it("briefly shows completed activity, then auto-collapses before the answer", () => {
-    vi.useFakeTimers();
+  it("starts collapsed and remains available after the turn completes", () => {
     const liveReasoning: UIMessage = {
       id: "r-collapse",
       role: "assistant",
@@ -313,17 +315,18 @@ describe("AgentActivityCluster", () => {
       isStreaming: true,
       createdAt: 1,
     };
-    try {
-      const { rerender } = render(
+    const { rerender } = render(
         <AgentActivityCluster
           messages={[liveReasoning]}
           isTurnStreaming
           hasBodyBelow
         />,
       );
-      expect(screen.getByTestId("agent-activity-scroll")).toBeInTheDocument();
+      const header = screen.getByRole("button", { name: /1 steps/i });
+      expect(header).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByTestId("agent-activity-scroll").closest("[aria-hidden='true']")).toHaveClass("hidden");
 
-      rerender(
+    rerender(
         <AgentActivityCluster
           messages={[{
             ...liveReasoning,
@@ -333,20 +336,11 @@ describe("AgentActivityCluster", () => {
           isTurnStreaming={false}
           hasBodyBelow
         />,
-      );
+    );
 
-      expect(screen.getByTestId("agent-activity-scroll")).toBeInTheDocument();
-      act(() => {
-        vi.advanceTimersByTime(901);
-      });
-      expect(screen.queryByTestId("agent-activity-scroll")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /1 steps/i })).toHaveAttribute(
-        "aria-expanded",
-        "false",
-      );
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(header);
+    expect(screen.getByTestId("agent-activity-scroll")).toBeVisible();
   });
 
   it("uses persisted turn latency for completed history instead of replay timestamps", () => {
@@ -1096,6 +1090,29 @@ describe("AgentActivityCluster", () => {
     expect(screen.getByText("grep pattern: dream_cursor")).toBeInTheDocument();
   });
 
+  it("labels completed memory calls with their persisted arguments", () => {
+    render(
+      <AgentActivityCluster
+        messages={[{
+          id: "t-memory",
+          role: "tool",
+          kind: "trace",
+          content: 'propose_memory({"title":"用户姓名"}) - succeeded',
+          traces: ['propose_memory({"title":"用户姓名"}) - succeeded'],
+          createdAt: 1,
+        }]}
+        isTurnStreaming={false}
+        hasBodyBelow={false}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /1 tool calls/i }));
+    expect(screen.getByText("Memory")).toBeInTheDocument();
+    expect(screen.getByText("Memory candidate")).toBeInTheDocument();
+    expect(screen.getByText("propose_memory title: 用户姓名 · succeeded")).toBeInTheDocument();
+    expect(screen.queryByText("Working")).not.toBeInTheDocument();
+  });
+
   it("summarizes long shell traces instead of dumping scripts", () => {
     const command = [
       "cat << 'EOF' | bash",
@@ -1406,6 +1423,7 @@ describe("AgentActivityCluster", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: /1 tool calls/i }));
     expect(screen.getByText("Web")).toBeInTheDocument();
     expect(screen.getByTestId("activity-evidence-preview")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Homepage screenshot" })).toHaveAttribute(
@@ -1437,6 +1455,7 @@ describe("AgentActivityCluster", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: /1 tool calls/i }));
     expect(screen.getByText("Vision")).toBeInTheDocument();
     expect(screen.getByTestId("activity-evidence-preview")).toBeInTheDocument();
     expect(screen.getByText("missing.png")).toBeInTheDocument();

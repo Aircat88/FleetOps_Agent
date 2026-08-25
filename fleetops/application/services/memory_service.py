@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import hashlib
 import json
@@ -180,6 +181,30 @@ class MemoryService:
     async def list_candidates(self, access: ProjectAccessContext, *, statuses: tuple[MemoryCandidateStatus, ...] = ()) -> tuple[MemoryCandidate, ...]:
         await self._enabled(access)
         return await self._repository.list_candidates(access, statuses)
+
+    async def list_actor_overview(
+        self, actor_id: str
+    ) -> tuple[tuple[MemoryRecord, ...], tuple[MemoryCandidate, ...]]:
+        """Return only the authenticated actor's durable memory management view."""
+
+        if not actor_id.strip():
+            raise MemoryServiceError("memory_scope_denied", "Memory scope is unavailable.")
+        try:
+            records, candidates = await asyncio.gather(
+                self._repository.list_actor_records(actor_id),
+                self._repository.list_actor_candidates(actor_id),
+            )
+            return records, candidates
+        except MemoryRepositoryError as exc:
+            raise self._map_error(exc) from exc
+
+    async def candidate_origin(self, actor_id: str, candidate_id: str) -> tuple[str, str] | None:
+        if not actor_id.strip() or not candidate_id.strip():
+            raise MemoryServiceError("memory_scope_denied", "Memory scope is unavailable.")
+        try:
+            return await self._repository.candidate_origin(actor_id, candidate_id)
+        except MemoryRepositoryError as exc:
+            raise self._map_error(exc) from exc
 
     async def get_candidate(self, access: ProjectAccessContext, candidate_id: str) -> MemoryCandidate:
         await self._enabled(access)

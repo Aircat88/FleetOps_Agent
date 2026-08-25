@@ -110,6 +110,14 @@ class MemoryRepository(Protocol):
         self, access: ProjectAccessContext, statuses: tuple[MemoryCandidateStatus, ...] = ()
     ) -> tuple[MemoryCandidate, ...]: ...
 
+    async def list_actor_candidates(
+        self, actor_id: str
+    ) -> tuple[MemoryCandidate, ...]: ...
+
+    async def candidate_origin(
+        self, actor_id: str, candidate_id: str
+    ) -> tuple[str, str] | None: ...
+
     async def update_candidate(
         self, access: ProjectAccessContext, candidate_id: str, update: CandidateUpdate
     ) -> MemoryCandidate: ...
@@ -130,6 +138,8 @@ class MemoryRepository(Protocol):
     ) -> MemoryCandidate: ...
 
     async def list_records(self, access: ProjectAccessContext) -> tuple[MemoryRecord, ...]: ...
+
+    async def list_actor_records(self, actor_id: str) -> tuple[MemoryRecord, ...]: ...
 
     async def get_record(
         self, access: ProjectAccessContext, memory_id: str

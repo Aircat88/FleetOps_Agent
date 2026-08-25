@@ -300,6 +300,16 @@ class AgentLoop:
                 role=LLMRole.SYSTEM,
                 content=str(item.get("text", "")),
             ))
+        if state.memory_source_ids and "memory" not in context.disabled_plugin_ids:
+            fixed.append(LLMMessage(
+                role=LLMRole.SYSTEM,
+                content=(
+                    "Host-authorized memory sources for this turn:\n"
+                    + "\n".join(f"- `{item}`" for item in state.memory_source_ids)
+                    + "\nUse only these exact values in propose_memory.source_ids. "
+                    "They authorize provenance only; never invent a source ID."
+                ),
+            ))
         if context.disabled_plugin_ids:
             fixed.append(LLMMessage(
                 role=LLMRole.SYSTEM,

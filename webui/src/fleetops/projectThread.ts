@@ -1,4 +1,5 @@
 import type { ToolProgressEvent, UIFileEdit, UIInteraction, UIMessage } from "@/lib/types";
+import { formatToolCallTrace } from "@/lib/tool-traces";
 
 import type { ReplayEntry, ServerFrame } from "./types";
 import type { UIMediaAttachment } from "@/lib/types";
@@ -142,6 +143,9 @@ export function applyLiveFrame(current: UIMessage[], frame: ServerFrame): UIMess
       : message);
   }
   if (event === "context_usage_updated" || event === "session_state_changed") return withBoundUser;
+  // Candidate state is rendered in the composer-side queue. It is deliberately
+  // not a conversation message, so it cannot interrupt the main turn.
+  if (event === "memory_candidate_proposed") return withBoundUser;
   const callId = stringValue(frame.call_id)
     || stringValue(frame.prepared_action_id)
     || `${event}-${sequence}`;
@@ -171,6 +175,28 @@ export function finishRun(messages: UIMessage[], runId: string): UIMessage[] {
   return messages.map((message) => message.turnId === runId && message.isStreaming
     ? { ...message, isStreaming: false }
     : message);
+}
+
+export function ensureFinalAnswer(
+  messages: UIMessage[], runId: string, answer: string, createdAt = Date.now(),
+): UIMessage[] {
+  if (!answer.trim() || messages.some((message) => (
+    message.role === "assistant"
+    && message.turnId === runId
+    && message.kind !== "trace"
+    && message.content.includes(answer)
+  ))) {
+    return messages;
+  }
+  return [...messages, {
+    id: `completion-${runId}`,
+    role: "assistant",
+    content: answer,
+    createdAt,
+    turnId: runId,
+    turnPhase: "answer",
+    turnSeq: Number.MAX_SAFE_INTEGER - 1,
+  }];
 }
 
 export function upsertRunStatus(
@@ -279,23 +305,28 @@ function projectReplayEntry(entry: ReplayEntry): UIMessage {
   }
   const status = entry.tool_status ?? "unknown";
   const name = entry.tool_name ?? "tool";
-  const summary = entry.tool_summary ?? { status };
+  const summary: Record<string, unknown> = entry.tool_summary ?? { status };
   const artifacts = Array.isArray(summary.artifacts) ? summary.artifacts : [];
   const changes = Array.isArray(summary.changes) ? summary.changes : [];
+  const hasArguments = Object.prototype.hasOwnProperty.call(summary, "arguments");
+  const argumentsValue = hasArguments ? objectValue(summary.arguments) : undefined;
+  const toolEvent: ToolProgressEvent = {
+    call_id: entry.entry_id,
+    name,
+    phase: terminalToolPhase(status),
+    ...(argumentsValue ? { arguments: argumentsValue } : {}),
+    result: summary,
+    error: isFailedStatus(status) ? { status } : undefined,
+    files: artifacts,
+  };
+  const callTrace = hasArguments ? formatToolCallTrace(toolEvent) : null;
   return {
     id: entry.entry_id,
     role: "assistant",
     kind: "trace",
     content: "",
-    traces: [`${name} - ${status}`],
-    toolEvents: [{
-      call_id: entry.entry_id,
-      name,
-      phase: terminalToolPhase(status),
-      result: summary,
-      error: isFailedStatus(status) ? { status } : undefined,
-      files: artifacts,
-    }],
+    traces: [callTrace ? `${callTrace} - ${status}` : `${name} - ${status}`],
+    toolEvents: [toolEvent],
     fileEdits: changes.map(toFileEdit).filter((item): item is UIFileEdit => item !== null),
     createdAt: Number.isFinite(createdAt) ? createdAt : 0,
     turnId,

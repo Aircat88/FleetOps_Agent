@@ -14,6 +14,32 @@ afterEach(() => {
 });
 
 describe("ThreadMessages", () => {
+  it("does not render a pending memory candidate inside the conversation", () => {
+    render(
+      <ThreadMessages
+        messages={[{
+          id: "memory-candidate-1",
+          role: "system",
+          kind: "memory_candidate",
+          content: "用户姓名",
+          createdAt: 1,
+          memoryCandidate: {
+            candidateId: "candidate-1",
+            title: "用户姓名",
+            status: "pending",
+            content: "用户叫李瑞",
+            kind: "user_preference",
+            scope: "actor_private",
+          },
+        }]}
+        isStreaming={false}
+      />,
+    );
+
+    expect(screen.queryByText("用户叫李瑞")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+  });
+
   it("groups consecutive reasoning and tool rows into one timeline before the answer", () => {
     const messages: UIMessage[] = [
       {

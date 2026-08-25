@@ -1,14 +1,14 @@
 # FleetOps Agent 产品与开发纲领
 
-> 文档状态：Phase 8.3 完成后的当前产品基线
+> 文档状态：Phase 9.1B 记忆模块闭环后的当前产品基线
 >
-> 产品阶段：Phase 8.3 文件上传闭环与模型输入修复（已完成）
+> 产品阶段：Phase 9.1B 可插拔记忆模块（已审批闭环）
 >
-> 当前里程碑：Phase 0～8.3 已完成；Phase 7 WebUI、Phase 8.1 Skill、Phase 8.2 附件导入和 Phase 8.3 模型输入/取消闭环均已交付。
+> 当前里程碑：Phase 0～9.1B 已完成；Phase 9.1B 已交付受权长期记忆、候选确认、异步审查、检索与管理面。
 >
-> 最近更新：2026-08-22
+> 最近更新：2026-08-25
 
-> 阶段完成注释：Phase 7、Phase 7.1、Phase 7.2、Phase 8.1、Phase 8.1.1、Phase 8.2 和 Phase 8.3 均以“实现、持久化事实、验收测试和运行边界闭合”为完成标准。文档中保留的“未实现/unsupported/基线问题”仅表示产品明确不支持的能力或历史审计证据，不表示当前阶段尚未完成。
+> 阶段完成注释：Phase 7、Phase 7.1、Phase 7.2、Phase 8.1、Phase 8.1.1、Phase 8.2、Phase 8.3 和 Phase 9.1B 均以“实现、持久化事实、验收测试和运行边界闭合”为完成标准。文档中保留的“未实现/unsupported/基线问题”仅表示产品明确不支持的能力或历史审计证据，不表示当前阶段尚未完成。
 >
 > 文档作用：统一产品定位、Agent 范式、系统边界、开发优先级和验收标准。实现如与本文冲突，应先更新本文并说明原因。
 
@@ -421,7 +421,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图与文档索引
 
-Phase 0～8.3 已完成；当前产品基线已覆盖 WebUI、Skill 能力层、附件导入和附件到模型输入的闭环。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
+Phase 0～9.1B 已完成；当前产品基线已覆盖 WebUI、Skill 能力层、附件导入、附件到模型输入，以及可插拔长期记忆的闭环。Memory 候选创建不等于外部写能力或正式事实写入：它受来源授权和审计约束，正式记录仍须用户确认。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
 
 ### 9.1 新任务阅读规则
 
@@ -448,6 +448,7 @@ Phase 0～8.3 已完成；当前产品基线已覆盖 WebUI、Skill 能力层、
 | Phase 8.1 Skill 专业能力层（已完成） | [Phase 8.1 Skill 指南](../具体设计文档/Phase%208%20专业能力与知识层/PHASE8_1_SKILL_CAPABILITY_DEVELOPMENT_GUIDE.md)、[Phase 8.1.1 Session 连续性](../具体设计文档/Phase%208%20专业能力与知识层/PHASE8_1_1_SESSION_CONTINUITY_AND_SKILL_RUNTIME_COMPATIBILITY_DEVELOPMENT_GUIDE.md) | ZIP 安全导入、应用数据存储、启用范围、Run Skill snapshot、read_skill、历史 Session 连续对话和当前 Runtime 兼容 |
 | Phase 8.2 附件导入系统（已完成） | [Phase 8.2 附件导入指南](../具体设计文档/Phase%208%20专业能力与知识层/PHASE8_2_ATTACHMENT_IMPORT_SYSTEM_DEVELOPMENT_GUIDE.md) | 桌面/浏览器受管上传、AttachmentRef、MIME/大小/TTL/认领、预览下载、blob 去重和清理 |
 | Phase 8.3 附件上传闭环与模型输入修复（已完成） | [Phase 8.3 闭环指南](../具体设计文档/Phase%208%20专业能力与知识层/PHASE8_3_ATTACHMENT_UPLOAD_CLOSURE_DEVELOPMENT_GUIDE.md) | Resolver、LLM content parts、模型能力、Provider lowering、文本/PDF/Office 准备、原子取消、Electron 路径隔离和真实验证 |
+| Phase 9.1B 可插拔记忆模块（已审批闭环） | [Phase 9.1 记忆与 RAG 指南](../具体设计文档/Phase%209%20记忆与RAG/PHASE9_1_MEMORY_AND_RAG_DISCUSSION_CONSENSUS.md#b213-审批闭环记录2026-08-25) | ContextBudget/恢复、插件扩展点、独立 Memory Store、受权来源、候选确认、Hybrid 召回、Review、索引重建、Memory Center 与活动回放；候选不是外部写授权，正式记录必须用户确认 |
 
 跨阶段文档只存放在首要责任阶段，其他阶段通过章节链接复用，不复制文件。阶段评审记录与其评审对象归档在同一目录。
 
@@ -471,6 +472,7 @@ Phase 0～8.3 已完成；当前产品基线已覆盖 WebUI、Skill 能力层、
 | Phase 8.1 | 已完成 | Skill 安全导入、目录、启用、Run 快照、read_skill 和历史 Session 连续性 |
 | Phase 8.2 | 已完成 | 附件受管导入、持久化认领、预览下载、TTL、去重和清理 |
 | Phase 8.3 | 已完成 | 附件 Resolver 到模型输入、Provider lowering、文档准备、原子取消、桌面隔离与验收闭环 |
+| Phase 9.1B | 已审批闭环 | 可插拔长期记忆：来源授权、候选确认、确认记录、Hybrid 召回、Review、索引与产品管理面；候选创建不授予外部写能力，正式记忆仍需用户确认 |
 
 ### 9.3 Phase 3 收口记录（2026-07-27）
 

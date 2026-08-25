@@ -614,6 +614,7 @@ class PersistentFleetOpsSessionService:
                 continue
             summary: dict[str, object] = {
                 "effect_kind": call.effect_kind,
+                "arguments": _redact_json(dict(call.arguments), self._redactor),
                 "artifact_ids": list(call.artifact_ids),
                 "changes": changes_by_call.get(call.source_call_id, []),
                 "verifications": facts_by_call.get(call.source_call_id, []),

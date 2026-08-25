@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { appendMemoryActivityCard, appendMemoryReviewCard, applyLiveFrame, projectReplay } from "@/fleetops/projectThread";
+import { appendMemoryActivityCard, appendMemoryReviewCard, applyLiveFrame, ensureFinalAnswer, projectReplay } from "@/fleetops/projectThread";
 import type { ReplayEntry } from "@/fleetops/types";
 
 describe("FleetOps UIMessage projection", () => {
+  it("adds the authoritative completion answer only when streaming did not show it", () => {
+    const missing = ensureFinalAnswer([], "run-one", "Final answer", 1);
+    expect(missing).toMatchObject([{ id: "completion-run-one", content: "Final answer" }]);
+    expect(ensureFinalAnswer(missing, "run-one", "Final answer", 2)).toBe(missing);
+  });
+
   it("projects replay in canonical sequence with tools in the same timeline", () => {
     const entries: ReplayEntry[] = [
       replay({ entry_id: "answer", sequence: 3, kind: "assistant", content: "done" }),
@@ -65,6 +71,29 @@ describe("FleetOps UIMessage projection", () => {
 
     expect(completed).toHaveLength(1);
     expect(completed[0].traces).toEqual(["Memory review - completed (2 candidates)"]);
+  });
+
+  it("keeps a proposed memory candidate out of the conversation timeline", () => {
+    const messages = applyLiveFrame([], {
+      type: "activity", event: "memory_candidate_proposed", session_id: "session-one",
+      run_id: "run-one", sequence: 4, candidate_id: "candidate-1", title: "用户姓名", status: "pending",
+    });
+
+    expect(messages).toEqual([]);
+  });
+
+  it("rehydrates a durable candidate activity as a compact trace", () => {
+    const messages = appendMemoryActivityCard([], {
+      type: "activity", event: "memory_activity", activity_id: "activity-1", kind: "candidate_confirmed",
+      candidate_id: "candidate-1", title: "用户姓名", status: "active", created_at: "2026-08-20T12:00:00Z",
+      candidate: { candidate_id: "candidate-1", title: "用户姓名", status: "confirmed", content: "用户叫李瑞" },
+    });
+
+    expect(messages).toMatchObject([{
+      id: "memory-activity-activity-1",
+      kind: "trace",
+      traces: ["Memory candidate_confirmed - 用户姓名 (active)"],
+    }]);
   });
 
   it("replays a durable memory mutation once by activity identity", () => {

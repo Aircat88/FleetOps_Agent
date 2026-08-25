@@ -163,7 +163,7 @@ class AgentABC(ABC):
 
 该基线由 unit、contract、e2e 与 Import Linter 门禁共同约束；最终证据为 `263 passed, 5 skipped` 和 `2 kept, 0 broken`。新增能力必须扩展这些权威对象或窄端口，不得重新引入内存 Session、Tool attempt、Evidence 双写或具体 Tool 名称路由。
 
-## 7. Phase 6～8.3 已完成状态
+## 7. Phase 6～9.1B 已完成状态
 
 截至 2026-08-20，Phase 6 的单一 Agent Loop、PreparedAction、结构化失败、恢复投影、Completion Gate 和通用能力边界修正均按阶段范围完成，**Phase 6 标记为已完成**。Phase 6 机制方案见 [Phase 6 通用智能工作流与复杂任务执行开发指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_GENERAL_AGENT_REASONING_AND_EXECUTION_GUIDE.md)，能力边界修正见 [Phase 6.2 通用能力边界与 Tool 治理修正开发指南](../具体设计文档/Phase%206%20通用智能工作流与复杂任务能力/PHASE6_2_GENERALIZED_CAPABILITY_BOUNDARIES_AND_TOOL_GOVERNANCE_GUIDE.md)。以下合同作为已完成基线，Phase 7 及后续阶段不得破坏：
 
@@ -180,7 +180,7 @@ class AgentABC(ABC):
 11. **Store 是恢复事实，Agent State 是投影。** unresolved call、PreparedAction、Interaction、authorization 和验证事实从持久 Store 确定性投影，不在 Node 或 LLM 摘要中维护第二份权威状态。
 12. **替换批次必须同步删除旧路径。** 只新增 adapter、Prompt 或兼容分支不算完成；每批必须有删除清单、迁移门禁和动态合成 Tool 的零核心改动测试。
 
-Phase 6 已解决同一 Session 中先创建文件、再编辑文件时的 TaskPlan revision 冲突及其控制流根因；Phase 6.2 已删除场景切片、恢复受治理通用本机执行、按调用事实分类效果、修正 Prompt 与 Tool 装配边界，并以跨语言/未预先命名对象的同路径验收确认新增问题类别不需要新增生产代码。Phase 7～8.3 随后完成了 WebUI/Electron 交付、Skill 能力层、附件导入、附件到模型输入的 Resolver/Provider lowering、原子取消和文档准备闭环。Phase 0～8.3 当前均为**已完成**；后续工作只能在不破坏这些事实源和安全边界的前提下作为维护或新阶段提出。
+Phase 6 已解决同一 Session 中先创建文件、再编辑文件时的 TaskPlan revision 冲突及其控制流根因；Phase 6.2 已删除场景切片、恢复受治理通用本机执行、按调用事实分类效果、修正 Prompt 与 Tool 装配边界，并以跨语言/未预先命名对象的同路径验收确认新增问题类别不需要新增生产代码。Phase 7～8.3 随后完成了 WebUI/Electron 交付、Skill 能力层、附件导入、附件到模型输入的 Resolver/Provider lowering、原子取消和文档准备闭环。Phase 9.1B 随后完成了独立记忆模块、受权来源、候选确认、持久化活动、异步审查、可重建检索与产品管理面；待确认候选是内部状态，不是外部写授权，正式记录仍只能由用户确认。Phase 0～9.1B 当前均为**已完成**；后续工作只能在不破坏这些事实源和安全边界的前提下作为维护或新阶段提出。
 
 ## 8. Phase 8 专业能力与知识层原则
 

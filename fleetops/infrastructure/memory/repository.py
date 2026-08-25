@@ -231,6 +231,40 @@ class SQLiteMemoryRepository:
         finally:
             conn.close()
 
+    async def list_actor_candidates(self, actor_id: str) -> tuple[MemoryCandidate, ...]:
+        return await asyncio.to_thread(self._list_actor_candidates, actor_id)
+
+    def _list_actor_candidates(self, actor_id: str) -> tuple[MemoryCandidate, ...]:
+        conn = self._storage.connect()
+        try:
+            rows = conn.execute(
+                "SELECT candidate_id FROM memory_candidates WHERE actor_id=? ORDER BY updated_at DESC",
+                (actor_id,),
+            ).fetchall()
+            return tuple(self._candidate(conn, str(row["candidate_id"])) for row in rows)
+        finally:
+            conn.close()
+
+    async def candidate_origin(self, actor_id: str, candidate_id: str) -> tuple[str, str] | None:
+        return await asyncio.to_thread(self._candidate_origin, actor_id, candidate_id)
+
+    def _candidate_origin(self, actor_id: str, candidate_id: str) -> tuple[str, str] | None:
+        """Recover the original project session for actor-private pending candidates."""
+
+        conn = self._storage.connect()
+        try:
+            row = conn.execute(
+                "SELECT project_id,session_id FROM memory_activity "
+                "WHERE actor_id=? AND candidate_id=? AND kind=? "
+                "ORDER BY created_at ASC LIMIT 1",
+                (actor_id, candidate_id, MemoryActivityKind.CANDIDATE_PROPOSED.value),
+            ).fetchone()
+            if row is None:
+                return None
+            return str(row["project_id"]), str(row["session_id"])
+        finally:
+            conn.close()
+
     async def update_candidate(self, access: ProjectAccessContext, candidate_id: str, update: CandidateUpdate) -> MemoryCandidate:
         return await asyncio.to_thread(self._update_candidate, access, candidate_id, update)
 
@@ -398,6 +432,20 @@ class SQLiteMemoryRepository:
         conn = self._storage.connect()
         try:
             rows = conn.execute("SELECT * FROM memory_records WHERE actor_id=? AND (scope='actor_private' OR project_id=?) ORDER BY updated_at DESC", (access.actor_id, access.project_id)).fetchall()
+            return tuple(self._record(conn, str(row["memory_id"])) for row in rows)
+        finally:
+            conn.close()
+
+    async def list_actor_records(self, actor_id: str) -> tuple[MemoryRecord, ...]:
+        return await asyncio.to_thread(self._list_actor_records, actor_id)
+
+    def _list_actor_records(self, actor_id: str) -> tuple[MemoryRecord, ...]:
+        conn = self._storage.connect()
+        try:
+            rows = conn.execute(
+                "SELECT memory_id FROM memory_records WHERE actor_id=? ORDER BY updated_at DESC",
+                (actor_id,),
+            ).fetchall()
             return tuple(self._record(conn, str(row["memory_id"])) for row in rows)
         finally:
             conn.close()

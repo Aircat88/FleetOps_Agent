@@ -13,6 +13,7 @@ class FleetOpsAgentState(BaseModel):
     query: str
     environment_id: str
     messages: tuple[LLMMessage, ...]
+    memory_source_ids: tuple[str, ...] = ()
     pending_tool_calls: tuple[LLMToolCall, ...] = ()
     capability_observations: tuple[CapabilityObservation, ...] = ()
     evidence_refs: tuple[str, ...] = ()

@@ -118,6 +118,8 @@ export function ThreadMessages({
                   interaction={unit.message.interaction}
                   onReply={unit.message.interaction.status === "pending" ? onInteractionReply : undefined}
                 />
+              ) : unit.message.kind === "memory_candidate" ? (
+                null
               ) : unit.message.kind === "status" ? (
                 <RunStatusRow message={unit.message} />
               ) : (

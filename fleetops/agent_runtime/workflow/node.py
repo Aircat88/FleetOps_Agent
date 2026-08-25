@@ -177,6 +177,8 @@ class NodeContext:
         stream = self._llm.stream(request)
         collector = LLMStreamCollector()
         streamed_content = False
+        reasoning_chunks: list[str] = []
+        reasoning_outcome = "interrupted"
         tool_names: dict[str, str] = {}
         presentation_fields = {
             spec.name: spec.presentation_text_field
@@ -197,6 +199,8 @@ class NodeContext:
                         )
                     elif event.type is LLMStreamEventType.REASONING_DELTA:
                         streamed_content = True
+                        assert event.text is not None
+                        reasoning_chunks.append(event.text)
                         await self.run.events.emit(
                             RuntimeEventType.LLM_REASONING_DELTA,
                             {"block_id": event.block_id, "text": event.text},
@@ -239,15 +243,34 @@ class NodeContext:
                                 "tool_name": tool_names.get(event.call_id or ""),
                             },
                         )
+            reasoning_outcome = "completed"
             return collector.finish(), streamed_content
+        except TimeoutError:
+            reasoning_outcome = "timeout"
+            raise
         except LLMCallError as exc:
+            reasoning_outcome = exc.info.category.value
             if streamed_content:
                 setattr(exc, "streamed_content", True)
             raise
         finally:
-            close = getattr(stream, "aclose", None)
-            if close is not None:
-                await close()
+            try:
+                if reasoning_chunks:
+                    reasoning = "".join(reasoning_chunks)
+                    await self.run.events.emit(
+                        RuntimeEventType.LLM_REASONING_SUMMARY,
+                        {
+                            "text": reasoning,
+                            "delta_count": len(reasoning_chunks),
+                            "character_count": len(reasoning),
+                            "utf8_byte_count": len(reasoning.encode("utf-8")),
+                            "outcome": reasoning_outcome,
+                        },
+                    )
+            finally:
+                close = getattr(stream, "aclose", None)
+                if close is not None:
+                    await close()
 
     async def _wait_for_retry(self, delay: float) -> None:
         run = self.run

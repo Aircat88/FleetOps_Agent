@@ -13,6 +13,7 @@ import { ArrowDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { PromptRail } from "@/components/thread/PromptRail";
+import { MemoryCandidateStack } from "@/components/thread/MemoryCandidateStack";
 import { ThreadMessages } from "@/components/thread/ThreadMessages";
 import { isAgentActivityMember } from "@/components/thread/AgentActivityCluster";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ import {
 } from "@/components/thread/promptNavigation";
 import { cn } from "@/lib/utils";
 import type { CliAppInfo, McpPresetInfo, SlashCommand, UIMessage } from "@/lib/types";
+import type { MemoryCandidate } from "@/fleetops/types";
 
 export interface ThreadViewportHandle {
   jumpToUserPrompt: (promptId: string) => void;
@@ -47,6 +49,12 @@ interface ThreadViewportProps {
   userMessageOffset?: number;
   onLoadOlder?: () => Promise<void> | void;
   onInteractionReply?: (response: Record<string, unknown>) => void;
+  memoryCandidates?: MemoryCandidate[];
+  onMemoryCandidateDecision?: (candidateId: string, decision: "confirm" | "reject") => Promise<void> | void;
+  onMemoryCandidateUpdate?: (
+    candidateId: string,
+    body: Pick<MemoryCandidate, "title" | "content" | "applicable_conditions" | "scope">,
+  ) => Promise<void> | void;
   onOpenFilePreview?: (path: string) => void;
   onForkFromMessage?: (beforeUserIndex: number) => void;
 }
@@ -120,6 +128,9 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
   userMessageOffset = 0,
   onLoadOlder,
   onInteractionReply,
+  memoryCandidates = [],
+  onMemoryCandidateDecision,
+  onMemoryCandidateUpdate,
   onOpenFilePreview,
   onForkFromMessage,
 }, ref) {
@@ -545,6 +556,11 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
               className="sticky bottom-0 z-10 bg-background"
             >
               <div className="px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-4">
+                <MemoryCandidateStack
+                  candidates={memoryCandidates}
+                  onDecision={onMemoryCandidateDecision}
+                  onUpdate={onMemoryCandidateUpdate}
+                />
                 {composer}
               </div>
             </div>
@@ -556,7 +572,14 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
                 <div className="flex justify-center sm:absolute sm:inset-x-0 sm:bottom-[calc(100%+1.5rem)]">
                   {emptyState}
                 </div>
-                <div className="w-full">{composer}</div>
+                <div className="w-full">
+                  <MemoryCandidateStack
+                    candidates={memoryCandidates}
+                    onDecision={onMemoryCandidateDecision}
+                    onUpdate={onMemoryCandidateUpdate}
+                  />
+                  {composer}
+                </div>
               </div>
             </div>
           </div>

@@ -111,6 +111,15 @@ class PersistentRunCoordinator:
         ):
             raise RuntimeError("Session already has an active Run or its revision is stale")
         claimed = await self._store.get_session(session.session_id)
+        memory_source_ids = (
+            (f"session-message:{trigger.message_id}",)
+            if (
+                trigger is not None
+                and "propose_memory" in spec.tool_names
+                and not query.startswith("/no-memory")
+            )
+            else ()
+        )
         try:
             if claimed is None:
                 raise RuntimeError("Claimed Session could not be reloaded")
@@ -148,7 +157,8 @@ class PersistentRunCoordinator:
             if interaction is not None:
                 state = FleetOpsAgentState(
                     query=query, environment_id=session.environment_id,
-                    messages=history, workspace_root=session.workspace_root,
+                    messages=history, memory_source_ids=memory_source_ids,
+                    workspace_root=session.workspace_root,
                 )
                 outcome = await self._agent.resume_interaction(state, interaction, context)
             elif not existing and history:
@@ -157,13 +167,15 @@ class PersistentRunCoordinator:
                 # the same user text a second time.
                 state = FleetOpsAgentState(
                     query=query, environment_id=session.environment_id,
-                    messages=history, workspace_root=session.workspace_root,
+                    messages=history, memory_source_ids=memory_source_ids,
+                    workspace_root=session.workspace_root,
                 )
                 outcome = await self._agent._run_state(state, context)
             elif history:
                 state = FleetOpsAgentState(
                     query=query, environment_id=session.environment_id,
-                    messages=history, workspace_root=session.workspace_root,
+                    messages=history, memory_source_ids=memory_source_ids,
+                    workspace_root=session.workspace_root,
                 )
                 outcome = await self._agent.continue_turn(state, query, context)
             else:

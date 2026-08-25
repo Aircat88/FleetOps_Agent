@@ -14,7 +14,7 @@ from fleetops.tools.core.types import (
     ToolConvergenceGroup, ToolDefinition, ToolEffectKind, ToolExecutionContext,
     ToolHandlerOutput, ToolPrepareContext, ToolProgressKind, ToolRisk, ToolStatus, ToolTargetKind,
     ToolErrorCategory, ToolErrorInfo, RetryPolicy, RepairOwner,
-    ToolVerification,
+    ToolVerification, PreparedOperation,
 )
 from fleetops.application.services.verification_service import VerificationContract
 
@@ -156,6 +156,17 @@ class ProposeMemoryTool(FleetOpsTool):
 
     def get_definition(self) -> ToolDefinition:
         return ToolDefinition(name=self.name, description=self.description, input_model=self.input_model, output_model=self.output_model, read_only=False, concurrency_safe=False, exclusive=True, idempotent=False, risk=ToolRisk.LOW, timeout_seconds=5, effect_kind=ToolEffectKind.WRITE, progress_kind=ToolProgressKind.INVESTIGATION, convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.NONE, operation_family="memory.propose", scope_description="create a pending candidate for user approval", authority_owner="memory_service", verification_factory=_proposal_verification)
+
+    async def prepare(
+        self, request: BaseModel, context: ToolPrepareContext
+    ) -> PreparedOperation:
+        operation = await super().prepare(request, context)
+        assert isinstance(operation, PreparedOperation)
+        return operation.model_copy(update={
+            "effect": operation.effect.model_copy(
+                update={"external_side_effect": False}
+            )
+        })
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
         try:

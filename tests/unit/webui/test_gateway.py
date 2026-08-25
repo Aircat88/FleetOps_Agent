@@ -45,9 +45,9 @@ def _settings(tmp_path) -> FleetOpsSettings:
     )
 
 
-def _completion(answer: str) -> LLMResponse:
+def _completion(answer: str, *, emit_text: bool = True) -> LLMResponse:
     return LLMResponse(
-        text=answer,
+        text=answer if emit_text else None,
         tool_calls=(
             LLMToolCall(
                 id="complete-1",
@@ -240,7 +240,7 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
     hub = SessionEventHub()
     application = build_fleetops_application(
         FakeLLM(
-            (_completion("FleetOps is ready."),),
+            (_completion("FleetOps is ready.", emit_text=False),),
             model_id="fake-model",
             capabilities=ModelCapabilities(True, False, True, 128_000),
         ),
@@ -291,7 +291,10 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
                 frame = socket.receive_json()
                 assert frame["type"] != "error", frame
                 frames.append(frame)
-            assert any(item["type"] == "delta" for item in frames)
+            assert any(
+                item["type"] == "delta" and item.get("text") == "FleetOps is ready."
+                for item in frames
+            )
 
         thread = client.get(
             f"/api/sessions/{session['session_id']}/webui-thread", headers=headers
@@ -647,6 +650,7 @@ def test_websocket_approval_uses_prepared_action_and_resumes(tmp_path) -> None:
         assert prepared["risk"] == "medium"
         assert prepared["preview"]["summary"]
         completed_tool = next(item for item in thread["messages"] if item["kind"] == "tool")
+        assert completed_tool["tool_summary"]["arguments"]["path"] == "approved.txt"
         assert completed_tool["tool_summary"]["changes"]
         assert completed_tool["tool_summary"]["artifacts"]
         artifact_url = completed_tool["tool_summary"]["artifacts"][0]["url"]
@@ -909,6 +913,60 @@ def test_memory_mutations_are_replayable_as_durable_thread_activity(tmp_path) ->
         ("candidate_proposed", "Queue policy"),
         ("candidate_confirmed", "Queue policy"),
     ]
+
+
+def test_memory_overview_and_private_candidate_mutation_need_no_open_project(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        project_id = _create_project(client, bootstrap["token"])
+        created = client.post(
+            f"/api/projects/{project_id}/sessions", headers={**headers, "Idempotency-Key": "overview-session"},
+            json={"mode": "approval_required"},
+        )
+        assert created.status_code == 201, created.text
+        session_id = created.json()["session_id"]
+        imported = client.post(
+            f"/api/memories/import?project_id={project_id}&session_id={session_id}",
+            headers={**headers, "Idempotency-Key": "overview-import"},
+            json={"records": [{
+                "memory_id": "private-overview", "active_revision_id": "private-overview-rev",
+                "kind": "user_preference", "title": "称呼", "content": "称呼用户为李瑞",
+                "scope": "actor_private",
+                "sources": [{"source_kind": "session_message", "citation": "source-1"}],
+            }]},
+        )
+        assert imported.status_code == 201, imported.text
+        candidate = imported.json()["candidates"][0]
+
+        overview = client.get("/api/memory-overview", headers=headers)
+        assert overview.status_code == 200, overview.text
+        assert overview.json()["memories"] == []
+        assert overview.json()["candidates"][0]["candidate_id"] == candidate["candidate_id"]
+        assert overview.json()["candidates"][0]["scope"] == "actor_private"
+
+        confirmed = client.post(
+            f"/api/memory-candidates/{candidate['candidate_id']}/confirm",
+            headers={**headers, "Idempotency-Key": "overview-confirm"},
+            json={
+                "expected_revision": candidate["revision"],
+                "content_hash": candidate["content_hash"],
+                "scope_kind": "actor_private",
+            },
+        )
+        assert confirmed.status_code == 201, confirmed.text
+
+        refreshed = client.get("/api/memory-overview", headers=headers)
+
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["candidates"][0]["status"] == "confirmed"
+    assert refreshed.json()["memories"][0]["scope"] == "actor_private"
 
 
 def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:

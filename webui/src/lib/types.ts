@@ -2,7 +2,7 @@ export type Role = "user" | "assistant" | "tool" | "system";
 
 /** "trace" rows are intermediate agent breadcrumbs (tool-call hints,
  * progress pings) that should not be rendered as conversational replies. */
-export type MessageKind = "message" | "trace" | "interaction" | "status";
+export type MessageKind = "message" | "trace" | "interaction" | "memory_candidate" | "status";
 
 export type UITurnPhase = "user" | "reasoning" | "activity" | "interaction" | "answer" | "complete";
 
@@ -18,6 +18,17 @@ export interface UIInteraction {
   preparedActionHash?: string | null;
   preparedAction?: Record<string, unknown> | null;
   expiresAt?: string | null;
+}
+
+export interface UIMemoryCandidate {
+  candidateId: string;
+  title: string;
+  status: "pending" | "confirmed" | "rejected" | "expired";
+  kind?: string;
+  scope?: "project" | "actor_private";
+  content?: string;
+  applicableConditions?: string;
+  reason?: string;
 }
 
 /** One image attached to a UIMessage.
@@ -66,6 +77,7 @@ export interface UIMessage {
   /** Activity rows created during the same agent phase share one collapsible block. */
   activitySegmentId?: string;
   interaction?: UIInteraction;
+  memoryCandidate?: UIMemoryCandidate;
   runStatus?: string;
   /** User turn: optimistic blob URLs for preview. Replay: placeholder chips. */
   images?: UIImage[];

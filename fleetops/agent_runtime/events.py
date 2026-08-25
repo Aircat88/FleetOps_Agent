@@ -42,6 +42,7 @@ class RuntimeEventType(StrEnum):
     LLM_TEXT_DELTA = "llm_text_delta"
     LLM_REASONING_DELTA = "llm_reasoning_delta"
     LLM_REASONING_END = "llm_reasoning_end"
+    LLM_REASONING_SUMMARY = "llm_reasoning_summary"
     LLM_TOOL_INPUT_STARTED = "llm_tool_input_started"
     LLM_TOOL_INPUT_COMPLETED = "llm_tool_input_completed"
     LLM_COMPLETED = "llm_completed"

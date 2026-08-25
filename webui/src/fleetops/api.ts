@@ -114,8 +114,13 @@ export class FleetOpsApi {
     return value.candidates;
   }
 
-  confirmMemoryCandidate(projectId: string, candidate: MemoryCandidate, scope: "project" | "actor_private", sessionId?: string): Promise<{ memory: MemoryRecord }> {
-    const query = new URLSearchParams({ project_id: projectId });
+  memoryOverview(): Promise<{ memories: MemoryRecord[]; candidates: MemoryCandidate[] }> {
+    return this.get("/api/memory-overview");
+  }
+
+  confirmMemoryCandidate(projectId: string | null | undefined, candidate: MemoryCandidate, scope: "project" | "actor_private", sessionId?: string): Promise<{ memory: MemoryRecord }> {
+    const query = new URLSearchParams();
+    if (projectId) query.set("project_id", projectId);
     if (sessionId) query.set("session_id", sessionId);
     return this.get(`/api/memory-candidates/${encodeURIComponent(candidate.candidate_id)}/confirm?${query}`, {
       method: "POST",
@@ -124,16 +129,18 @@ export class FleetOpsApi {
     });
   }
 
-  rejectMemoryCandidate(projectId: string, candidateId: string, sessionId?: string): Promise<{ candidate: MemoryCandidate }> {
-    const query = new URLSearchParams({ project_id: projectId });
+  rejectMemoryCandidate(projectId: string | null | undefined, candidateId: string, sessionId?: string): Promise<{ candidate: MemoryCandidate }> {
+    const query = new URLSearchParams();
+    if (projectId) query.set("project_id", projectId);
     if (sessionId) query.set("session_id", sessionId);
     return this.get(`/api/memory-candidates/${encodeURIComponent(candidateId)}/reject?${query}`, {
       method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ reason: "user_rejected" }),
     });
   }
 
-  updateMemoryCandidate(projectId: string, candidate: MemoryCandidate, body: Pick<MemoryCandidate, "title" | "content" | "applicable_conditions" | "scope"> & { reason?: string }, sessionId?: string): Promise<{ candidate: MemoryCandidate }> {
-    const query = new URLSearchParams({ project_id: projectId });
+  updateMemoryCandidate(projectId: string | null | undefined, candidate: MemoryCandidate, body: Pick<MemoryCandidate, "title" | "content" | "applicable_conditions" | "scope"> & { reason?: string }, sessionId?: string): Promise<{ candidate: MemoryCandidate }> {
+    const query = new URLSearchParams();
+    if (projectId) query.set("project_id", projectId);
     if (sessionId) query.set("session_id", sessionId);
     return this.get(`/api/memory-candidates/${encodeURIComponent(candidate.candidate_id)}?${query}`, {
       method: "PATCH",

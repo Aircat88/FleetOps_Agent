@@ -1,7 +1,7 @@
 # Phase 9.1：可插拔记忆与 RAG 三阶段开发指南
 
-- 状态：架构基线
-- 文档日期：2026-08-23
+- 状态：Phase 9.1B 已审批闭环
+- 文档日期：2026-08-25
 - FleetOps 基线：当前工作区源码与 Phase 8.3 完成状态
 - DeepSeek Harness 参考：`D:\CodexWorkSpace\deepseek-harness-master`，版本 `0.1.1-rc.2`
 
@@ -15,7 +15,7 @@ FleetOps 采用“项目实例 + 通用 Agent 基座 + 可插拔能力模块”�
 |---|---|---|
 | P | 项目实例基线 | 每个用户创建的项目都有独立 `project_id`；同路径项目的会话、Skill 与插件数据逻辑隔离 |
 | A | 最小可插拔能力框架 | 一个仓库内受信模块可以独立装配 Service、Tool、生命周期和版本快照 |
-| B | 记忆模块 | 记忆可独立安装、查询、生成候选并由用户确认，Agent 主循环保持通用 |
+| B | 记忆模块（已审批闭环） | 记忆可独立安装、查询、生成候选并由用户确认，Agent 主循环保持通用 |
 | C | RAG 模块 | 知识可独立导入、检索和引用，检索后端可以替换，Agent 主循环保持通用 |
 
 三个阶段遵守同一条依赖方向：
@@ -1308,7 +1308,7 @@ Recall 报告分别给出 scope violation（必须为 0）、top-3 recall、prec
 
 **[已决 B-D4-A] Memory 统一存放在插件应用数据区。** project 与 actor-private 事实统一使用 `app_data_root/plugins/memory/memory.sqlite`，以可信 `actor_id + project_id` 做 scope-first 强隔离；workspace 零写入，只维护一套 migration、连接池、备份、tombstone 和 FTS。目录复制、Git clone 不迁移记忆；跨项目复用与设备便携统一走显式、受权的 export/import。该结论与“Project 是逻辑身份、目录不是身份”的 P 阶段原则一致。
 
-**当前开工判断：可以开工。** B-D1～B-D4 已全部关闭；阶段 B 的产品行为、核心扩展点、Memory 领域、物理存储、实施批次和验收门禁均已收敛为唯一方案。开发必须按 B0～B6 的依赖和逐批门禁推进，不得以并行 Memory 特例绕过 B1。
+**阶段闭环判断（2026-08-25）：已审批完成。** B-D1～B-D4 和 B0～B5 的实现、权限、持久化、管理面与回归证据已关闭；B6 中原本作为阶段阻塞项的文档、provenance 和验收审查已随本次审批完成。真实模型质量与成本观测转为后续版本的持续发布验证，不再重开 Phase 9.1B；它们不得改变既定 `hybrid` 默认、来源授权、候选确认、purge 或 scope-first 隔离合同。
 
 #### B.2.12 阶段完成门禁
 
@@ -1340,6 +1340,10 @@ Recall 报告分别给出 scope violation（必须为 0）、top-3 recall、prec
 - B 阶段不存在 team/organization scope、团队同步或同仓库自动共享；
 - 主 Agent `MemoryPolicy`、Worker `MemoryReviewPolicy`、ContextContributor 与 Subscriber 的实现版本、hash、预算、附件和触发事件均可在 Run/Job 审计中追溯；
 - B-D1-A、B-D2-A、B-D3-A、B-D4-A 已落实到配置、API、UI 文案和测试，Repository 不存在双实现分叉；
+
+#### B.2.13 审批闭环记录（2026-08-25）
+
+Phase 9.1B 已获批准闭环。交付包括 ContextBudget 与可恢复上下文、通用插件 Contributor/Subscriber 与 outbox、独立 SQLite Memory Store 及可重建索引、来源再授权和 verified experience 的通过事实约束、候选确认/修订/purge 生命周期、Hybrid Hint/selector、异步 Review、Memory Center 与可回放的对话活动。`propose_memory` 仅创建待确认候选，属于受来源授权和审计约束的内部应用状态变更；它不授予文件、Shell、远程服务或正式 MemoryRecord 的写权限。最终答案即使仅由 completion Tool 参数产生，也必须进入持久会话历史并通过产品事件显示，不能出现“已完成但无正文”。
 
 ## C. 开发独立 RAG 模块
 

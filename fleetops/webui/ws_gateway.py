@@ -227,6 +227,11 @@ class WebUIGateway:
                     "session_id": frame.session_id,
                     "run_id": result.run_id,
                     "status": result.run.status,
+                    **(
+                        {"answer": result.response.answer}
+                        if result.response.answer and result.response.answer.strip()
+                        else {}
+                    ),
                 }
             )
             return result
@@ -376,6 +381,11 @@ class WebUIGateway:
                     "session_id": frame.session_id,
                     "run_id": result.run_id,
                     "status": result.run.status,
+                    **(
+                        {"answer": result.response.answer}
+                        if result.response.answer and result.response.answer.strip()
+                        else {}
+                    ),
                 }
             )
             return result
