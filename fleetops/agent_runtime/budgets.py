@@ -60,10 +60,14 @@ class ModelRequestRejected(Exception):
         "authentication": "model_authentication_failed",
     }
 
-    def __init__(self, safe_message: str, *, category: str) -> None:
+    def __init__(
+        self, safe_message: str, *, category: str, provider_code: str | None = None,
+        error_code: str | None = None,
+    ) -> None:
         self.safe_message = safe_message
         self.category = category
-        self.error_code = self._ERROR_CODES.get(category, "model_request_rejected")
+        self.provider_code = provider_code
+        self.error_code = error_code or self._ERROR_CODES.get(category, "model_request_rejected")
         super().__init__(safe_message)
 
 

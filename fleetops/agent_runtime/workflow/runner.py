@@ -99,7 +99,20 @@ class WorkflowRunner:
 
             await run.events.emit(
                 RuntimeEventType.RUN_COMPLETED,
-                {"last_node": last_node},
+                {
+                    "last_node": last_node,
+                    "host_access": (
+                        {
+                            "actor_id": run.actor_id,
+                            "project_id": run.project_access.project_id,
+                            "session_id": run.project_access.session_id,
+                            "environment_id": run.project_access.environment_id,
+                            "workspace_root": run.project_access.workspace_root,
+                            "scope_revision": run.project_access.scope_revision,
+                        }
+                        if run.project_access is not None else None
+                    ),
+                },
             )
             return RunOutcome(
                 status=RunStatus.COMPLETED,

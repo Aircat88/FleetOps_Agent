@@ -138,6 +138,7 @@ class NodeContext:
                         raise ModelRequestRejected(
                             exc.info.safe_message,
                             category=exc.info.category.value,
+                            provider_code=exc.info.provider_code,
                         ) from exc
                     raise ModelRetryExhausted from exc
                 await run.events.emit(

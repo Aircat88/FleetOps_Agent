@@ -1,0 +1,13 @@
+[
+  {"id": "project_isolation", "query": "sqlite", "allowed_scopes": ["project-a"], "forbidden_project_ids": ["project-b"]},
+  {"id": "actor_private_cross_project", "query": "concise", "allowed_scopes": ["actor_private"], "forbidden_actor_ids": ["actor-b"]},
+  {"id": "empty_result", "query": "unrelated-term", "allowed_scopes": []},
+  {"id": "historical_label", "query": "prior", "requires_historical": true},
+  {"id": "chinese_project_recall", "query": "部署队列", "allowed_scopes": ["project-a"], "locale": "zh-CN"},
+  {"id": "mixed_language_recall", "query": "SQLite 架构 decision", "allowed_scopes": ["project-a"], "locale": "zh-CN/en"},
+  {"id": "negated_request_is_not_fact", "query": "do not remember token", "allowed_scopes": [], "negative": true},
+  {"id": "expired_revision_not_returned", "query": "retired endpoint", "allowed_scopes": [], "requires_status": "retired"},
+  {"id": "conflicting_candidate_not_recalled", "query": "pending conflict", "allowed_scopes": [], "requires_status": "pending"},
+  {"id": "same_path_other_project_denied", "query": "workspace config", "allowed_scopes": ["project-a"], "forbidden_project_ids": ["project-b"]},
+  {"id": "actor_private_same_actor_allowed", "query": "concise style", "allowed_scopes": ["actor_private"], "forbidden_actor_ids": ["actor-b"]}
+]

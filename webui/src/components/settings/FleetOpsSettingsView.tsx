@@ -10,6 +10,8 @@ import {
 } from "@/components/settings/SettingsView";
 import { Button } from "@/components/ui/button";
 import { SkillsCatalogSettings } from "@/components/settings/SkillsCatalogSettings";
+import { MemoryCenter } from "@/components/settings/MemoryCenter";
+import type { FleetOpsApi } from "@/fleetops/api";
 import type { FleetOpsCapabilities, FleetOpsProject, FleetOpsSession, SettingsSnapshot } from "@/fleetops/types";
 import { useSkills } from "@/hooks/useSkills";
 
@@ -21,10 +23,12 @@ export function FleetOpsSettingsView({
   session,
   projects,
   capabilities,
+  api,
   theme,
   onToggleTheme,
   onBackToChat,
   onSectionChange,
+  onMemoryMutated,
 }: {
   initialSection?: SettingsSectionKey;
   showSidebar?: boolean;
@@ -33,10 +37,12 @@ export function FleetOpsSettingsView({
   session: FleetOpsSession | null;
   projects: FleetOpsProject[];
   capabilities: FleetOpsCapabilities;
+  api: FleetOpsApi;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onBackToChat: () => void;
   onSectionChange?: (section: SettingsSectionKey) => void;
+  onMemoryMutated?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSectionKey>(initialSection);
   const skills = useSkills(token);
@@ -66,11 +72,13 @@ export function FleetOpsSettingsView({
             settings={settings}
             session={session}
             capabilities={capabilities}
+            api={api}
             skills={skills}
             projects={projects}
             token={token}
             theme={theme}
             onToggleTheme={onToggleTheme}
+            onMemoryMutated={onMemoryMutated}
           />
         </div>
       </main>
@@ -78,7 +86,7 @@ export function FleetOpsSettingsView({
   );
 }
 
-function SettingsBody({ section, settings, session, capabilities, skills, projects, token, theme, onToggleTheme }: {
+function SettingsBody({ section, settings, session, capabilities, skills, projects, token, theme, onToggleTheme, api, onMemoryMutated }: {
   section: SettingsSectionKey;
   settings: SettingsSnapshot | null;
   session: FleetOpsSession | null;
@@ -88,6 +96,8 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
   token: string;
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  api: FleetOpsApi;
+  onMemoryMutated?: () => void;
 }) {
   if (section === "overview") {
     return <div className="space-y-6">
@@ -146,6 +156,9 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
   if (section === "skills") {
     return <SkillsCatalogSettings skills={skills} token={token} projects={projects} />;
   }
+  if (section === "memory") {
+    return <MemoryCenter api={api} projectId={session?.project_id ?? null} sessionId={session?.session_id} projects={projects} onMutation={onMemoryMutated} />;
+  }
   const supported = section === "browser" ? false
     : section === "voice" ? capabilities.voice_transcription
       : section === "image" ? false
@@ -179,7 +192,7 @@ function ReadOnly({ title, value }: { title: string; value: unknown }) {
 function sectionTitle(section: SettingsSectionKey): string {
   return {
     overview: "Overview", appearance: "Appearance", models: "Models", image: "Image",
-    voice: "Voice", browser: "Web", channels: "Channels", apps: "Apps",
+    voice: "Voice", browser: "Web", channels: "Channels", apps: "Apps", memory: "Memory",
     automations: "Automations", skills: "Skills", runtime: "System", advanced: "Security",
   }[section];
 }

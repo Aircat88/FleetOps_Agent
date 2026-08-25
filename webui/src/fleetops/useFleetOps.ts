@@ -6,6 +6,8 @@ import type { SendAttachment } from "./attachments";
 import { FleetOpsApi } from "./api";
 import {
   appendOptimisticUser,
+  appendMemoryReviewCard,
+  appendMemoryActivityCard,
   applyLiveFrame,
   finishRun,
   prependReplay,
@@ -121,7 +123,35 @@ export function useFleetOps() {
 
   const reconcileThread = useCallback(async (sessionId: string) => {
     try {
-      replaceThread(await api.thread(sessionId));
+      const snapshot = await api.thread(sessionId);
+      replaceThread(snapshot);
+      const projectId = snapshot.session.project_id;
+      if (projectId) {
+        try {
+          const [reviews, activity] = await Promise.all([
+            api.memoryReviews(projectId, sessionId), api.memoryActivity(projectId, sessionId),
+          ]);
+          setViews((current) => updateView(current, sessionId, (view) => ({
+            ...view,
+            messages: activity.activities.reduce(
+              (messages, item) => appendMemoryActivityCard(messages, {
+                type: "activity", event: "memory_activity", ...item,
+              } as ServerFrame),
+              reviews.jobs.reduce(
+              (messages, job) => appendMemoryReviewCard(messages, {
+                type: "activity", event: "memory_review", ...job,
+              } as ServerFrame),
+              view.messages,
+            ),
+            ),
+          })));
+          if (reviews.jobs.some((job) => ["pending", "running", "retry"].includes(job.status))) {
+            window.setTimeout(() => void reconcileThread(sessionId), 1_000);
+          }
+        } catch {
+          // Memory can be disabled independently of the session timeline.
+        }
+      }
     } catch (reason) {
       if (sessionId === activeIdRef.current) setError(errorMessage(reason, "无法刷新 Session 事实"));
     }
@@ -170,6 +200,7 @@ export function useFleetOps() {
       const snapshot = frame as unknown as ThreadSnapshot & ServerFrame;
       setActiveId(snapshot.session.session_id);
       replaceThread(snapshot);
+      void reconcileThread(snapshot.session.session_id);
       const pending = pendingMessageRef.current;
       if (pending && socketRef.current?.readyState === WebSocket.OPEN) {
         pendingMessageRef.current = null;
@@ -211,6 +242,12 @@ export function useFleetOps() {
     if (frame.type === "command_result") {
       if (!sessionId || sessionId === activeIdRef.current) {
         setNotice(typeof frame.message === "string" ? frame.message : "命令已完成。");
+      }
+      if (frame.command === "/remember" && sessionId && sessionId === activeIdRef.current) {
+        setViews((current) => updateView(current, sessionId, (view) => ({
+          ...view, messages: appendMemoryReviewCard(view.messages, frame),
+        })));
+        window.setTimeout(() => void reconcileThread(sessionId), 750);
       }
       return;
     }
@@ -670,11 +707,12 @@ export function useFleetOps() {
   const activeSession = sessions.find((item) => item.session_id === activeId) ?? null;
   const activeView = activeId ? views[activeId] ?? EMPTY_VIEW : EMPTY_VIEW;
   return {
+    api,
     connection, bootstrap, capabilities: bootstrap?.capabilities ?? DEFAULT_CAPABILITIES,
     commands, sessions, projects, activeSession, ...activeView, error, notice, workspaces, settings,
     draftProjectSelection, creatingSession,
     preferredModelId, selectModel,
-    newChat, attach, submit, cancel, compact, reply, setScope, setDraftProject, loadOlder, closeSession, loadSessionInfo, loadRunSkills, renameProject, setProjectArchived, deleteProject,
+    newChat, attach, submit, cancel, compact, reply, setScope, setDraftProject, loadOlder, closeSession, loadSessionInfo, loadRunSkills, refreshThread: reconcileThread, renameProject, setProjectArchived, deleteProject,
     clearError: () => setError(null),
     clearNotice: () => setNotice(null),
   };

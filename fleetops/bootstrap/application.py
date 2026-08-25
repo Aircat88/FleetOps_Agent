@@ -56,10 +56,12 @@ from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
 from fleetops.infrastructure.credentials.file_store import FileCredentialStore
 from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
 from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
+from fleetops.infrastructure.session.memory_review_source import SessionMemoryReviewSource
 from fleetops.infrastructure.web.httpx_adapter import HttpxWebAdapter
 from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
 from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
 from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProjector
+from fleetops.context.event_delivery import RuntimeEventOutbox, RuntimeEventOutboxSink
 from fleetops.llm.client import LLMClient
 from fleetops.config.llm import LLMProfile
 from fleetops.security.redaction import SecretRedactor
@@ -67,13 +69,12 @@ from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
 from fleetops.plugins.catalog import PluginCatalog
 from fleetops.plugins.registry import PluginRegistry
+from fleetops.plugins.contracts import CoreServiceBinding
+from fleetops.plugins.memory.module import MEMORY_REVIEW_SOURCE, MEMORY_SELECTOR_LLM
 from fleetops.plugins.audit import AuditPluginLifecycleObserver
 from fleetops.config.plugins import load_plugin_settings
 from fleetops.application.services.project_service import ProjectService
 from fleetops.domain.project import ProjectAccessContext
-from fleetops.agents.fleetops.agent_loop import completion_tool_spec
-from fleetops.agents.fleetops.prompts import SYSTEM_PROMPT
-from fleetops.llm.types import LLMMessage, LLMRole
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +99,7 @@ class FleetOpsApplication:
     attachments: AttachmentService | None = None
     plugin_registry: PluginRegistry | None = None
     projects: ProjectService | None = None
+    event_outbox: RuntimeEventOutbox | None = None
 
     async def start(self) -> None:
         try:
@@ -107,6 +109,8 @@ class FleetOpsApplication:
             await self.skills.initialize()
             if self.plugin_registry is not None:
                 await self.plugin_registry.initialize()
+            if self.event_outbox is not None:
+                await self.event_outbox.start()
             await self.session_store.recover_orphaned_runs()
             await self.session_expiry.start()
         except BaseException:
@@ -122,6 +126,10 @@ class FleetOpsApplication:
         await self.sessions.cancel_active_runs()
         remaining_audit_issues = ()
         try:
+            if self.agent is not None:
+                await self.agent.close()
+            if self.event_outbox is not None:
+                await self.event_outbox.drain()
             if self.plugin_registry is not None:
                 await self.plugin_registry.close()
             await self.local_execution.cleanup_all()
@@ -255,9 +263,18 @@ def build_fleetops_application(
         plugin_catalog or PluginCatalog(),
         configs=configured_plugins,
         data_root=app_config.app_data_root / "plugins",
+        core_services=(CoreServiceBinding(
+            MEMORY_SELECTOR_LLM, llm, "fleetops.runtime.default-llm", "1.0.0",
+        ), CoreServiceBinding(
+            MEMORY_REVIEW_SOURCE, SessionMemoryReviewSource(session_store),
+            "fleetops.session.sqlite-review-source", "1.0.0",
+        ),),
         lifecycle_observer=AuditPluginLifecycleObserver(audit),
     )
     plugin_registry.configure().freeze()
+    event_outbox = RuntimeEventOutbox(
+        plugin_registry.event_subscribers, store=session_store
+    )
     registry = ToolLoader().load(
         agent_config.tools, tool_deps,
         plugin_tools=plugin_registry.tool_contributions,
@@ -294,6 +311,7 @@ def build_fleetops_application(
                 "id": instruction.instruction_id,
                 "text": instruction.text,
                 "tool_names": instruction.tool_names,
+                "prompt": instruction.audit_payload(),
             }
             for plugin_id, instruction in plugin_registry.instructions
         ),
@@ -308,10 +326,11 @@ def build_fleetops_application(
         run_audit=RunAuditService(audit),
         session_store=session_store,
         skills=skills,
+        artifacts=artifacts,
+        context_contributors=plugin_registry.context_contributors,
     )
-    _validate_fixed_context_capacity(
+    _validate_context_budget_configuration(
         assembler=agent.loop.assembler,
-        registry=registry,
         runtime=runtime,
     )
     event_sink: EventSink = (
@@ -319,6 +338,9 @@ def build_fleetops_application(
         if app_config.trace_enabled
         else DiscardEventSink()
     )
+    event_sink = CompositeEventSink((
+        event_sink, BestEffortEventSink(RuntimeEventOutboxSink(event_outbox)),
+    ))
     if runtime_event_sink is not None:
         event_sink = CompositeEventSink((event_sink, runtime_event_sink))
     def run_spec_factory(environment_id: str) -> RunSpec:
@@ -414,6 +436,7 @@ def build_fleetops_application(
         default_workspace_root=default_workspace_root,
         model_profiles=safe_profiles,
         plugin_registry=plugin_registry,
+        event_outbox=event_outbox,
         projects=ProjectService(
             session_store,
             artifacts=artifacts,
@@ -438,57 +461,26 @@ def new_fleetops_context(
     )
 
 
-def _validate_fixed_context_capacity(
+def _validate_context_budget_configuration(
     *,
     assembler: FleetOpsContextAssembler,
-    registry,
     runtime,
 ) -> None:
-    """Reject a deployment whose static request prefix cannot fit a Tool model."""
+    """Fail startup only for an invalid per-model budget configuration.
 
-    contributions: list[tuple[str, str, int]] = [
-        (
-            "fleetops.core",
-            "system_prompt",
-            assembler.fixed_input_tokens(
-                (LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT),), ()
-            ),
-        ),
-        (
-            "fleetops.core",
-            "completion_tool",
-            assembler.fixed_input_tokens((), (completion_tool_spec(),)),
-        ),
-    ]
-    for registration in registry.snapshot().registrations:
-        contributions.append((
-            registration.owner_plugin_id,
-            f"tool:{registration.definition.name}",
-            assembler.fixed_input_tokens((), (registration.definition.to_llm_spec(),)),
-        ))
-    for instruction in runtime.plugin_instructions:
-        contributions.append((
-            str(instruction["plugin_id"]),
-            f"instruction:{instruction['id']}",
-            assembler.fixed_input_tokens(
-                (LLMMessage(role=LLMRole.SYSTEM, content=str(instruction["text"])),), ()
-            ),
-        ))
-    fixed_tokens = sum(item[2] for item in contributions)
-    contribution_summary = ", ".join(
-        f"{owner}/{component}={tokens}"
-        for owner, component, tokens in sorted(contributions)
-    )
+    Request-specific fixed prefixes are projected and bounded at admission time;
+    rejecting the application for a broad tool registry would make compaction
+    unavailable on otherwise valid small-context models.
+    """
+
     for model_id in runtime.model_ids:
         capabilities = runtime.runtime.llm_for(model_id).capabilities
-        if not capabilities.tool_calling:
-            continue
-        usable_tokens = assembler.usable_input_tokens(
-            context_window_tokens=capabilities.context_window_tokens,
-        )
-        if fixed_tokens >= usable_tokens:
-            raise BootstrapConfigurationError(
-                "Fixed LLM context exceeds usable input budget for "
-                f"{model_id}: fixed={fixed_tokens}, usable={usable_tokens}; "
-                f"contributors: {contribution_summary}"
+        try:
+            assembler.context_budget(
+                context_window_tokens=capabilities.context_window_tokens,
+                model_max_output_tokens=capabilities.max_output_tokens,
             )
+        except ValueError as exc:
+            raise BootstrapConfigurationError(
+                f"context_budget_invalid for {model_id}"
+            ) from exc

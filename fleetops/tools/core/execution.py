@@ -173,6 +173,7 @@ class HandlerExecutor:
                 workspace_root=run.workspace_root,
                 local_execution=local_execution,
                 project_access=run.project_access,
+                disabled_plugin_ids=run.disabled_plugin_ids,
             )
             try:
                 output = await asyncio.wait_for(

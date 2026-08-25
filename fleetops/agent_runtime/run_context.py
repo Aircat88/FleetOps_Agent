@@ -109,6 +109,8 @@ class RunContext:
     workspace_root: str | None = None
     resource_snapshot: tuple[dict[str, object], ...] = ()
     project_access: ProjectAccessContext | None = None
+    context_contribution_iteration: int = 0
+    disabled_plugin_ids: frozenset[str] = frozenset()
 
     @classmethod
     def create(
@@ -125,6 +127,7 @@ class RunContext:
         session_revision: int | None = None,
         workspace_root: str | None = None,
         project_access: ProjectAccessContext | None = None,
+        disabled_plugin_ids: frozenset[str] = frozenset(),
     ) -> RunContext:
         actual_run_id = run_id or uuid4().hex
         if not actor_id:
@@ -161,4 +164,5 @@ class RunContext:
             session_revision=session_revision,
             workspace_root=workspace_root,
             project_access=project_access,
+            disabled_plugin_ids=frozenset(disabled_plugin_ids),
         )

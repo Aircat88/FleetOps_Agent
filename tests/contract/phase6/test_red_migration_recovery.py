@@ -54,7 +54,7 @@ async def test_v5_to_current_schema_preserves_recovery_and_creates_legacy_projec
             )
         }
 
-    assert SCHEMA_VERSION == version == 14
+    assert SCHEMA_VERSION == version == 19
     assert {
         "prepared_actions",
         "governance_decisions",
@@ -86,10 +86,11 @@ async def test_current_empty_initialize_and_repeat_initialize_are_idempotent(tmp
         versions = connection.execute(
             "SELECT version, COUNT(*) FROM schema_meta GROUP BY version ORDER BY version"
         ).fetchall()
-    assert SCHEMA_VERSION == 14
+    assert SCHEMA_VERSION == 19
     assert versions == [
         (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1),
-        (10, 1), (11, 1), (12, 1), (13, 1), (14, 1),
+        (10, 1), (11, 1), (12, 1), (13, 1), (14, 1), (15, 1), (16, 1),
+        (17, 1), (18, 1), (19, 1),
     ]
 
 

@@ -24,6 +24,8 @@ from fleetops.application.services.verification_service import VerificationFact
 from fleetops.application.ports.artifact import ArtifactMetadata
 from fleetops.tools.core.types import ToolReceipt
 from fleetops.application.ports.project import ProjectStore
+from fleetops.agent_runtime.events import RuntimeEvent, RuntimeEventDelivery
+from fleetops.context.working_summary import SessionWorkingSummary
 
 
 class SessionStatus(StrEnum):
@@ -154,6 +156,9 @@ class SessionRecord:
     expires_at: datetime
     project_id: str
     usage: SessionUsage = field(default_factory=SessionUsage)
+    disabled_plugin_ids: tuple[str, ...] = ()
+    compaction_failure_count: int = 0
+    auto_compaction_circuit_open: bool = False
 
     def __post_init__(self) -> None:
         scalar = (
@@ -177,6 +182,10 @@ class SessionRecord:
             raise ValueError("machine_scope must be sorted and unique")
         if not self.project_id.strip():
             raise ValueError("project_id must not be blank")
+        if self.disabled_plugin_ids != tuple(sorted(set(self.disabled_plugin_ids))):
+            raise ValueError("disabled_plugin_ids must be sorted and unique")
+        if self.compaction_failure_count < 0:
+            raise ValueError("compaction_failure_count must not be negative")
         if min(self.scope_revision, self.config_revision, self.revision) < 1:
             raise ValueError("Session revisions must be positive")
         for name in ("created_at", "updated_at", "expires_at"):
@@ -225,6 +234,40 @@ class MessageRecord:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class ContextCompactionRecord:
+    """Replay-safe metadata for one request-context replacement."""
+
+    compaction_id: str
+    session_id: str
+    run_id: str | None
+    message_id: str
+    strategy: str
+    trigger: str
+    coverage_start_message_id: str
+    coverage_end_message_id: str
+    tail_start_message_id: str
+    before_tokens: int
+    after_tokens: int
+    recovery_material: tuple[str, ...]
+    failure_reason: str | None
+    created_at: datetime
+    prompt_id: str = ""
+    prompt_runtime_version: str = ""
+    prompt_runtime_sha256: str = ""
+
+    def __post_init__(self) -> None:
+        if not all(value.strip() for value in (
+            self.compaction_id, self.session_id, self.message_id, self.strategy,
+            self.trigger, self.coverage_start_message_id,
+            self.coverage_end_message_id, self.tail_start_message_id,
+        )):
+            raise ValueError("context compaction identity must not be blank")
+        if self.before_tokens < 0 or self.after_tokens < 0:
+            raise ValueError("context compaction token counts must not be negative")
+        require_utc(self.created_at, "created_at")
+
+
 class SessionStore(TaskRecordPersistence, ProjectStore, Protocol):
     async def initialize(self) -> None: ...
     async def close(self) -> None: ...
@@ -268,6 +311,33 @@ class SessionStore(TaskRecordPersistence, ProjectStore, Protocol):
         self, message: MessageRecord, tool_calls: tuple[ToolCallRecord, ...]
     ) -> None: ...
     async def list_messages(self, session_id: str) -> tuple[MessageRecord, ...]: ...
+    async def get_working_summary(
+        self, session_id: str
+    ) -> SessionWorkingSummary | None: ...
+    async def save_working_summary(
+        self, summary: SessionWorkingSummary, *, expected_revision: int
+    ) -> bool: ...
+    async def acquire_working_summary_lease(
+        self, session_id: str, *, owner: str, now: datetime, lease_seconds: float
+    ) -> bool: ...
+    async def release_working_summary_lease(self, session_id: str, *, owner: str) -> None: ...
+    async def append_context_compaction(self, record: ContextCompactionRecord) -> None: ...
+    async def list_context_compactions(
+        self, session_id: str
+    ) -> tuple[ContextCompactionRecord, ...]: ...
+    async def append_runtime_event(
+        self, event: RuntimeEvent, *, subscription_ids: tuple[str, ...]
+    ) -> None: ...
+    async def claim_runtime_event_deliveries(
+        self, *, owner: str, now: datetime, lease_seconds: float, limit: int
+    ) -> tuple[RuntimeEventDelivery, ...]: ...
+    async def acknowledge_runtime_event_delivery(
+        self, delivery: RuntimeEventDelivery, *, owner: str, now: datetime
+    ) -> bool: ...
+    async def retry_runtime_event_delivery(
+        self, delivery: RuntimeEventDelivery, *, owner: str, now: datetime,
+        retry_after_seconds: float, max_attempts: int,
+    ) -> bool: ...
     async def list_message_attachments(self, session_id: str) -> Mapping[str, tuple[Mapping[str, object], ...]]: ...
     async def list_run_attachment_snapshots(self, run_id: str) -> tuple[Mapping[str, Any], ...]: ...
     async def update_run_attachment_snapshot(

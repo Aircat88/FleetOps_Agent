@@ -10,6 +10,7 @@ from fleetops.application.services.prepared_action_service import ReusableGrant
 from fleetops.bootstrap.application import build_fleetops_application
 from fleetops.config.application import FleetOpsSettings
 from fleetops.llm.types import FinishReason, LLMResponse, ModelCapabilities
+from fleetops.plugins.memory.instructions import MEMORY_POLICY_PROMPT
 from fleetops.testing.fake_llm import FakeLLM
 from fleetops.application.services.interaction_service import InteractionKind, InteractionService, InteractionStatus
 from tests.fixtures.projects import create_project
@@ -176,3 +177,13 @@ async def test_new_run_uses_current_runtime_not_legacy_session_snapshot(tmp_path
     assert run.policy_snapshot["version"] != "legacy-policy"
     assert "names" not in run.toolset_snapshot
     assert "read_skill" in {item["name"] for item in run.toolset_snapshot["tools"]}
+    assets = run.prompt_snapshot["plugin_audit_assets"]
+    prompts = {
+        item["role"]: item for item in assets
+        if item.get("kind") == "prompt"
+    }
+    assert {"agent_policy", "selector", "review"} <= prompts.keys()
+    assert prompts["agent_policy"]["runtime_sha256"] == MEMORY_POLICY_PROMPT.runtime_sha256
+    contributor = next(item for item in assets if item.get("kind") == "context_contributor")
+    assert contributor["id"] == "memory_hint"
+    assert contributor["config"]["hint_max_items"] > 0

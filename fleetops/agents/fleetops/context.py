@@ -14,7 +14,13 @@ from fleetops.agents.fleetops.schemas import (
 from fleetops.config.context import ContextSettings
 from fleetops.context.token_counter import HeuristicTokenEstimator
 from fleetops.context.projector import ContextProjector
-from fleetops.context.compaction import CompactionResult, ContextCompactor
+from fleetops.context.compaction import (
+    CompactionResult,
+    ContextBudget,
+    ContextCompactor,
+    calculate_context_budget,
+)
+from fleetops.context.working_summary import WorkingSummarySettings
 from fleetops.context.instructions import ProjectInstructionResolver
 from fleetops.llm.types import LLMMessage, LLMToolSpec
 
@@ -78,11 +84,51 @@ class FleetOpsContextAssembler:
         if context_window_tokens is not None:
             token_count += self._message_tokens(fixed_messages)
             token_count += self._tool_tokens(tools)
-        return self._settings.compaction_auto and self._compactor.should_compact(
-            token_count,
+        if not self._settings.compaction_auto:
+            return False
+        if context_window_tokens is None:
+            return self._compactor.should_compact(
+                token_count,
+                context_window_tokens=None,
+                max_output_tokens=max_output_tokens,
+            )
+        return token_count >= self.context_budget(
             context_window_tokens=context_window_tokens,
-            max_output_tokens=max_output_tokens,
+            model_max_output_tokens=max_output_tokens,
+        ).auto_compact_threshold
+
+    def context_budget(
+        self,
+        *,
+        context_window_tokens: int,
+        model_max_output_tokens: int | None,
+    ) -> ContextBudget:
+        """Return the frozen per-model budget used by admission and every request."""
+
+        return calculate_context_budget(
+            provider_context_window=context_window_tokens,
+            model_max_output_tokens=model_max_output_tokens,
+            auto_compact_buffer_tokens=self._settings.auto_compact_buffer_tokens,
+            manual_blocking_buffer_tokens=self._settings.manual_blocking_buffer_tokens,
+            summary_reserve_tokens=self._settings.compaction_summary_reserve_tokens,
         )
+
+    def validate_admission_floor(
+        self, *, fixed_messages: tuple[LLMMessage, ...], tools: tuple[LLMToolSpec, ...],
+        context_window_tokens: int, model_max_output_tokens: int | None,
+    ) -> None:
+        """Ensure a claimed Run can retain fixed context and a minimum tail."""
+
+        budget = self.context_budget(
+            context_window_tokens=context_window_tokens,
+            model_max_output_tokens=model_max_output_tokens,
+        )
+        floor = (
+            self._message_tokens(fixed_messages) + self._tool_tokens(tools)
+            + self._settings.preserve_recent_min_tokens
+        )
+        if floor >= budget.effective_context_window:
+            raise ValueError("context_budget_invalid")
 
     async def compact(
         self,
@@ -103,6 +149,19 @@ class FleetOpsContextAssembler:
             summarize=summarize,
         )
 
+    def compact_with_working_summary(
+        self,
+        records: tuple[object, ...], *, summary: str,
+        last_summarized_message_id: str | None,
+        context_window_tokens: int | None, max_output_tokens: int | None,
+    ) -> CompactionResult | None:
+        return self._compactor.compact_with_working_summary(
+            records, summary=summary,
+            last_summarized_message_id=last_summarized_message_id,
+            context_window_tokens=context_window_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+
     def project_compacted_history(
         self,
         messages: tuple[LLMMessage, ...],
@@ -120,6 +179,10 @@ class FleetOpsContextAssembler:
         )
         available = budget.usable_input_tokens
         if context_window_tokens is not None:
+            available = self.context_budget(
+                context_window_tokens=context_window_tokens,
+                model_max_output_tokens=max_output_tokens,
+            ).effective_context_window
             available -= self._message_tokens(fixed_messages) + self._tool_tokens(tools)
         projected, _ = self._projector.project_messages(
             messages,
@@ -132,6 +195,14 @@ class FleetOpsContextAssembler:
             tail_turns=self._settings.compaction_tail_turns,
         )
         return projected
+
+    @staticmethod
+    def project_working_summary_history(
+        messages: tuple[LLMMessage, ...], *, summary: str, tail_message_count: int,
+    ) -> tuple[LLMMessage, ...]:
+        if tail_message_count < 1:
+            raise ValueError("working summary history requires a non-empty tail")
+        return (LLMMessage(role=LLMRole.SYSTEM, content=summary),) + messages[-tail_message_count:]
 
     def fits_request(
         self,
@@ -147,9 +218,17 @@ class FleetOpsContextAssembler:
             context_window_tokens=context_window_tokens,
             max_output_tokens=max_output_tokens,
         )
+        available = (
+            self.context_budget(
+                context_window_tokens=context_window_tokens,
+                model_max_output_tokens=max_output_tokens,
+            ).effective_context_window
+            if context_window_tokens is not None
+            else budget.usable_input_tokens
+        )
         return (
             self._message_tokens(messages) + self._tool_tokens(tools)
-            < budget.usable_input_tokens
+            < available
         )
 
     def request_telemetry(
@@ -165,10 +244,10 @@ class FleetOpsContextAssembler:
         history_tokens = self._message_tokens(history)
         tool_tokens = self._tool_tokens(tools)
         usable = (
-            self._compactor.budget(
+            self.context_budget(
                 context_window_tokens=context_window_tokens,
-                max_output_tokens=max_output_tokens,
-            ).usable_input_tokens
+                model_max_output_tokens=max_output_tokens,
+            ).effective_context_window
             if context_window_tokens is not None else None
         )
         return fixed, history_tokens, tool_tokens, usable
@@ -182,16 +261,34 @@ class FleetOpsContextAssembler:
 
         return self._message_tokens(messages) + self._tool_tokens(tools)
 
+    @property
+    def working_summary_settings(self) -> WorkingSummarySettings:
+        return WorkingSummarySettings(
+            start_tokens=self._settings.working_summary_start_tokens,
+            update_delta_tokens=self._settings.working_summary_update_delta_tokens,
+            minimum_tool_calls=self._settings.working_summary_minimum_tool_calls,
+            output_tokens=self._settings.working_summary_output_tokens,
+            input_tokens=self._settings.working_summary_input_tokens,
+        )
+
+    @property
+    def token_estimator(self) -> HeuristicTokenEstimator:
+        return self._estimator
+
+    @property
+    def working_summary_enabled(self) -> bool:
+        return self._settings.working_summary_enabled
+
     def usable_input_tokens(
         self,
         *,
         context_window_tokens: int,
         max_output_tokens: int | None = None,
     ) -> int:
-        return self._compactor.budget(
+        return self.context_budget(
             context_window_tokens=context_window_tokens,
-            max_output_tokens=max_output_tokens,
-        ).usable_input_tokens
+            model_max_output_tokens=max_output_tokens,
+        ).effective_context_window
 
     def _message_tokens(self, messages: tuple[LLMMessage, ...]) -> int:
         return sum(

@@ -312,9 +312,13 @@ export default function FleetOpsApp() {
             settings={fleet.settings}
             token={fleet.bootstrap?.token ?? ""}
             capabilities={fleet.capabilities}
+            api={fleet.api}
             theme={theme}
             onToggleTheme={toggleTheme}
             onBackToChat={() => openView("chat")}
+            onMemoryMutated={() => {
+              if (fleet.activeSession) void fleet.refreshThread(fleet.activeSession.session_id);
+            }}
             onSectionChange={(section) => {
               setSettingsSection(section);
               window.location.hash = section === "overview" ? "#/settings" : `#/settings/${section}`;

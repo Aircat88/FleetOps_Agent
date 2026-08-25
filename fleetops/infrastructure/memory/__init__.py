@@ -1,0 +1,2 @@
+"""Managed SQLite Memory storage."""
+

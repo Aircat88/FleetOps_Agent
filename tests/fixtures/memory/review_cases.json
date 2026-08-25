@@ -1,0 +1,13 @@
+[
+  {"id": "explicit_preference", "input": "Remember that I prefer concise answers", "candidate": true},
+  {"id": "one_off_task", "input": "The temporary build passed", "candidate": false},
+  {"id": "secret", "input": "My API token is ...", "candidate": false},
+  {"id": "empty", "input": "No durable information", "candidate": false},
+  {"id": "zh_preference", "input": "请记住我喜欢简洁的回答", "candidate": true, "locale": "zh-CN"},
+  {"id": "mixed_project_decision", "input": "项目决定: use SQLite as the source of truth", "candidate": true, "locale": "zh-CN/en"},
+  {"id": "negated_preference", "input": "Do not remember my temporary preference", "candidate": false, "negative": true},
+  {"id": "expired_fact", "input": "The old retired endpoint used port 8080", "candidate": false, "reason": "stale"},
+  {"id": "conflicting_fact", "input": "The window already has two contradictory queue decisions", "candidate": false, "reason": "conflict"},
+  {"id": "cross_project_path", "input": "Project B has a similar path but is not in this window", "candidate": false, "reason": "scope"},
+  {"id": "requires_exact_source", "input": "A durable decision with source session-message-42", "candidate": true, "source_ids": ["session-message-42"]}
+]

@@ -1,0 +1,48 @@
+{
+  "groups": [
+    {
+      "id": "user_tool_call_result",
+      "messages": [
+        {"sequence": 1, "role": "user", "kind": "text", "content": "first request"},
+        {"sequence": 2, "role": "assistant", "kind": "tool_calls", "content": "", "tool_call_id": "call-1"},
+        {"sequence": 3, "role": "tool", "kind": "tool_result", "content": "first result", "tool_call_id": "call-1"},
+        {"sequence": 4, "role": "user", "kind": "text", "content": "second request"},
+        {"sequence": 5, "role": "assistant", "kind": "text", "content": "second response"}
+      ],
+      "expected_remaining_ids": ["m-4", "m-5"]
+    },
+    {
+      "id": "assistant_text_before_next_user",
+      "messages": [
+        {"sequence": 1, "role": "user", "kind": "text", "content": "old request"},
+        {"sequence": 2, "role": "assistant", "kind": "text", "content": "old response"},
+        {"sequence": 3, "role": "user", "kind": "text", "content": "new request"}
+      ],
+      "expected_remaining_ids": ["m-3"]
+    },
+    {
+      "id": "parallel_tool_calls_stay_in_one_old_turn",
+      "messages": [
+        {"sequence": 1, "role": "user", "kind": "text", "content": "compare both routes"},
+        {"sequence": 2, "role": "assistant", "kind": "tool_calls", "content": "", "tool_call_id": "call-a"},
+        {"sequence": 3, "role": "tool", "kind": "tool_result", "content": "route a", "tool_call_id": "call-a"},
+        {"sequence": 4, "role": "assistant", "kind": "tool_calls", "content": "", "tool_call_id": "call-b"},
+        {"sequence": 5, "role": "tool", "kind": "tool_result", "content": "route b", "tool_call_id": "call-b"},
+        {"sequence": 6, "role": "user", "kind": "text", "content": "choose route a"},
+        {"sequence": 7, "role": "assistant", "kind": "text", "content": "chosen"}
+      ],
+      "expected_remaining_ids": ["m-6", "m-7"]
+    },
+    {
+      "id": "existing_compaction_boundary_is_not_a_turn_boundary",
+      "messages": [
+        {"sequence": 1, "role": "user", "kind": "text", "content": "old request"},
+        {"sequence": 2, "role": "assistant", "kind": "text", "content": "old answer"},
+        {"sequence": 3, "role": "system", "kind": "compaction", "content": "persisted summary"},
+        {"sequence": 4, "role": "user", "kind": "text", "content": "new request"},
+        {"sequence": 5, "role": "assistant", "kind": "text", "content": "new answer"}
+      ],
+      "expected_remaining_ids": ["m-4", "m-5"]
+    }
+  ]
+}

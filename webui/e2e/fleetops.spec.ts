@@ -66,6 +66,19 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
   const sessions = new Map<string, Json>();
   const history = new Map<string, Json[]>();
   const interactions = new Map<string, Json>();
+  const memories: Json[] = [];
+  const candidates: Json[] = [{
+    candidate_id: "candidate-queue-policy",
+    revision: 1,
+    content_hash: "candidate-hash",
+    kind: "project_context",
+    title: "Durable queue policy",
+    content: "Use the durable queue for task dispatch.",
+    applicable_conditions: "Task dispatch",
+    scope: "project",
+    reason: "A confirmed project decision.",
+    sources: [{ source_kind: "session_message", citation: "message-1", available: true }],
+  }];
   const sockets: WebSocketRoute[] = [];
   const interactionResponses: Json[] = [];
   let nextSession = 1;
@@ -187,6 +200,36 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
       ssh_host_key_verified: false,
     },
   }));
+  await page.route("**/api/memory-settings**", async (route) => {
+    const enabled = route.request().method() === "PUT"
+      ? Boolean((JSON.parse(route.request().postData() || "{}") as Json).enabled)
+      : true;
+    await route.fulfill({ json: { enabled, revision: 1, review_enabled: true } });
+  });
+  await page.route("**/api/memory-reviews**", async (route) => {
+    await route.fulfill({ json: { jobs: [] } });
+  });
+  await page.route("**/api/memory-activity**", async (route) => {
+    await route.fulfill({ json: { activities: [] } });
+  });
+  await page.route("**/api/memory-candidates**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === "POST" && path.endsWith("/confirm")) {
+      const candidate = candidates.shift();
+      if (candidate) {
+        memories.push({
+          memory_id: "memory-queue-policy", active_revision: 1, ...candidate,
+          status: "active", relations: [], last_used_at: null,
+        });
+      }
+      await route.fulfill({ json: { memory: memories[0] } });
+      return;
+    }
+    await route.fulfill({ json: { candidates } });
+  });
+  await page.route("**/api/memories**", async (route) => {
+    await route.fulfill({ json: { memories } });
+  });
   await page.route("**/api/sessions/*/webui-thread*", async (route) => {
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
     const snapshot = threadSnapshot(id);
@@ -512,4 +555,32 @@ test("uses the FleetOps settings shell and mobile sheet", async ({ page }) => {
   await page.getByRole("button", { name: "Toggle sidebar" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await expect(page.getByRole("dialog").getByRole("navigation", { name: "Sidebar navigation" })).toBeVisible();
+});
+
+test("manages Memory Center candidates and remains usable on mobile", async ({ page }) => {
+  await openApp(page);
+  await submit(page, "open a memory session");
+  await expect(page.getByTestId("thread-message-region").getByText(
+    "Answer: open a memory session",
+  )).toBeVisible();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Memory" }).click();
+  await expect(page.getByRole("heading", { name: "Memory", exact: true })).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "记忆分类" })).toBeVisible();
+
+  await page.getByRole("tab", { name: /候选 1/ }).click();
+  await expect(page.getByText("Durable queue policy")).toBeVisible();
+  await page.getByRole("button", { name: "确认" }).click();
+  await expect(page.getByText("暂无待审批候选。")).toBeVisible();
+
+  await page.getByRole("tab", { name: /项目 1/ }).click();
+  await expect(page.getByText("Durable queue policy")).toBeVisible();
+  await expect(page.getByText(/来源 1 · 关系 0 · 未使用/)).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => ({
+    documentWidth: document.documentElement.scrollWidth,
+    viewportWidth: window.innerWidth,
+  }))).toEqual({ documentWidth: 390, viewportWidth: 390 });
+  await expect(page.getByRole("tablist", { name: "记忆分类" })).toBeVisible();
 });

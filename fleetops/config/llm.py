@@ -29,6 +29,7 @@ class LLMSettings(BaseSettings):
     context_window_tokens: int = Field(
         default=DEFAULT_CONTEXT_WINDOW_TOKENS, gt=0
     )
+    max_output_tokens: int | None = Field(default=None, gt=0)
     attachments: bool = False
     input_text: bool = False
     input_image: bool = False

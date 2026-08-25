@@ -29,6 +29,52 @@ export function appendOptimisticUser(current: UIMessage[], content: string, medi
   }];
 }
 
+export function appendMemoryReviewCard(current: UIMessage[], frame: ServerFrame): UIMessage[] {
+  const jobId = stringValue(frame.job_id);
+  if (!jobId) return current;
+  const id = `memory-review-${jobId}`;
+  const next: UIMessage = {
+    id,
+    role: "assistant",
+    kind: "trace",
+    content: "",
+    traces: [`Memory review - ${stringValue(frame.status, "queued")}${
+      typeof frame.candidate_count === "number" ? ` (${frame.candidate_count} candidates)` : ""
+    }`],
+    createdAt: timestampValue(frame.created_at),
+    turnId: `memory-review-${jobId}`,
+    turnPhase: "activity",
+    turnSeq: Number.MAX_SAFE_INTEGER - 1,
+    activitySegmentId: jobId,
+    isStreaming: false,
+  };
+  return current.some((message) => message.id === id)
+    ? current.map((message) => message.id === id ? next : message)
+    : [...current, next];
+}
+
+export function appendMemoryActivityCard(current: UIMessage[], frame: ServerFrame): UIMessage[] {
+  const activityId = stringValue(frame.activity_id);
+  if (!activityId) return current;
+  const id = `memory-activity-${activityId}`;
+  const next: UIMessage = {
+    id,
+    role: "assistant",
+    kind: "trace",
+    content: "",
+    traces: [`Memory ${stringValue(frame.kind, "updated")} - ${stringValue(frame.title, "record")} (${stringValue(frame.status, "completed")})`],
+    createdAt: timestampValue(frame.created_at),
+    turnId: `memory-activity-${activityId}`,
+    turnPhase: "activity",
+    turnSeq: Number.MAX_SAFE_INTEGER - 1,
+    activitySegmentId: activityId,
+    isStreaming: false,
+  };
+  return current.some((message) => message.id === id)
+    ? current.map((message) => message.id === id ? next : message)
+    : [...current, next];
+}
+
 export function applyLiveFrame(current: UIMessage[], frame: ServerFrame): UIMessage[] {
   const runId = stringValue(frame.run_id) || "run";
   const sequence = numberValue(frame.sequence, Number.MAX_SAFE_INTEGER - 1);
@@ -342,6 +388,9 @@ function activityTrace(frame: ServerFrame, event: string): string {
   if (name && status) return `${name} - ${status}`;
   if (name) return name;
   if (message) return message;
+  if (event === "memory_review") return `Memory review - ${status || "queued"}`;
+  if (event === "memory_hint") return "Memory hint attached";
+  if (event === "memory_candidate_proposed") return "Memory candidate awaiting approval";
   if (event.startsWith("action_")) return `Controlled action - ${status || event.replaceAll("_", " ")}`;
   return event.replaceAll("_", " ");
 }

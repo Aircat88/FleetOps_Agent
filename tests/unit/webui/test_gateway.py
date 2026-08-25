@@ -776,6 +776,141 @@ def test_websocket_manual_compaction_reports_when_history_is_too_short(tmp_path)
     assert compact_result["compacted"] is False
 
 
+def test_memory_session_and_project_switches_are_persisted(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}"}
+        project_id = _create_project(client, bootstrap["token"])
+        initial = client.get(
+            f"/api/memory-settings?project_id={project_id}", headers=headers,
+        )
+        assert initial.status_code == 200
+        assert initial.json() == {"enabled": True, "revision": 0}
+        disabled = client.put(
+            f"/api/memory-settings?project_id={project_id}", headers={**headers, "Idempotency-Key": "settings-1"},
+            json={"enabled": False, "expected_revision": 0},
+        )
+        assert disabled.status_code == 200
+        assert disabled.json() == {"enabled": False, "revision": 1}
+        replayed = client.put(
+            f"/api/memory-settings?project_id={project_id}", headers={**headers, "Idempotency-Key": "settings-1"},
+            json={"enabled": True, "expected_revision": 1},
+        )
+        assert replayed.status_code == 200
+        assert replayed.json() == {"enabled": False, "revision": 1}
+        assert client.put(
+            f"/api/memory-settings?project_id={project_id}", headers={**headers, "Idempotency-Key": "settings-2"},
+            json={"enabled": True, "expected_revision": 0},
+        ).status_code == 409
+
+        with client.websocket_connect(
+            f"{bootstrap['ws_path']}?token={bootstrap['token']}"
+        ) as socket:
+            socket.send_json({"type": "new_chat", "project_id": project_id})
+            session = socket.receive_json()["session"]
+            socket.send_json({
+                "type": "message", "session_id": session["session_id"],
+                "text": "/memory off", "revision": session["revision"],
+            })
+            frames = _collect_frames(socket, lambda frame: frame["type"] == "turn_end")
+
+    updated = next(frame for frame in frames if frame["type"] == "session_updated")
+    assert updated["session"]["disabled_plugin_ids"] == ["memory"]
+    result = next(frame for frame in frames if frame["type"] == "command_result")
+    assert result["command"] == "/memory"
+    assert result["enabled"] is False
+
+
+def test_memory_review_history_is_available_after_the_request_returns(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {
+            "Authorization": f"Bearer {bootstrap['token']}",
+            "Idempotency-Key": "review-request-1",
+        }
+        project_id = _create_project(client, bootstrap["token"])
+        created = client.post(
+            f"/api/projects/{project_id}/sessions",
+            headers=headers, json={"mode": "approval_required"},
+        )
+        assert created.status_code == 201, created.text
+        session_id = created.json()["session_id"]
+
+        requested = client.post(
+            f"/api/memory-reviews?project_id={project_id}&session_id={session_id}",
+            headers=headers, json={"focus": "review current session"},
+        )
+        assert requested.status_code == 202, requested.text
+        job_id = requested.json()["job"]["job_id"]
+
+        history = client.get(
+            f"/api/memory-reviews?project_id={project_id}&session_id={session_id}",
+            headers={"Authorization": f"Bearer {bootstrap['token']}"},
+        )
+        assert history.status_code == 200, history.text
+        assert any(item["job_id"] == job_id for item in history.json()["jobs"])
+
+
+def test_memory_mutations_are_replayable_as_durable_thread_activity(tmp_path) -> None:
+    hub = SessionEventHub()
+    application = build_fleetops_application(
+        FakeLLM(()), application_settings=_settings(tmp_path), product_event_sink=hub,
+    )
+    app = create_webui_app(application, event_hub=hub)
+
+    with TestClient(app) as client:
+        bootstrap = client.get("/webui/bootstrap").json()
+        headers = {"Authorization": f"Bearer {bootstrap['token']}", "Idempotency-Key": "activity-1"}
+        project_id = _create_project(client, bootstrap["token"])
+        created = client.post(
+            f"/api/projects/{project_id}/sessions", headers=headers,
+            json={"mode": "approval_required"},
+        )
+        session_id = created.json()["session_id"]
+        imported = client.post(
+            f"/api/memories/import?project_id={project_id}&session_id={session_id}",
+            headers={**headers, "Idempotency-Key": "activity-import"},
+            json={"records": [{
+                "memory_id": "imported-queue", "active_revision_id": "imported-rev-1",
+                "kind": "project_context", "title": "Queue policy",
+                "content": "Use the durable queue.", "scope": "project",
+                "sources": [{"source_kind": "session_message", "citation": "source-1"}],
+            }]},
+        )
+        assert imported.status_code == 201, imported.text
+        candidate = imported.json()["candidates"][0]
+        confirmed = client.post(
+            f"/api/memory-candidates/{candidate['candidate_id']}/confirm?project_id={project_id}&session_id={session_id}",
+            headers={**headers, "Idempotency-Key": "activity-confirm"},
+            json={
+                "expected_revision": candidate["revision"],
+                "content_hash": candidate["content_hash"], "scope_kind": "project",
+            },
+        )
+        assert confirmed.status_code == 201, confirmed.text
+        activity = client.get(
+            f"/api/memory-activity?project_id={project_id}&session_id={session_id}",
+            headers={"Authorization": f"Bearer {bootstrap['token']}"},
+        )
+
+    assert [(item["kind"], item["title"]) for item in activity.json()["activities"]] == [
+        ("candidate_proposed", "Queue policy"),
+        ("candidate_confirmed", "Queue policy"),
+    ]
+
+
 def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:
     hub = SessionEventHub()
     application = build_fleetops_application(
@@ -794,11 +929,13 @@ def test_rest_schema_and_unknown_api_are_safe(tmp_path) -> None:
         assert settings["persistence"] == "sqlite"
         commands = client.get("/api/commands", headers=headers).json()["commands"]
         assert [item["command"] for item in commands] == [
-            "/new", "/stop", "/compact", "/model", "/skill",
+            "/new", "/stop", "/compact", "/remember", "/memory", "/model", "/skill",
         ]
         assert [item["lifecycle"] for item in commands] == [
             "finalize_active_turn",
             "stop_active_turn",
+            "side_channel",
+            "side_channel",
             "side_channel",
             "side_channel",
             "side_channel",

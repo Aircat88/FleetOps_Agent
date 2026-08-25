@@ -294,6 +294,37 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         return self._metadata(updated)
 
+    async def set_plugin_enabled(
+        self, *, session_id: str, plugin_id: str, enabled: bool, actor_id: str,
+        expected_revision: int,
+    ) -> SessionMetadata:
+        """Persist a Session-local restriction without changing plugin contracts."""
+
+        if not plugin_id or len(plugin_id) > 64:
+            raise ValueError("plugin_id is invalid")
+        record = await self._require(session_id, actor_id, expected_revision)
+        await self._require_active_project_for_session(record, actor_id)
+        disabled = set(record.disabled_plugin_ids)
+        if enabled:
+            disabled.discard(plugin_id)
+        else:
+            disabled.add(plugin_id)
+        next_disabled = tuple(sorted(disabled))
+        if next_disabled == record.disabled_plugin_ids:
+            return self._metadata(record)
+        updated = replace(
+            record,
+            disabled_plugin_ids=next_disabled,
+            config_revision=record.config_revision + 1,
+            revision=record.revision + 1,
+            updated_at=datetime.now(timezone.utc),
+        )
+        if not await self._store.compare_and_set_session(
+            updated, expected_revision=record.revision
+        ):
+            raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        return self._metadata(updated)
+
     async def set_model(
         self, *, session_id: str, model_id: str, actor_id: str, expected_revision: int
     ) -> SessionMetadata:
@@ -884,6 +915,7 @@ class PersistentFleetOpsSessionService:
             workspace_root=record.workspace_root,
             machine_scope=record.machine_scope,
             scope_revision=record.scope_revision,
+            disabled_plugin_ids=record.disabled_plugin_ids,
         )
 
     def _require_accepting(self) -> None:

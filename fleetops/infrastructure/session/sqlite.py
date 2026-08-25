@@ -6,7 +6,7 @@ import asyncio
 from contextlib import contextmanager
 from collections.abc import Mapping
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -24,6 +24,7 @@ from fleetops.agents.fleetops.session_store import (
     MessageKind,
     MessageRecord,
     MessageRole,
+    ContextCompactionRecord,
     RunRecord,
     RunStatus,
     SessionMode,
@@ -65,9 +66,11 @@ from fleetops.domain.project import (
     ProjectRecord,
     ProjectStatus,
 )
+from fleetops.agent_runtime.events import RuntimeEvent, RuntimeEventDelivery, RuntimeEventType
+from fleetops.context.working_summary import SessionWorkingSummary
 
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 19
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -125,6 +128,11 @@ class SQLiteSessionStore:
                     self._migration_12,
                     self._migration_13,
                     self._migration_14,
+                    self._migration_15,
+                    self._migration_16,
+                    self._migration_17,
+                    self._migration_18,
+                    self._migration_19,
                 )
                 for next_version in range(version + 1, SCHEMA_VERSION + 1):
                     migrations[next_version - 1](connection)
@@ -725,8 +733,8 @@ class SQLiteSessionStore:
                 "(session_id, actor_id, environment_id, agent_id, agent_version, workflow_id, "
                 "workflow_version, prompt_version, model_id, tool_names_json, policy_version, "
                 "status, phase, mode, workspace_root, machine_scope_json, scope_revision, "
-                "config_revision, revision, created_at, updated_at, expires_at, usage_json, project_id) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "config_revision, revision, created_at, updated_at, expires_at, usage_json, project_id, "
+                "disabled_plugin_ids_json,compaction_failure_count,auto_compaction_circuit_open) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 _session_values(record),
             )
 
@@ -766,7 +774,8 @@ class SQLiteSessionStore:
                 workflow_version=?, prompt_version=?, model_id=?, tool_names_json=?,
                 policy_version=?, status=?, phase=?, mode=?, machine_scope_json=?,
                 scope_revision=?, config_revision=?, revision=?, created_at=?, updated_at=?,
-                expires_at=?, usage_json=?
+                expires_at=?, usage_json=?, disabled_plugin_ids_json=?,
+                compaction_failure_count=?, auto_compaction_circuit_open=?
                 WHERE session_id=? AND revision=? AND actor_id=? AND environment_id=?
                 AND project_id=? AND workspace_root=?""",
                 (
@@ -789,6 +798,9 @@ class SQLiteSessionStore:
                     _dump_datetime(record.updated_at),
                     _dump_datetime(record.expires_at),
                     _dump_json(asdict(record.usage)),
+                    _dump_json(record.disabled_plugin_ids),
+                    record.compaction_failure_count,
+                    int(record.auto_compaction_circuit_open),
                     record.session_id,
                     expected_revision,
                     record.actor_id,
@@ -1319,6 +1331,287 @@ class SQLiteSessionStore:
                 "SELECT * FROM messages WHERE session_id=? ORDER BY sequence", (session_id,)
             ).fetchall()
         return tuple(_message_from_row(row) for row in rows)
+
+    async def get_working_summary(
+        self, session_id: str
+    ) -> SessionWorkingSummary | None:
+        return await self._read(self._get_working_summary_sync, session_id)
+
+    def _get_working_summary_sync(
+        self, session_id: str
+    ) -> SessionWorkingSummary | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM session_working_summaries WHERE session_id=?", (session_id,)
+            ).fetchone()
+        return _working_summary_from_row(row) if row is not None else None
+
+    async def save_working_summary(
+        self, summary: SessionWorkingSummary, *, expected_revision: int
+    ) -> bool:
+        return await self._write(
+            self._save_working_summary_sync, summary, expected_revision
+        )
+
+    def _save_working_summary_sync(
+        self, summary: SessionWorkingSummary, expected_revision: int
+    ) -> bool:
+        if expected_revision < 0:
+            raise ValueError("expected working summary revision must not be negative")
+        with self._transaction() as connection:
+            existing = connection.execute(
+                "SELECT revision FROM session_working_summaries WHERE session_id=?",
+                (summary.session_id,),
+            ).fetchone()
+            if existing is None:
+                if expected_revision != 0:
+                    return False
+                connection.execute(
+                    """INSERT INTO session_working_summaries(
+                    session_id,content,last_summarized_message_id,tokens_at_last_success,
+                    tool_call_cursor,revision,lease_owner,lease_expires_at
+                    ) VALUES (?,?,?,?,?,?,NULL,NULL)""",
+                    (
+                        summary.session_id, summary.content,
+                        summary.last_summarized_message_id,
+                        summary.tokens_at_last_success, summary.tool_call_cursor,
+                        summary.revision,
+                    ),
+                )
+                return True
+            if int(existing["revision"]) != expected_revision:
+                return False
+            cursor = connection.execute(
+                """UPDATE session_working_summaries SET
+                content=?,last_summarized_message_id=?,tokens_at_last_success=?,
+                tool_call_cursor=?,revision=?,lease_owner=NULL,lease_expires_at=NULL
+                WHERE session_id=? AND revision=?""",
+                (
+                    summary.content, summary.last_summarized_message_id,
+                    summary.tokens_at_last_success, summary.tool_call_cursor,
+                    summary.revision, summary.session_id, expected_revision,
+                ),
+            )
+            return cursor.rowcount == 1
+
+    async def acquire_working_summary_lease(
+        self, session_id: str, *, owner: str, now: datetime, lease_seconds: float
+    ) -> bool:
+        return await self._write(
+            self._acquire_working_summary_lease_sync,
+            session_id, owner, now, lease_seconds,
+        )
+
+    def _acquire_working_summary_lease_sync(
+        self, session_id: str, owner: str, now: datetime, lease_seconds: float
+    ) -> bool:
+        if not owner.strip() or lease_seconds <= 0:
+            raise ValueError("working summary lease is invalid")
+        expiry = now + timedelta(seconds=lease_seconds)
+        with self._transaction() as connection:
+            cursor = connection.execute(
+                """UPDATE session_working_summaries
+                SET lease_owner=?, lease_expires_at=?
+                WHERE session_id=?
+                  AND (lease_expires_at IS NULL OR lease_expires_at < ? OR lease_owner=?)""",
+                (owner, _dump_datetime(expiry), session_id, _dump_datetime(now), owner),
+            )
+            return cursor.rowcount == 1
+
+    async def release_working_summary_lease(self, session_id: str, *, owner: str) -> None:
+        await self._write(self._release_working_summary_lease_sync, session_id, owner)
+
+    def _release_working_summary_lease_sync(self, session_id: str, owner: str) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """UPDATE session_working_summaries
+                SET lease_owner=NULL, lease_expires_at=NULL
+                WHERE session_id=? AND lease_owner=?""",
+                (session_id, owner),
+            )
+
+    async def append_context_compaction(self, record: ContextCompactionRecord) -> None:
+        await self._write(self._append_context_compaction_sync, record)
+
+    def _append_context_compaction_sync(
+        self, record: ContextCompactionRecord
+    ) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO context_compactions(
+                compaction_id,session_id,run_id,message_id,strategy,trigger,
+                coverage_start_message_id,coverage_end_message_id,tail_start_message_id,
+                before_tokens,after_tokens,recovery_material_json,failure_reason,created_at,
+                prompt_id,prompt_runtime_version,prompt_runtime_sha256
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    record.compaction_id, record.session_id, record.run_id,
+                    record.message_id, record.strategy, record.trigger,
+                    record.coverage_start_message_id,
+                    record.coverage_end_message_id, record.tail_start_message_id,
+                    record.before_tokens, record.after_tokens,
+                    _dump_json(record.recovery_material), record.failure_reason,
+                    _dump_datetime(record.created_at),
+                    record.prompt_id, record.prompt_runtime_version,
+                    record.prompt_runtime_sha256,
+                ),
+            )
+
+    async def list_context_compactions(
+        self, session_id: str
+    ) -> tuple[ContextCompactionRecord, ...]:
+        return await self._read(self._list_context_compactions_sync, session_id)
+
+    def _list_context_compactions_sync(
+        self, session_id: str
+    ) -> tuple[ContextCompactionRecord, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM context_compactions WHERE session_id=? ORDER BY created_at,compaction_id",
+                (session_id,),
+            ).fetchall()
+        return tuple(_context_compaction_from_row(row) for row in rows)
+
+    async def append_runtime_event(
+        self, event: RuntimeEvent, *, subscription_ids: tuple[str, ...]
+    ) -> None:
+        await self._write(self._append_runtime_event_sync, event, subscription_ids)
+
+    def _append_runtime_event_sync(
+        self, event: RuntimeEvent, subscription_ids: tuple[str, ...]
+    ) -> None:
+        identifiers = tuple(sorted(set(subscription_ids)))
+        if any(not value.strip() for value in identifiers):
+            raise ValueError("runtime event subscription id is blank")
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT OR IGNORE INTO runtime_events(
+                run_id,sequence,event_type,payload_json,occurred_at
+                ) VALUES (?,?,?,?,?)""",
+                (
+                    event.run_id, event.sequence, event.type.value,
+                    _dump_json(event.payload), _dump_datetime(event.occurred_at),
+                ),
+            )
+            for subscription_id in identifiers:
+                connection.execute(
+                    """INSERT OR IGNORE INTO runtime_event_delivery_outbox(
+                    run_id,sequence,subscription_id,status,attempts,next_attempt_at,
+                    lease_owner,lease_expires_at,delivered_at,last_error_code
+                    ) VALUES (?,?,?,'pending',0,?,NULL,NULL,NULL,NULL)""",
+                    (event.run_id, event.sequence, subscription_id, _dump_datetime(event.occurred_at)),
+                )
+
+    async def claim_runtime_event_deliveries(
+        self, *, owner: str, now: datetime, lease_seconds: float, limit: int
+    ) -> tuple[RuntimeEventDelivery, ...]:
+        return await self._write(
+            self._claim_runtime_event_deliveries_sync,
+            owner, now, lease_seconds, limit,
+        )
+
+    def _claim_runtime_event_deliveries_sync(
+        self, owner: str, now: datetime, lease_seconds: float, limit: int
+    ) -> tuple[RuntimeEventDelivery, ...]:
+        if not owner.strip() or lease_seconds <= 0 or not 1 <= limit <= 256:
+            raise ValueError("runtime event delivery claim is invalid")
+        now_text = _dump_datetime(now)
+        expiry_text = _dump_datetime(now + timedelta(seconds=lease_seconds))
+        with self._transaction() as connection:
+            rows = connection.execute(
+                """SELECT o.run_id,o.sequence,o.subscription_id,o.attempts,
+                       e.event_type,e.payload_json,e.occurred_at
+                FROM runtime_event_delivery_outbox o
+                JOIN runtime_events e ON e.run_id=o.run_id AND e.sequence=o.sequence
+                WHERE (o.status IN ('pending','retry') AND o.next_attempt_at<=?)
+                   OR (o.status='leased' AND o.lease_expires_at<?)
+                ORDER BY e.occurred_at,o.run_id,o.sequence,o.subscription_id
+                LIMIT ?""",
+                (now_text, now_text, limit),
+            ).fetchall()
+            claimed: list[RuntimeEventDelivery] = []
+            for row in rows:
+                cursor = connection.execute(
+                    """UPDATE runtime_event_delivery_outbox
+                    SET status='leased',lease_owner=?,lease_expires_at=?
+                    WHERE run_id=? AND sequence=? AND subscription_id=?
+                      AND ((status IN ('pending','retry') AND next_attempt_at<=?)
+                        OR (status='leased' AND lease_expires_at<?))""",
+                    (
+                        owner, expiry_text, row["run_id"], row["sequence"],
+                        row["subscription_id"], now_text, now_text,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    continue
+                claimed.append(RuntimeEventDelivery(
+                    event=RuntimeEvent(
+                        type=RuntimeEventType(str(row["event_type"])),
+                        run_id=str(row["run_id"]), sequence=int(row["sequence"]),
+                        occurred_at=_load_datetime(str(row["occurred_at"])),
+                        payload=json.loads(str(row["payload_json"])),
+                    ),
+                    subscription_id=str(row["subscription_id"]),
+                    attempts=int(row["attempts"]),
+                ))
+        return tuple(claimed)
+
+    async def acknowledge_runtime_event_delivery(
+        self, delivery: RuntimeEventDelivery, *, owner: str, now: datetime
+    ) -> bool:
+        return await self._write(
+            self._acknowledge_runtime_event_delivery_sync, delivery, owner, now
+        )
+
+    def _acknowledge_runtime_event_delivery_sync(
+        self, delivery: RuntimeEventDelivery, owner: str, now: datetime
+    ) -> bool:
+        with self._transaction() as connection:
+            cursor = connection.execute(
+                """UPDATE runtime_event_delivery_outbox
+                SET status='delivered',delivered_at=?,lease_owner=NULL,lease_expires_at=NULL,
+                    last_error_code=NULL
+                WHERE run_id=? AND sequence=? AND subscription_id=?
+                  AND status='leased' AND lease_owner=?""",
+                (
+                    _dump_datetime(now), delivery.event.run_id, delivery.event.sequence,
+                    delivery.subscription_id, owner,
+                ),
+            )
+            return cursor.rowcount == 1
+
+    async def retry_runtime_event_delivery(
+        self, delivery: RuntimeEventDelivery, *, owner: str, now: datetime,
+        retry_after_seconds: float, max_attempts: int,
+    ) -> bool:
+        return await self._write(
+            self._retry_runtime_event_delivery_sync,
+            delivery, owner, now, retry_after_seconds, max_attempts,
+        )
+
+    def _retry_runtime_event_delivery_sync(
+        self, delivery: RuntimeEventDelivery, owner: str, now: datetime,
+        retry_after_seconds: float, max_attempts: int,
+    ) -> bool:
+        if retry_after_seconds < 0 or max_attempts < 1:
+            raise ValueError("runtime event retry is invalid")
+        next_attempt = delivery.attempts + 1
+        status = "dead_letter" if next_attempt >= max_attempts else "retry"
+        with self._transaction() as connection:
+            cursor = connection.execute(
+                """UPDATE runtime_event_delivery_outbox
+                SET status=?,attempts=?,next_attempt_at=?,lease_owner=NULL,
+                    lease_expires_at=NULL,last_error_code='subscriber_failed'
+                WHERE run_id=? AND sequence=? AND subscription_id=?
+                  AND status='leased' AND lease_owner=?""",
+                (
+                    status, next_attempt,
+                    _dump_datetime(now + timedelta(seconds=retry_after_seconds)),
+                    delivery.event.run_id, delivery.event.sequence,
+                    delivery.subscription_id, owner,
+                ),
+            )
+            return cursor.rowcount == 1
 
     async def list_tool_calls(self, session_id: str) -> tuple[ToolCallRecord, ...]:
         return await self._read(self._list_tool_calls_sync, session_id)
@@ -3108,6 +3401,122 @@ class SQLiteSessionStore:
             """
         )
 
+    @staticmethod
+    def _migration_15(connection: sqlite3.Connection) -> None:
+        """Persist generic context state and plugin event delivery facts."""
+        connection.executescript(
+            """
+            CREATE TABLE session_working_summaries (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                last_summarized_message_id TEXT,
+                tokens_at_last_success INTEGER NOT NULL CHECK(tokens_at_last_success >= 0),
+                tool_call_cursor TEXT,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                lease_owner TEXT,
+                lease_expires_at TEXT
+            );
+            CREATE TABLE runtime_events (
+                run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                sequence INTEGER NOT NULL CHECK(sequence >= 1),
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                PRIMARY KEY(run_id, sequence)
+            );
+            CREATE TABLE runtime_event_delivery_outbox (
+                run_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                subscription_id TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('pending','retry','leased','delivered','dead_letter')),
+                attempts INTEGER NOT NULL CHECK(attempts >= 0),
+                next_attempt_at TEXT NOT NULL,
+                lease_owner TEXT,
+                lease_expires_at TEXT,
+                delivered_at TEXT,
+                last_error_code TEXT,
+                PRIMARY KEY(run_id, sequence, subscription_id),
+                FOREIGN KEY(run_id, sequence) REFERENCES runtime_events(run_id, sequence)
+                    ON DELETE CASCADE
+            );
+            CREATE INDEX idx_runtime_event_delivery_ready
+                ON runtime_event_delivery_outbox(status, next_attempt_at, lease_expires_at);
+            """
+        )
+
+    @staticmethod
+    def _migration_16(connection: sqlite3.Connection) -> None:
+        """Persist compaction telemetry separately from the replay message."""
+        connection.executescript(
+            """
+            CREATE TABLE context_compactions (
+                compaction_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                run_id TEXT REFERENCES runs(run_id) ON DELETE SET NULL,
+                message_id TEXT NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE,
+                strategy TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                coverage_start_message_id TEXT NOT NULL,
+                coverage_end_message_id TEXT NOT NULL,
+                tail_start_message_id TEXT NOT NULL,
+                before_tokens INTEGER NOT NULL CHECK(before_tokens >= 0),
+                after_tokens INTEGER NOT NULL CHECK(after_tokens >= 0),
+                recovery_material_json TEXT NOT NULL,
+                failure_reason TEXT,
+                created_at TEXT NOT NULL,
+                prompt_id TEXT NOT NULL DEFAULT '',
+                prompt_runtime_version TEXT NOT NULL DEFAULT '',
+                prompt_runtime_sha256 TEXT NOT NULL DEFAULT '',
+                UNIQUE(message_id)
+            );
+            CREATE INDEX idx_context_compactions_session
+                ON context_compactions(session_id, created_at);
+            """
+        )
+
+    @staticmethod
+    def _migration_17(connection: sqlite3.Connection) -> None:
+        """Persist generic per-Session plugin restrictions."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(sessions)")
+        }
+        if "disabled_plugin_ids_json" not in columns:
+            connection.execute(
+                "ALTER TABLE sessions ADD COLUMN disabled_plugin_ids_json TEXT NOT NULL DEFAULT '[]'"
+            )
+
+    @staticmethod
+    def _migration_18(connection: sqlite3.Connection) -> None:
+        """Attach immutable prompt provenance to compaction telemetry."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(context_compactions)")
+        }
+        for column in (
+            "prompt_id", "prompt_runtime_version", "prompt_runtime_sha256",
+        ):
+            if column not in columns:
+                connection.execute(
+                    f"ALTER TABLE context_compactions ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                )
+
+    @staticmethod
+    def _migration_19(connection: sqlite3.Connection) -> None:
+        """Persist per-Session automatic compaction circuit state."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(sessions)")
+        }
+        if "compaction_failure_count" not in columns:
+            connection.execute(
+                "ALTER TABLE sessions ADD COLUMN compaction_failure_count INTEGER NOT NULL DEFAULT 0"
+            )
+        if "auto_compaction_circuit_open" not in columns:
+            connection.execute(
+                "ALTER TABLE sessions ADD COLUMN auto_compaction_circuit_open INTEGER NOT NULL DEFAULT 0"
+            )
+
     async def export_session_snapshot(
         self, session_id: str
     ) -> Mapping[str, Any] | None:
@@ -3141,12 +3550,30 @@ class SQLiteSessionStore:
                 "authorizations",
                 "reusable_grants",
                 "artifacts",
+                "session_working_summaries",
+                "context_compactions",
             ):
                 rows = connection.execute(
                     f"SELECT * FROM {table} WHERE session_id=? ORDER BY rowid",
                     (session_id,),
                 ).fetchall()
                 result[table] = [_export_row(row) for row in rows]
+            runs = tuple(item["run_id"] for item in connection.execute(
+                "SELECT run_id FROM runs WHERE session_id=?", (session_id,)
+            ).fetchall())
+            if runs:
+                placeholders = ",".join("?" for _ in runs)
+                result["runtime_events"] = [_export_row(row) for row in connection.execute(
+                    f"SELECT * FROM runtime_events WHERE run_id IN ({placeholders}) ORDER BY occurred_at,run_id,sequence",
+                    runs,
+                ).fetchall()]
+                result["runtime_event_delivery_outbox"] = [_export_row(row) for row in connection.execute(
+                    f"SELECT * FROM runtime_event_delivery_outbox WHERE run_id IN ({placeholders}) ORDER BY run_id,sequence,subscription_id",
+                    runs,
+                ).fetchall()]
+            else:
+                result["runtime_events"] = []
+                result["runtime_event_delivery_outbox"] = []
         return result
 
     async def prepare_session_cleanup(
@@ -3709,6 +4136,35 @@ def _dump_datetime(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
+def _working_summary_from_row(row: sqlite3.Row) -> SessionWorkingSummary:
+    return SessionWorkingSummary(
+        session_id=str(row["session_id"]), content=str(row["content"]),
+        last_summarized_message_id=row["last_summarized_message_id"],
+        tokens_at_last_success=int(row["tokens_at_last_success"]),
+        tool_call_cursor=row["tool_call_cursor"], revision=int(row["revision"]),
+    )
+
+
+def _context_compaction_from_row(row: sqlite3.Row) -> ContextCompactionRecord:
+    return ContextCompactionRecord(
+        compaction_id=str(row["compaction_id"]), session_id=str(row["session_id"]),
+        run_id=str(row["run_id"]) if row["run_id"] is not None else None,
+        message_id=str(row["message_id"]), strategy=str(row["strategy"]),
+        trigger=str(row["trigger"]),
+        coverage_start_message_id=str(row["coverage_start_message_id"]),
+        coverage_end_message_id=str(row["coverage_end_message_id"]),
+        tail_start_message_id=str(row["tail_start_message_id"]),
+        before_tokens=int(row["before_tokens"]), after_tokens=int(row["after_tokens"]),
+        recovery_material=tuple(json.loads(str(row["recovery_material_json"]))),
+        failure_reason=(str(row["failure_reason"])
+                        if row["failure_reason"] is not None else None),
+        created_at=_load_datetime(str(row["created_at"])),
+        prompt_id=str(row["prompt_id"]),
+        prompt_runtime_version=str(row["prompt_runtime_version"]),
+        prompt_runtime_sha256=str(row["prompt_runtime_sha256"]),
+    )
+
+
 def _interaction_source_run_id(payload: str) -> str | None:
     try:
         value = json.loads(payload)
@@ -3847,6 +4303,9 @@ def _session_values(record: SessionRecord) -> tuple[Any, ...]:
         _dump_datetime(record.expires_at),
         _dump_json(asdict(record.usage)),
         record.project_id,
+        _dump_json(record.disabled_plugin_ids),
+        record.compaction_failure_count,
+        int(record.auto_compaction_circuit_open),
     )
 
 
@@ -3867,6 +4326,18 @@ def _session_from_row(row: sqlite3.Row) -> SessionRecord:
         updated_at=_load_datetime(row["updated_at"]), expires_at=_load_datetime(row["expires_at"]),
         usage=usage,
         project_id=row["project_id"] if "project_id" in row.keys() else None,
+        disabled_plugin_ids=(
+            tuple(json.loads(row["disabled_plugin_ids_json"]))
+            if "disabled_plugin_ids_json" in row.keys() else ()
+        ),
+        compaction_failure_count=(
+            int(row["compaction_failure_count"])
+            if "compaction_failure_count" in row.keys() else 0
+        ),
+        auto_compaction_circuit_open=(
+            bool(row["auto_compaction_circuit_open"])
+            if "auto_compaction_circuit_open" in row.keys() else False
+        ),
     )
 
 

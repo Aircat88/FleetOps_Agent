@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from fleetops.plugins.contracts import PluginFactory
+from fleetops.plugins.memory.module import MemoryPluginFactory
 
 
-BUILTIN_PLUGIN_FACTORIES: tuple[PluginFactory, ...] = ()
+BUILTIN_PLUGIN_FACTORIES: tuple[PluginFactory, ...] = (MemoryPluginFactory(),)
 
 
 class PluginCatalogError(ValueError):

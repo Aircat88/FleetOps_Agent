@@ -43,6 +43,20 @@ from fleetops.webui.http_routes import (
     projects,
     project_mutation,
     create_project_session,
+    memories,
+    memory_candidates,
+    memory_candidate_mutation,
+    memory_candidate_update,
+    memory_record_mutation,
+    memory_record_update,
+    memory_export,
+    memory_project_settings,
+    memory_import,
+    memory_copy,
+    memory_migrate,
+    memory_review_request,
+    memory_reviews,
+    memory_activity,
 )
 from fleetops.webui.ws_gateway import WebUIGateway
 
@@ -57,7 +71,7 @@ class LocalOriginMiddleware(BaseHTTPMiddleware):
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
             response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, Idempotency-Key, X-Skill-Filename"
-            response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
         return response
 
 
@@ -104,6 +118,23 @@ def create_webui_app(
         Route("/api/projects", projects, methods=["GET"]),
         Route("/api/projects/{project_id:str}", project_mutation, methods=["PATCH", "DELETE"]),
         Route("/api/projects/{project_id:str}/sessions", create_project_session, methods=["POST"]),
+        Route("/api/memories", memories, methods=["GET"]),
+        Route("/api/memories/export", memory_export, methods=["GET"]),
+        Route("/api/memories/import", memory_import, methods=["POST"]),
+        Route("/api/memories/{memory_id:str}", memories, methods=["GET"]),
+        Route("/api/memories/{memory_id:str}", memory_record_update, methods=["PATCH"]),
+        Route("/api/memories/{memory_id:str}/copy", memory_copy, methods=["POST"]),
+        Route("/api/memories/{memory_id:str}/migrate", memory_migrate, methods=["POST"]),
+        Route("/api/memories/{memory_id:str}/retire", memory_record_mutation, methods=["POST"]),
+        Route("/api/memories/{memory_id:str}/purge", memory_record_mutation, methods=["POST"]),
+        Route("/api/memory-settings", memory_project_settings, methods=["GET", "PUT"]),
+        Route("/api/memory-reviews", memory_reviews, methods=["GET"]),
+        Route("/api/memory-activity", memory_activity, methods=["GET"]),
+        Route("/api/memory-reviews", memory_review_request, methods=["POST"]),
+        Route("/api/memory-candidates", memory_candidates, methods=["GET"]),
+        Route("/api/memory-candidates/{candidate_id:str}/confirm", memory_candidate_mutation, methods=["POST"]),
+        Route("/api/memory-candidates/{candidate_id:str}/reject", memory_candidate_mutation, methods=["POST"]),
+        Route("/api/memory-candidates/{candidate_id:str}", memory_candidate_update, methods=["PATCH"]),
         Route("/api/settings", settings),
         Route("/api/settings/usage", usage),
         Route("/api/skills", skills),

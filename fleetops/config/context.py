@@ -19,8 +19,17 @@ class ContextSettings(BaseSettings):
     compaction_auto: bool = True
     compaction_trigger_percent: int = Field(default=80, ge=1, le=100)
     compaction_buffer_tokens: int = Field(default=1024, ge=0)
+    auto_compact_buffer_tokens: int = Field(default=13_000, ge=0)
+    manual_blocking_buffer_tokens: int = Field(default=3_000, ge=0)
+    compaction_summary_reserve_tokens: int = Field(default=20_000, gt=0)
     compaction_output_tokens: int = Field(default=4096, gt=0)
     preserve_recent_min_tokens: int = Field(default=2000, gt=0)
     preserve_recent_max_tokens: int = Field(default=8000, gt=0)
     compaction_tool_output_chars: int = Field(default=2000, gt=128)
     compaction_tail_turns: int = Field(default=2, gt=0)
+    working_summary_enabled: bool = True
+    working_summary_start_tokens: int = Field(default=10_000, gt=0)
+    working_summary_update_delta_tokens: int = Field(default=5_000, gt=0)
+    working_summary_minimum_tool_calls: int = Field(default=3, ge=0)
+    working_summary_output_tokens: int = Field(default=4_000, gt=0)
+    working_summary_input_tokens: int = Field(default=20_000, gt=0)

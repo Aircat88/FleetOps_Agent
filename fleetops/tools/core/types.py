@@ -571,6 +571,7 @@ class ToolExecutionContext:
     workspace_root: str | None = None
     local_execution: FrozenLocalExecution | None = None
     project_access: ProjectAccessContext | None = None
+    disabled_plugin_ids: frozenset[str] = frozenset()
 
 @dataclass(frozen=True, slots=True)
 class ToolHandlerOutput:

@@ -15,6 +15,7 @@ from fleetops.interfaces.events import (
     TurnCompleted,
     UserInputRequested,
     ContextUsageUpdated,
+    MemoryReviewCard,
 )
 
 
@@ -128,6 +129,21 @@ async def test_context_usage_projection_keeps_only_safe_counts():
     assert event.estimated_input_tokens == 42000
     assert event.compaction_applied is True
     assert "must not be exposed" not in str(event.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_memory_review_projection_exposes_only_card_state():
+    sink = MemoryProductSink()
+    projector = RuntimeProductEventProjector("s-1", sink)
+    await projector.emit(runtime_event(
+        RuntimeEventType.MEMORY_REVIEW, 1,
+        {"job_id": "review-1", "status": "completed", "candidate_count": 2, "prompt": "secret"},
+    ))
+
+    event = sink.events[0]
+    assert isinstance(event, MemoryReviewCard)
+    assert event.to_dict()["job_id"] == "review-1"
+    assert "secret" not in str(event.to_dict())
 
 
 @pytest.mark.parametrize(

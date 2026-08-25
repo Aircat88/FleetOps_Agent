@@ -45,6 +45,53 @@ export interface FleetOpsProject {
   updated_at: string;
 }
 
+export interface MemorySourceRef {
+  source_kind: string;
+  citation: string;
+  version?: string | null;
+  available: boolean;
+}
+
+export interface MemoryRecord {
+  memory_id: string;
+  scope: "project" | "actor_private";
+  project_id: string | null;
+  kind: string;
+  status: string;
+  active_revision: number;
+  revision_id: string | null;
+  title: string | null;
+  content: string | null;
+  applicable_conditions: string | null;
+  sources: MemorySourceRef[];
+  relations: Array<{ relation: string; memory_id: string }>;
+  created_at: string | null;
+  updated_at: string | null;
+  last_used_at: string | null;
+}
+
+export interface MemoryCandidate {
+  candidate_id: string;
+  scope: "project" | "actor_private";
+  project_id: string | null;
+  kind: string;
+  title: string;
+  content: string;
+  applicable_conditions: string;
+  sources: MemorySourceRef[];
+  status: "pending" | "confirmed" | "rejected" | "expired";
+  revision: number;
+  content_hash: string;
+  reason: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryProjectSettings {
+  enabled: boolean;
+  revision: number;
+}
+
 /**
  * A draft has no server-side identity until the user confirms project
  * creation. Existing projects are always selected by immutable ID.

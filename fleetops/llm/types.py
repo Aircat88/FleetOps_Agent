@@ -164,6 +164,7 @@ class ModelCapabilities:
     provider_structured_output: bool
     streaming: bool
     context_window_tokens: int | None = DEFAULT_CONTEXT_WINDOW_TOKENS
+    max_output_tokens: int | None = None
     # Attachment capability is closed-world: all values default to false and
     # must be explicitly declared by the model registry/provider metadata.
     attachments: bool = False
@@ -182,6 +183,8 @@ class ModelCapabilities:
             )
         elif self.context_window_tokens <= 0:
             raise ValueError("context_window_tokens must be positive")
+        if self.max_output_tokens is not None and self.max_output_tokens <= 0:
+            raise ValueError("max_output_tokens must be positive")
         if len(set(self.accepted_mime_types)) != len(self.accepted_mime_types):
             raise ValueError("accepted_mime_types must be unique")
         if any("/" not in value or not value.strip() for value in self.accepted_mime_types):

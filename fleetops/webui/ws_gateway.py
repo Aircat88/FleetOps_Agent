@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from fleetops.agents.fleetops.session_schemas import SessionServiceError
+from fleetops.agents.fleetops.session_schemas import SessionErrorCode, SessionServiceError
 from fleetops.agents.fleetops.session_store import SessionMode
 from fleetops.webui.auth import WebUITokenManager, is_local_origin
 from fleetops.webui.event_hub import EventSubscription, SessionEventHub
@@ -27,6 +27,8 @@ from fleetops.webui.ws_protocol import (
     SessionControlsFrame,
 )
 from fleetops.infrastructure.attachments.service import AttachmentError
+from fleetops.plugins.memory.module import MEMORY_SERVICE
+from fleetops.application.services.memory_service import MemoryServiceError
 
 
 class WebUIGateway:
@@ -115,7 +117,12 @@ class WebUIGateway:
                     elif isinstance(frame, MessageFrame):
                         if frame.session_id not in subscriptions:
                             raise PermissionError("Session must be attached before sending a message")
-                        self._spawn(self._submit(frame, send))
+                        if frame.text.strip() == "/remember" or frame.text.strip().startswith("/remember "):
+                            self._spawn(self._remember(frame, send))
+                        elif _memory_toggle(frame.text) is not None:
+                            self._spawn(self._set_memory_enabled(frame, send))
+                        else:
+                            self._spawn(self._submit(frame, send))
                     elif isinstance(frame, CompactFrame):
                         if frame.session_id not in subscriptions:
                             raise PermissionError("Session must be attached before compacting")
@@ -282,6 +289,72 @@ class WebUIGateway:
             ))
             return None
 
+    async def _remember(self, frame: MessageFrame, send) -> object:
+        try:
+            metadata = await self.application.sessions.get_session(
+                session_id=frame.session_id, actor_id=self.actor_id,
+            )
+            if metadata.revision != frame.revision:
+                raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+            registry = self.application.plugin_registry
+            if registry is None:
+                raise MemoryServiceError("memory_disabled", "Memory is not installed.")
+            service = registry.require(MEMORY_SERVICE)
+            if self.application.projects is None:
+                raise MemoryServiceError("memory_scope_denied", "An active project is required.")
+            access = await self.application.projects.access_context(
+                project_id=metadata.project_id, actor_id=self.actor_id,
+                session_id=metadata.session_id, environment_id=self.environment_id,
+            )
+            focus = frame.text.strip()[len("/remember"):].strip()
+            job = await service.request_review(access, focus=focus)
+            await send({
+                "type": "command_result", "command": "/remember",
+                "session_id": frame.session_id, "job_id": job.job_id,
+                "message": "记忆审查已加入后台队列。",
+            })
+            await send({"type": "turn_end", "session_id": frame.session_id, "status": "completed"})
+            return job
+        except SessionServiceError as exc:
+            await send(self._error(exc.code.value, str(exc), session_id=frame.session_id))
+            return exc
+        except MemoryServiceError as exc:
+            await send(self._error(exc.code, exc.safe_message, session_id=frame.session_id))
+            return exc
+        except Exception:
+            correlation_id = uuid4().hex
+            await send(self._error(
+                "memory_review_unavailable",
+                f"Memory review is unavailable (reference: {correlation_id})",
+                session_id=frame.session_id,
+            ))
+            return None
+
+    async def _set_memory_enabled(self, frame: MessageFrame, send) -> object:
+        enabled = _memory_toggle(frame.text)
+        assert enabled is not None
+        try:
+            metadata = await self.application.sessions.set_plugin_enabled(
+                session_id=frame.session_id,
+                plugin_id="memory",
+                enabled=enabled,
+                actor_id=self.actor_id,
+                expected_revision=frame.revision,
+            )
+            await send({"type": "session_updated", "session": session_payload(metadata)})
+            await send({
+                "type": "command_result", "command": "/memory",
+                "session_id": frame.session_id,
+                "enabled": enabled,
+                "message": "本会话已启用记忆。" if enabled else "本会话已关闭记忆。",
+            })
+            await send({"type": "turn_end", "session_id": frame.session_id, "status": "completed"})
+            return metadata
+        except SessionServiceError as exc:
+            await send(self._error(exc.code.value, str(exc), session_id=frame.session_id))
+            return exc
+
+
     async def _reply(self, frame: InteractionResponseFrame, send) -> object:
         try:
             result = await self.application.sessions.reply_interaction(
@@ -352,3 +425,12 @@ class WebUIGateway:
         if session_id is not None:
             payload["session_id"] = session_id
         return payload
+
+
+def _memory_toggle(text: str) -> bool | None:
+    command = text.strip().lower()
+    if command == "/memory on":
+        return True
+    if command == "/memory off":
+        return False
+    return None

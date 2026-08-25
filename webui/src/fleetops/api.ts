@@ -8,6 +8,9 @@ import type {
   RunSkillsSnapshot,
   ThreadSnapshot,
   WorkspaceSnapshot,
+  MemoryRecord,
+  MemoryCandidate,
+  MemoryProjectSettings,
 } from "./types";
 
 export class FleetOpsApi {
@@ -79,6 +82,141 @@ export class FleetOpsApi {
 
   settings(): Promise<SettingsSnapshot> {
     return this.get("/api/settings");
+  }
+
+  async memories(projectId: string, sessionId?: string): Promise<MemoryRecord[]> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    const value = await this.get<{ memories: MemoryRecord[] }>(`/api/memories?${query}`);
+    return value.memories;
+  }
+
+  memorySettings(projectId: string, sessionId?: string): Promise<MemoryProjectSettings> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memory-settings?${query}`);
+  }
+
+  setMemoryEnabled(projectId: string, settings: MemoryProjectSettings, enabled: boolean, sessionId?: string): Promise<MemoryProjectSettings> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memory-settings?${query}`, {
+      method: "PUT",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({ enabled, expected_revision: settings.revision }),
+    });
+  }
+
+  async memoryCandidates(projectId: string, sessionId?: string): Promise<MemoryCandidate[]> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    const value = await this.get<{ candidates: MemoryCandidate[] }>(`/api/memory-candidates?${query}`);
+    return value.candidates;
+  }
+
+  confirmMemoryCandidate(projectId: string, candidate: MemoryCandidate, scope: "project" | "actor_private", sessionId?: string): Promise<{ memory: MemoryRecord }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memory-candidates/${encodeURIComponent(candidate.candidate_id)}/confirm?${query}`, {
+      method: "POST",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({ expected_revision: candidate.revision, content_hash: candidate.content_hash, scope_kind: scope }),
+    });
+  }
+
+  rejectMemoryCandidate(projectId: string, candidateId: string, sessionId?: string): Promise<{ candidate: MemoryCandidate }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memory-candidates/${encodeURIComponent(candidateId)}/reject?${query}`, {
+      method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ reason: "user_rejected" }),
+    });
+  }
+
+  updateMemoryCandidate(projectId: string, candidate: MemoryCandidate, body: Pick<MemoryCandidate, "title" | "content" | "applicable_conditions" | "scope"> & { reason?: string }, sessionId?: string): Promise<{ candidate: MemoryCandidate }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memory-candidates/${encodeURIComponent(candidate.candidate_id)}?${query}`, {
+      method: "PATCH",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({ ...body, expected_revision: candidate.revision, content_hash: candidate.content_hash }),
+    });
+  }
+
+  reviseMemory(projectId: string, memory: MemoryRecord, body: Pick<MemoryRecord, "title" | "content" | "applicable_conditions" | "kind">, sessionId?: string): Promise<{ memory: MemoryRecord }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memories/${encodeURIComponent(memory.memory_id)}?${query}`, {
+      method: "PATCH",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({ ...body, expected_active_revision: memory.active_revision }),
+    });
+  }
+
+  retireMemory(projectId: string, memoryId: string, sessionId?: string): Promise<{ memory: MemoryRecord }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memories/${encodeURIComponent(memoryId)}/retire?${query}`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() } });
+  }
+
+  purgeMemory(projectId: string, memoryId: string, confirmation: string, sessionId?: string): Promise<{ purged: boolean }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memories/${encodeURIComponent(memoryId)}/purge?${query}`, {
+      method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ confirm_memory_id: confirmation }),
+    });
+  }
+
+  copyMemory(projectId: string, memoryId: string, targetProjectId: string, scope: "project" | "actor_private", sessionId?: string): Promise<{ candidate: MemoryCandidate }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memories/${encodeURIComponent(memoryId)}/copy?${query}`, {
+      method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ target_project_id: targetProjectId, scope }),
+    });
+  }
+
+  migrateMemory(projectId: string, memoryId: string, targetProjectId: string, scope: "project" | "actor_private", sessionId?: string): Promise<{ candidate: MemoryCandidate }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memories/${encodeURIComponent(memoryId)}/migrate?${query}`, {
+      method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ target_project_id: targetProjectId, scope }),
+    });
+  }
+
+  exportMemories(projectId: string, sessionId?: string): Promise<{ schema_version: number; records: Record<string, unknown>[] }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memories/export?${query}`);
+  }
+
+  importMemories(projectId: string, records: Record<string, unknown>[], sessionId?: string): Promise<{ candidates: MemoryCandidate[] }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memories/import?${query}`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ records }) });
+  }
+
+  requestMemoryReview(projectId: string, focus = "", sessionId?: string): Promise<{ job: { job_id: string; status: string } }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memory-reviews?${query}`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ focus }) });
+  }
+
+  async memoryReviews(projectId: string, sessionId?: string): Promise<{ jobs: Array<{
+    job_id: string; status: string; trigger: string; session_id: string;
+    candidate_count: number; error_code?: string | null; created_at: string;
+  }> }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memory-reviews?${query}`);
+  }
+
+  async memoryActivity(projectId: string, sessionId?: string): Promise<{ activities: Array<{
+    activity_id: string; session_id: string; kind: string; title: string;
+    status: string; memory_id?: string | null; candidate_id?: string | null;
+    created_at: string;
+  }> }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/memory-activity?${query}`);
   }
 
   sessionInfo(sessionId: string): Promise<SessionInfoSnapshot> {

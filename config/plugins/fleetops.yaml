@@ -1,2 +1,7 @@
 schema_version: 1
-plugins: []
+plugins:
+  - plugin_id: memory
+    config:
+      enabled: true
+      review_enabled: true
+      recall_mode: hybrid

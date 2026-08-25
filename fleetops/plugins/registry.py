@@ -19,7 +19,7 @@ from fleetops.plugins.context import DeclaredServiceResolver
 from fleetops.plugins.contracts import (
     CoreServiceBinding, PluginContribution, PluginDescriptor, PluginFactory, PluginHealth,
     PluginModule, PluginSnapshot, ServiceBinding, ServiceKey,
-    PluginLimits,
+    PluginLimits, ContextContributor, RuntimeEventSubscriber,
 )
 from fleetops.plugins.graph import topological_order
 from fleetops.application.ports.plugin import (
@@ -77,6 +77,8 @@ class PluginRegistry:
         self._snapshots: tuple[PluginSnapshot, ...] = ()
         self._tools: tuple[tuple[str, FleetOpsTool], ...] = ()
         self._instructions: tuple[tuple[str, object], ...] = ()
+        self._context_contributors: tuple[tuple[str, ContextContributor], ...] = ()
+        self._event_subscribers: tuple[tuple[str, RuntimeEventSubscriber], ...] = ()
         self._state = "new"
         self._close_errors: tuple[BaseException, ...] = ()
         self._health_by_id: dict[str, PluginHealth] = {
@@ -106,6 +108,16 @@ class PluginRegistry:
     def instructions(self) -> tuple[tuple[str, object], ...]:
         self._require_frozen()
         return self._instructions
+
+    @property
+    def context_contributors(self) -> tuple[tuple[str, ContextContributor], ...]:
+        self._require_frozen()
+        return self._context_contributors
+
+    @property
+    def event_subscribers(self) -> tuple[tuple[str, RuntimeEventSubscriber], ...]:
+        self._require_frozen()
+        return self._event_subscribers
 
     def require(self, key: ServiceKey[Any]) -> Any:
         self._require_frozen()
@@ -205,6 +217,8 @@ class PluginRegistry:
         instruction_ids: set[tuple[str, str]] = set()
         tool_contributions: list[tuple[str, FleetOpsTool]] = []
         instruction_contributions: list[tuple[str, object]] = []
+        contributor_contributions: list[tuple[str, ContextContributor]] = []
+        subscriber_contributions: list[tuple[str, RuntimeEventSubscriber]] = []
         snapshots: list[PluginSnapshot] = []
         for plugin_id in self._order:
             module = self._modules[plugin_id]
@@ -215,6 +229,14 @@ class PluginRegistry:
                 raise PluginRegistryError(f"instruction count exceeds limit: {plugin_id}")
             if sum(len(item.text.encode("utf-8")) for item in contribution.instructions) > self._limits.max_instruction_bytes:
                 raise PluginRegistryError(f"instruction size exceeds limit: {plugin_id}")
+            if len(contribution.context_contributors) > self._limits.max_context_contributors_per_plugin:
+                raise PluginRegistryError(f"context contributor count exceeds limit: {plugin_id}")
+            if len(contribution.event_subscribers) > self._limits.max_event_subscribers_per_plugin:
+                raise PluginRegistryError(f"event subscriber count exceeds limit: {plugin_id}")
+            if len(contribution.audit_assets) > 16:
+                raise PluginRegistryError(f"audit asset count exceeds limit: {plugin_id}")
+            if len(_canonical_json(contribution.audit_assets).encode("utf-8")) > self._limits.max_instruction_bytes:
+                raise PluginRegistryError(f"audit assets exceed limit: {plugin_id}")
             for tool in contribution.tools:
                 definition = tool.get_definition()
                 _require_frozen_forbid_model(
@@ -245,6 +267,25 @@ class PluginRegistry:
                     raise PluginRegistryError(f"instruction references another plugin tool: {plugin_id}/{instruction.instruction_id}")
                 instruction_ids.add(identity)
                 instruction_contributions.append((plugin_id, instruction))
+            contributor_ids: set[str] = set()
+            for contributor in contribution.context_contributors:
+                contributor_id = str(getattr(contributor, "contributor_id", ""))
+                max_attachments = int(getattr(contributor, "max_attachments", 0))
+                max_bytes = int(getattr(contributor, "max_bytes", 0))
+                if not contributor_id or contributor_id in contributor_ids:
+                    raise PluginRegistryError(f"duplicate context contributor: {plugin_id}")
+                if max_attachments < 1 or max_attachments > 8 or max_bytes < 1 or max_bytes > self._limits.max_context_attachment_bytes:
+                    raise PluginRegistryError(f"invalid context contributor budget: {plugin_id}/{contributor_id}")
+                contributor_ids.add(contributor_id)
+                contributor_contributions.append((plugin_id, contributor))
+            subscriber_ids: set[str] = set()
+            for subscriber in contribution.event_subscribers:
+                subscription_id = str(getattr(subscriber, "subscription_id", ""))
+                event_types = tuple(str(item) for item in getattr(subscriber, "event_types", ()))
+                if not subscription_id or subscription_id in subscriber_ids or not event_types:
+                    raise PluginRegistryError(f"invalid event subscriber: {plugin_id}")
+                subscriber_ids.add(subscription_id)
+                subscriber_contributions.append((plugin_id, subscriber))
             fingerprint = self._config_fingerprints[plugin_id]
             resolution = self._plugin_resolutions[plugin_id]
             snapshots.append(PluginSnapshot(
@@ -255,11 +296,25 @@ class PluginRegistry:
                              "binding_hash": hashlib.sha256(f"{plugin_id}:{resolution}:{tool.get_definition().definition_hash}".encode()).hexdigest()}
                             for tool in contribution.tools),
                 instructions=tuple({"id": item.instruction_id, "tool_names": item.tool_names,
-                                    "sha256": hashlib.sha256(item.text.encode("utf-8")).hexdigest()}
+                                    "sha256": hashlib.sha256(item.text.encode("utf-8")).hexdigest(),
+                                    "prompt": item.audit_payload()}
                                    for item in contribution.instructions),
+                context_contributors=tuple({
+                    "id": str(getattr(item, "contributor_id")),
+                    "max_attachments": int(getattr(item, "max_attachments")),
+                    "max_bytes": int(getattr(item, "max_bytes")),
+                } for item in contribution.context_contributors),
+                event_subscriptions=tuple(
+                    event_type
+                    for item in contribution.event_subscribers
+                    for event_type in tuple(str(value) for value in getattr(item, "event_types", ()))
+                ),
+                audit_assets=tuple(contribution.audit_assets),
             ))
         self._tools = tuple(tool_contributions)
         self._instructions = tuple(instruction_contributions)
+        self._context_contributors = tuple(contributor_contributions)
+        self._event_subscribers = tuple(subscriber_contributions)
         self._snapshots = tuple(snapshots)
         self._state = "frozen"
         now = datetime.now(timezone.utc)

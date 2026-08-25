@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { applyLiveFrame, projectReplay } from "@/fleetops/projectThread";
+import { appendMemoryActivityCard, appendMemoryReviewCard, applyLiveFrame, projectReplay } from "@/fleetops/projectThread";
 import type { ReplayEntry } from "@/fleetops/types";
 
 describe("FleetOps UIMessage projection", () => {
@@ -53,6 +53,32 @@ describe("FleetOps UIMessage projection", () => {
       message: "正在调用模型",
     });
     expect(second).toEqual([]);
+  });
+
+  it("updates one persisted memory review card through terminal states", () => {
+    const queued = appendMemoryReviewCard([], {
+      type: "activity", event: "memory_review", job_id: "review-1", status: "pending",
+    });
+    const completed = appendMemoryReviewCard(queued, {
+      type: "activity", event: "memory_review", job_id: "review-1", status: "completed", candidate_count: 2,
+    });
+
+    expect(completed).toHaveLength(1);
+    expect(completed[0].traces).toEqual(["Memory review - completed (2 candidates)"]);
+  });
+
+  it("replays a durable memory mutation once by activity identity", () => {
+    const first = appendMemoryActivityCard([], {
+      type: "activity", activity_id: "activity-1", kind: "candidate_confirmed",
+      title: "Queue policy", status: "active", created_at: "2026-08-20T12:00:00Z",
+    });
+    const repeated = appendMemoryActivityCard(first, {
+      type: "activity", activity_id: "activity-1", kind: "candidate_confirmed",
+      title: "Queue policy", status: "active", created_at: "2026-08-20T12:00:00Z",
+    });
+
+    expect(repeated).toHaveLength(1);
+    expect(repeated[0].traces).toEqual(["Memory candidate_confirmed - Queue policy (active)"]);
   });
 
   it("merges provider-exposed reasoning into one reasoning block", () => {

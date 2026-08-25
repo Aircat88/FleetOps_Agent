@@ -8,9 +8,10 @@ from fleetops.agent_runtime.agent import AgentDescriptor
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.agent_runtime.runtime import AgentRuntime
 from fleetops.agent_runtime.outcome import RunOutcome, RuntimeConfigurationError
-from fleetops.agents.fleetops.agent_loop import AgentLoop
+from fleetops.agents.fleetops.agent_loop import AgentLoop, completion_tool_spec
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
+from fleetops.agents.fleetops.prompts import SYSTEM_PROMPT
 from fleetops.agents.fleetops.schemas import FleetOpsRequest
 from fleetops.agents.fleetops.session_store import SessionStore
 from fleetops.agents.fleetops.state import FleetOpsAgentState
@@ -18,8 +19,11 @@ from fleetops.application.services.interaction_service import InteractionRequest
 from fleetops.application.services.run_audit import RunAuditContext, RunAuditService
 from fleetops.application.services.skill_service import SkillService
 from fleetops.llm.types import LLMMessage, LLMRole
+from fleetops.agent_runtime.events import RuntimeEventType
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
+from fleetops.plugins.contracts import ContextContributor
+from fleetops.application.ports.artifact import ArtifactStore
 
 
 AGENT_ID = "fleetops"
@@ -43,11 +47,16 @@ class FleetOpsAgent:
         run_audit: RunAuditService | None = None,
         session_store: SessionStore | None = None,
         skills: SkillService | None = None,
+        artifacts: ArtifactStore | None = None,
+        context_contributors: tuple[tuple[str, ContextContributor], ...] = (),
     ) -> "FleetOpsAgent":
         names = tuple(sorted(tool_names))
         if names != tool_registry.snapshot().names:
             raise ValueError("Agent Tool names must match the frozen Registry")
-        loop = AgentLoop(runtime, tools, tool_registry, names, assembler, session_store, skills)
+        loop = AgentLoop(
+            runtime, tools, tool_registry, names, assembler, session_store, skills,
+            artifacts, context_contributors,
+        )
         return cls(runtime, tools, loop, names, run_audit, session_store)
 
     @property
@@ -73,17 +82,41 @@ class FleetOpsAgent:
             raise RuntimeConfigurationError("prompt or Tool snapshot does not match Agent")
         if not self.runtime.llm_for(spec.model_id).capabilities.tool_calling:
             raise RuntimeConfigurationError("FleetOpsAgent requires Tool Calling support")
+        capabilities = self.runtime.llm_for(spec.model_id).capabilities
+        try:
+            self.loop.assembler.context_budget(
+                context_window_tokens=capabilities.context_window_tokens,
+                model_max_output_tokens=capabilities.max_output_tokens,
+            )
+            fixed = (LLMMessage(role=LLMRole.SYSTEM, content=SYSTEM_PROMPT),) + tuple(
+                LLMMessage(role=LLMRole.SYSTEM, content=str(item.get("text", "")))
+                for item in spec.plugin_instructions
+            )
+            self.loop.assembler.validate_admission_floor(
+                fixed_messages=fixed,
+                tools=self.loop.registry.get_llm_specs(self.tool_names) + (completion_tool_spec(),),
+                context_window_tokens=capabilities.context_window_tokens,
+                model_max_output_tokens=capabilities.max_output_tokens,
+            )
+        except ValueError as exc:
+            raise RuntimeConfigurationError("context_budget_invalid") from exc
 
     async def run(
         self, request: FleetOpsRequest, context: RunContext
     ) -> RunOutcome[FleetOpsAgentState]:
         self._validate_admission(request.environment_id, context)
+        query = request.query
+        if query.startswith("/no-memory"):
+            context.disabled_plugin_ids = context.disabled_plugin_ids | {"memory"}
+            query = query[len("/no-memory"):].strip()
+            if not query:
+                raise ValueError("/no-memory requires a prompt")
         messages = tuple(
             LLMMessage(role=LLMRole(item.role), content=item.content)
             for item in request.history
-        ) + (LLMMessage(role=LLMRole.USER, content=request.query),)
+        ) + (LLMMessage(role=LLMRole.USER, content=query),)
         state = FleetOpsAgentState(
-            query=request.query, environment_id=request.environment_id,
+            query=query, environment_id=request.environment_id,
             workspace_root=context.workspace_root, messages=messages,
         )
         return await self._run_state(state, context)
@@ -94,6 +127,11 @@ class FleetOpsAgent:
         self._validate_admission(state.environment_id, context)
         if not user_input.strip():
             raise ValueError("user input must not be blank")
+        if user_input.startswith("/no-memory"):
+            context.disabled_plugin_ids = context.disabled_plugin_ids | {"memory"}
+            user_input = user_input[len("/no-memory"):].strip()
+            if not user_input:
+                raise ValueError("/no-memory requires a prompt")
         continued = state.model_copy(update={
             "query": user_input,
             "messages": state.messages + (LLMMessage(role=LLMRole.USER, content=user_input),),
@@ -147,10 +185,13 @@ class FleetOpsAgent:
         """Persist a structured summary without creating a conversational turn."""
 
         self._validate_admission(state.environment_id, context)
-        context_window = self.runtime.llm_for(
-            context.spec.model_id
-        ).capabilities.context_window_tokens
-        compacted, _ = await self.loop._compact(state, context, context_window)
+        capabilities = self.runtime.llm_for(context.spec.model_id).capabilities
+        compacted, _ = await self.loop._compact(
+            state,
+            context,
+            capabilities.context_window_tokens,
+            capabilities.max_output_tokens,
+        )
         if compacted is None:
             return False
         if compacted.created:
@@ -160,7 +201,29 @@ class FleetOpsAgent:
     async def _run_state(
         self, state: FleetOpsAgentState, context: RunContext
     ) -> RunOutcome[FleetOpsAgentState]:
-        outcome = await self.loop.run(state, context)
+        try:
+            outcome = await self.loop.run(state, context)
+        finally:
+            await self.loop.discard_context_contributions(context)
+        await context.events.emit(
+            RuntimeEventType.AGENT_TURN_COMPLETED,
+            {
+                "status": outcome.status.value,
+                "disabled_plugin_ids": sorted(context.disabled_plugin_ids),
+                "host_access": (
+                    {
+                        "actor_id": context.project_access.actor_id,
+                        "project_id": context.project_access.project_id,
+                        "session_id": context.project_access.session_id,
+                        "environment_id": context.project_access.environment_id,
+                        "workspace_root": context.project_access.workspace_root,
+                        "scope_revision": context.project_access.scope_revision,
+                    }
+                    if context.project_access is not None else None
+                ),
+                "window_end_message_id": await self._review_window_end(context),
+            },
+        )
         if self.run_audit is not None:
             response = outcome.state.response
             spec = context.spec
@@ -188,4 +251,14 @@ class FleetOpsAgent:
                     or (response.error_code if response else None)
                 ),
             )
+        await self.loop.schedule_working_summary(context)
         return outcome
+
+    async def _review_window_end(self, context: RunContext) -> str | None:
+        if self.session_store is None or context.session_id is None:
+            return None
+        messages = await self.session_store.list_messages(context.session_id)
+        return messages[-1].message_id if messages else None
+
+    async def close(self) -> None:
+        await self.loop.close()

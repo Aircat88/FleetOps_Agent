@@ -65,6 +65,7 @@ def build_llm_client(settings: LLMSettings) -> LLMClient:
         provider_structured_output=settings.provider_structured_output,
         streaming=True,
         context_window_tokens=settings.context_window_tokens,
+        max_output_tokens=settings.max_output_tokens,
         attachments=settings.attachments,
         input_text=settings.input_text,
         input_image=settings.input_image,

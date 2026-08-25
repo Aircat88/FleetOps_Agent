@@ -15,6 +15,9 @@ from fleetops.application.services.project_service import ProjectServiceError
 from fleetops.infrastructure.attachments.service import AttachmentError
 from fleetops.webui.auth import bearer_token, is_local_origin
 from fleetops.webui.projections import session_display_payload, thread_payload
+from fleetops.plugins.memory.module import MEMORY_SERVICE
+from fleetops.application.services.memory_service import MemoryServiceError
+from fleetops.domain.memory import MemoryCandidateStatus, MemoryScope
 
 
 WEBUI_CAPABILITIES = {
@@ -59,6 +62,463 @@ def _skill_error(exc: SkillServiceError) -> JSONResponse:
     if exc.code == "import_expired":
         status = 410
     return _json({"error": {"code": exc.code, "message": exc.safe_message}}, status)
+
+
+def _memory_error(exc: MemoryServiceError) -> JSONResponse:
+    status = 404 if exc.code in {"memory_not_found"} else 409 if exc.code in {"memory_revision_conflict", "memory_candidate_resolved"} else 403 if exc.code in {"memory_disabled", "memory_scope_denied"} else 503
+    return _json({"error": {"code": exc.code, "message": exc.safe_message}}, status)
+
+
+def _memory_service(request: Request):
+    registry = request.app.state.gateway.application.plugin_registry
+    if registry is None:
+        return None
+    try:
+        return registry.require(MEMORY_SERVICE)
+    except KeyError:
+        return None
+
+
+async def _memory_access(request: Request):
+    project_id = str(request.query_params.get("project_id") or "")
+    session_id = str(request.query_params.get("session_id") or "webui-memory")
+    return await _memory_access_for_project(request, project_id, session_id)
+
+
+async def _memory_access_for_project(
+    request: Request, project_id: str, session_id: str = "webui-memory"
+):
+    if not project_id:
+        raise MemoryServiceError("memory_scope_denied", "An active project is required.")
+    application = request.app.state.gateway.application
+    if application.projects is None:
+        raise MemoryServiceError("memory_scope_denied", "An active project is required.")
+    try:
+        return await application.projects.access_context(
+            project_id=project_id,
+            actor_id=request.app.state.gateway.actor_id,
+            session_id=session_id,
+            environment_id=request.app.state.gateway.environment_id,
+        )
+    except ProjectServiceError as exc:
+        raise MemoryServiceError(exc.code, exc.safe_message) from exc
+
+
+async def _memory_mutation(
+    request: Request, service, access, operation: str, *, status_code: int = 200,
+) -> tuple[str | None, JSONResponse | None]:
+    """Return a durable replay before any Memory mutation is attempted."""
+
+    key = request.headers.get("idempotency-key")
+    if not key:
+        return None, _json({"error": {
+            "code": "idempotency_required", "message": "Idempotency-Key is required.",
+        }}, 422)
+    replay = await service.idempotency_response(access, operation=operation, key=key)
+    return key, (_json(replay, status_code) if replay is not None else None)
+
+
+async def _save_memory_mutation(
+    service, access, operation: str, key: str, value: dict[str, object],
+) -> None:
+    await service.save_idempotency_response(access, operation=operation, key=key, value=value)
+
+
+def _candidate_payload(item) -> dict[str, object]:
+    return {
+        "candidate_id": item.candidate_id, "scope": item.scope.value, "project_id": item.project_id,
+        "kind": item.kind.value, "title": item.title, "content": item.content,
+        "applicable_conditions": item.applicable_conditions,
+        "sources": [{"source_kind": source.source_kind, "citation": source.citation, "version": source.version, "available": source.available} for source in item.sources],
+        "status": item.status.value, "revision": item.revision, "content_hash": item.content_hash,
+        "reason": item.reason, "created_at": item.created_at.isoformat(), "updated_at": item.updated_at.isoformat(),
+    }
+
+
+def _record_payload(record, revision=None) -> dict[str, object]:
+    active = revision or (record.revisions[0] if record.revisions else None)
+    return {
+        "memory_id": record.memory_id, "scope": record.scope.value, "project_id": record.project_id,
+        "kind": record.kind.value, "status": record.status.value, "active_revision": record.active_revision,
+        "title": active.title if active else None, "content": active.content if active else None,
+        "applicable_conditions": active.applicable_conditions if active else None,
+        "revision_id": active.revision_id if active else None,
+        "sources": [{"source_kind": source.source_kind, "citation": source.citation, "version": source.version, "available": source.available} for source in (active.sources if active else ())],
+        "relations": [{"relation": relation.value, "memory_id": related} for relation, related in record.relations],
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
+        "last_used_at": record.last_used_at.isoformat() if record.last_used_at else None,
+    }
+
+
+async def memories(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        access = await _memory_access(request)
+        if request.path_params.get("memory_id"):
+            revision = await service.read(access, request.path_params["memory_id"])
+            record = await service.get_record(access, request.path_params["memory_id"])
+            return _json(_record_payload(record, revision)) if record is not None else _json({"error": {"code": "memory_not_found", "message": "Memory record was not found."}}, 404)
+        values = await service.list_records(access)
+        return _json({"memories": [_record_payload(item) for item in values]})
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+
+
+async def memory_candidates(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        access = await _memory_access(request)
+        values = await service.list_candidates(access)
+        return _json({"candidates": [_candidate_payload(item) for item in values]})
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+
+
+async def memory_candidate_mutation(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        access = await _memory_access(request)
+        candidate_id = request.path_params["candidate_id"]
+        body = await request.json()
+        candidate = await service.get_candidate(access, candidate_id)
+        if request.url.path.endswith("/reject"):
+            operation = "memory_candidate_reject:" + candidate_id
+            key, replay = await _memory_mutation(request, service, access, operation)
+            if replay is not None:
+                return replay
+            assert key is not None
+            result = await service.reject(access, candidate_id, reason=str(body.get("reason") or "user_rejected"))
+            response = {"candidate": _candidate_payload(result)}
+            await _save_memory_mutation(service, access, operation, key, response)
+            return _json(response)
+        scope = MemoryScope(str(body.get("scope_kind") or body.get("scope") or candidate.scope.value))
+        operation = "memory_candidate_confirm:" + candidate_id
+        idempotency_key, replay = await _memory_mutation(request, service, access, operation, status_code=201)
+        if replay is not None:
+            return replay
+        assert idempotency_key is not None
+        record, revision = await service.confirm(access, candidate_id, expected_revision=int(body.get("expected_revision", 0)), content_hash=str(body.get("content_hash") or ""), scope=scope)
+        response = {"memory": _record_payload(record, revision)}
+        await service.save_idempotency_response(access, operation=operation, key=idempotency_key, value=response)
+        return _json(response, 201)
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid memory request."}}, 422)
+
+
+async def memory_candidate_update(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        from fleetops.application.ports.memory import CandidateUpdate
+        access = await _memory_access(request)
+        body = await request.json()
+        operation = "memory_candidate_update:" + request.path_params["candidate_id"]
+        key, replay = await _memory_mutation(request, service, access, operation)
+        if replay is not None:
+            return replay
+        assert key is not None
+        candidate = await service.update_candidate(access, request.path_params["candidate_id"], CandidateUpdate(
+            expected_revision=int(body["expected_revision"]), content_hash=str(body["content_hash"]),
+            title=str(body["title"]), content=str(body["content"]),
+            applicable_conditions=str(body.get("applicable_conditions") or ""),
+            suggested_scope=MemoryScope(str(body.get("scope") or "project")),
+            reason=str(body.get("reason") or "user_edit"),
+        ))
+        response = {"candidate": _candidate_payload(candidate)}
+        await _save_memory_mutation(service, access, operation, key, response)
+        return _json(response)
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+    except (KeyError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid memory candidate update."}}, 422)
+
+
+async def memory_record_mutation(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        access = await _memory_access(request)
+        memory_id = request.path_params["memory_id"]
+        if request.url.path.endswith("/purge"):
+            body = await request.json()
+            if str(body.get("confirm_memory_id") or "") != memory_id:
+                return _json({"error": {"code": "purge_confirmation_required", "message": "Enter the memory ID to confirm purge."}}, 422)
+            operation = "memory_purge:" + memory_id
+            key, replay = await _memory_mutation(request, service, access, operation)
+            if replay is not None:
+                return replay
+            assert key is not None
+            await service.purge(access, memory_id)
+            response = {"purged": True, "memory_id": memory_id, "backup_boundary": "Existing SQLite backups and user exports are not erased."}
+            await _save_memory_mutation(service, access, operation, key, response)
+            return _json(response)
+        operation = "memory_retire:" + memory_id
+        key, replay = await _memory_mutation(request, service, access, operation)
+        if replay is not None:
+            return replay
+        assert key is not None
+        record = await service.retire(access, memory_id)
+        response = {"memory": _record_payload(record)}
+        await _save_memory_mutation(service, access, operation, key, response)
+        return _json(response)
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+
+
+async def memory_record_update(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        from fleetops.application.ports.memory import MemoryRevisionInput
+        from fleetops.domain.memory import MemoryKind
+        access = await _memory_access(request)
+        body = await request.json()
+        operation = "memory_revise:" + request.path_params["memory_id"]
+        key, replay = await _memory_mutation(request, service, access, operation)
+        if replay is not None:
+            return replay
+        assert key is not None
+        record, revision = await service.revise(access, request.path_params["memory_id"], MemoryRevisionInput(
+            expected_active_revision=int(body["expected_active_revision"]),
+            title=str(body["title"]), content=str(body["content"]),
+            applicable_conditions=str(body.get("applicable_conditions") or ""),
+            kind=MemoryKind(str(body["kind"])),
+        ))
+        response = {"memory": _record_payload(record, revision)}
+        await _save_memory_mutation(service, access, operation, key, response)
+        return _json(response)
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+    except (KeyError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid memory revision."}}, 422)
+
+
+async def memory_export(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        return _json({"schema_version": 2, "records": list(await service.export_records(await _memory_access(request)))})
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+
+
+async def memory_project_settings(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        access = await _memory_access(request)
+        if request.method == "GET":
+            value = await service.project_settings(access)
+        else:
+            body = await request.json()
+            enabled = body.get("enabled")
+            revision = body.get("expected_revision")
+            if not isinstance(enabled, bool) or not isinstance(revision, int) or revision < 0:
+                raise ValueError("invalid memory project settings")
+            key, replay = await _memory_mutation(request, service, access, "memory_project_settings")
+            if replay is not None:
+                return replay
+            assert key is not None
+            value = await service.set_project_enabled(
+                access, enabled=enabled, expected_revision=revision
+            )
+            response = {"enabled": value.enabled, "revision": value.revision}
+            await _save_memory_mutation(service, access, "memory_project_settings", key, response)
+            return _json(response)
+        return _json({"enabled": value.enabled, "revision": value.revision})
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid memory project settings."}}, 422)
+
+
+async def memory_import(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        body = await request.json()
+        records = body.get("records", ())
+        if not isinstance(records, list):
+            raise ValueError("records must be a list")
+        access = await _memory_access(request)
+        key, replay = await _memory_mutation(request, service, access, "memory_import", status_code=201)
+        if replay is not None:
+            return replay
+        assert key is not None
+        candidates = await service.import_as_candidates(
+            access, tuple(item for item in records if isinstance(item, dict))
+        )
+        response = {"candidates": [_candidate_payload(item) for item in candidates]}
+        await _save_memory_mutation(service, access, "memory_import", key, response)
+        return _json(response, 201)
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid memory import."}}, 422)
+
+
+async def memory_copy(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        source = await _memory_access(request)
+        body = await request.json()
+        operation = "memory_copy:" + request.path_params["memory_id"]
+        key, replay = await _memory_mutation(request, service, source, operation, status_code=201)
+        if replay is not None:
+            return replay
+        assert key is not None
+        target = await _memory_access_for_project(
+            request, str(body["target_project_id"]), str(body.get("target_session_id") or "webui-memory"),
+        )
+        candidate = await service.copy_to_project(
+            source, target, request.path_params["memory_id"],
+            target_scope=MemoryScope(str(body.get("scope") or "project")),
+        )
+        response = {"candidate": _candidate_payload(candidate)}
+        await _save_memory_mutation(service, source, operation, key, response)
+        return _json(response, 201)
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+    except (KeyError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid memory copy."}}, 422)
+
+
+async def memory_migrate(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        source = await _memory_access(request)
+        body = await request.json()
+        operation = "memory_migrate:" + request.path_params["memory_id"]
+        key, replay = await _memory_mutation(request, service, source, operation, status_code=201)
+        if replay is not None:
+            return replay
+        assert key is not None
+        target = await _memory_access_for_project(
+            request, str(body["target_project_id"]), str(body.get("target_session_id") or "webui-memory"),
+        )
+        candidate = await service.migrate_to_project(
+            source, target, request.path_params["memory_id"],
+            target_scope=MemoryScope(str(body.get("scope") or "project")),
+        )
+        response = {"candidate": _candidate_payload(candidate)}
+        await _save_memory_mutation(service, source, operation, key, response)
+        return _json(response, 201)
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+    except (KeyError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid memory migration."}}, 422)
+
+
+async def memory_review_request(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        body = await request.json()
+        access = await _memory_access(request)
+        key, replay = await _memory_mutation(request, service, access, "memory_review_request", status_code=202)
+        if replay is not None:
+            return replay
+        assert key is not None
+        job = await service.request_review(
+            access, focus=str(body.get("focus") or ""),
+        )
+        response = {"job": {
+            "job_id": job.job_id, "status": job.status,
+            "trigger": job.trigger.value, "session_id": job.session_id,
+        }}
+        await _save_memory_mutation(service, access, "memory_review_request", key, response)
+        return _json(response, 202)
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid review request."}}, 422)
+
+
+async def memory_reviews(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        access = await _memory_access(request)
+        jobs = await service.review_jobs(access)
+        return _json({"jobs": [{
+            "job_id": item.job_id, "status": item.status,
+            "trigger": item.trigger.value, "session_id": item.session_id,
+            "candidate_count": item.result_count,
+            "error_code": item.last_error_code,
+            "created_at": item.created_at.isoformat(),
+        } for item in jobs]})
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
+
+
+async def memory_activity(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _memory_service(request)
+    if service is None:
+        return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
+    try:
+        access = await _memory_access(request)
+        values = await service.activity(access)
+        return _json({"activities": [{
+            "activity_id": item.activity_id,
+            "session_id": item.session_id,
+            "kind": item.kind.value,
+            "title": item.title,
+            "status": item.status,
+            "memory_id": item.memory_id,
+            "candidate_id": item.candidate_id,
+            "created_at": item.created_at.isoformat(),
+        } for item in values]})
+    except MemoryServiceError as exc:
+        return _memory_error(exc)
 
 
 async def health(_request: Request) -> JSONResponse:
@@ -551,6 +1011,24 @@ async def commands(request: Request) -> JSONResponse:
                     "icon": "history",
                     "lifecycle": "side_channel",
                     "acceptsArgs": False,
+                },
+                {
+                    "command": "/remember",
+                    "title": "审查记忆",
+                    "description": "从当前会话生成待确认的记忆候选",
+                    "icon": "brain",
+                    "argHint": "[关注点]",
+                    "lifecycle": "side_channel",
+                    "acceptsArgs": True,
+                },
+                {
+                    "command": "/memory",
+                    "title": "会话记忆开关",
+                    "description": "为当前会话开启或关闭记忆检索和复盘",
+                    "icon": "brain",
+                    "argHint": "on|off",
+                    "lifecycle": "side_channel",
+                    "acceptsArgs": True,
                 },
                 {
                     "command": "/model",

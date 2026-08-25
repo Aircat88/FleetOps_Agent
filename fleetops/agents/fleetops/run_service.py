@@ -85,6 +85,7 @@ class PersistentRunCoordinator:
             actor_id, spec, session.session_id, session.revision + 1, run_id,
             await self._project_access(session, actor_id),
         )
+        context.disabled_plugin_ids = session.disabled_plugin_ids
         trigger = (
             MessageRecord(
                 message_id=f"m-{uuid4().hex}", session_id=session.session_id,
@@ -580,6 +581,13 @@ def _new_run_record(
         prompt_snapshot={
             "version": spec.prompt_version,
             "plugin_instructions": list(spec.plugin_instructions),
+            "plugin_audit_assets": [
+                {"plugin_id": str(plugin.get("id", "")), **asset}
+                for plugin in spec.plugin_snapshot
+                if isinstance(plugin, Mapping)
+                for asset in plugin.get("audit_assets", ())
+                if isinstance(asset, dict)
+            ],
         },
         toolset_snapshot={
             "snapshot_schema_version": 1,

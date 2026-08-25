@@ -151,6 +151,7 @@ class SessionMetadata(BaseModel):
     workspace_root: str | None = None
     machine_scope: tuple[str, ...] = ()
     scope_revision: int = Field(default=1, ge=1)
+    disabled_plugin_ids: tuple[str, ...] = ()
 
 
 class SessionReplayEntry(BaseModel):

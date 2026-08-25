@@ -925,12 +925,37 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
     llm = FakeLLM(
         (
             response(text="x" * 85_000),
-            plain_response("## Objective\n- continue the session"),
+            plain_response("""1. Primary Request and Intent
+- continue the session
+
+2. Key Technical Concepts
+- (none)
+
+3. Files and Code Sections
+- (none)
+
+4. Errors and fixes
+- (none)
+
+5. Problem Solving
+- (none)
+
+6. All user messages
+- first
+
+7. Pending Tasks
+- (none)
+
+8. Current Work
+- continue
+
+9. Optional Next Step
+1. continue"""),
             response(text="done"),
             response(text="continued after restart"),
         ),
         model_id="fake-model",
-        capabilities=ModelCapabilities(True, False, False, 24_000),
+        capabilities=ModelCapabilities(True, False, False, 50_000),
     )
     settings = FleetOpsSettings(
         workspace_root=tmp_path / "workspace",
@@ -945,9 +970,11 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
     application = build_fleetops_application(
         llm,
         application_settings=settings,
+        plugin_configs={"memory": {"review_enabled": False}},
         context_settings=ContextSettings(
             max_tokens=6000,
             compaction_output_tokens=1024,
+            working_summary_enabled=False,
             _env_file=None,
         ),
     )
@@ -973,17 +1000,19 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
     assert compacted[0].coverage_start_message_id is not None
     assert compacted[0].coverage_end_message_id is not None
     assert compacted[0].tail_start_message_id is not None
-    assert compacted[0].protocol["strategy"] == "llm_structured_summary_v1"
+    assert compacted[0].protocol["strategy"] == "llm_claude_snapshot_v3"
     assert llm.requests[1].tool_choice == "none"
-    assert "## Objective" in (llm.requests[1].messages[0].content or "")
+    assert "1. Primary Request and Intent" in (llm.requests[1].messages[0].content or "")
     assert "session_scope=" in (llm.requests[1].messages[0].content or "")
 
     resumed_application = build_fleetops_application(
         llm,
         application_settings=settings,
+        plugin_configs={"memory": {"review_enabled": False}},
         context_settings=ContextSettings(
             max_tokens=6000,
             compaction_output_tokens=1024,
+            working_summary_enabled=False,
             _env_file=None,
         ),
     )
@@ -1004,10 +1033,10 @@ async def test_successful_history_compaction_is_appended_with_coverage(tmp_path)
     assert resumed.response.answer == "continued after restart"
     restored_request = llm.requests[3]
     restored_summary = next(
-        item
-        for item in restored_request.messages
-        if item.role is LLMRole.SYSTEM
-        and "## Objective\n- continue the session" in (item.content or "")
+            item
+            for item in restored_request.messages
+            if item.role is LLMRole.SYSTEM
+            and "1. Primary Request and Intent\n- continue the session" in (item.content or "")
     )
     assert restored_summary.role is LLMRole.SYSTEM
     assert all("x" * 100 not in (item.content or "") for item in restored_request.messages)

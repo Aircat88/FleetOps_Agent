@@ -1,5 +1,14 @@
 # Third-Party Notices
 
+## Claude Code source snapshot
+
+Phase 9 context compaction, SessionWorkingSummary, Memory policy, review and
+selector prompts are adapted from the `claude-code-main` source-only snapshot
+dated 2026-08-24. Their locked source hashes, runtime hashes and FleetOps
+adaptation manifests are maintained in `tests/fixtures/prompts/claude_prompt_golden.json`.
+The runtime registry is `fleetops/prompts/catalog.py`; it preserves attribution
+and does not copy Claude Code's file writes, team scope, or permission model.
+
 ## nanobot 0.2.2 document preparation
 
 `fleetops/infrastructure/attachments/nanobot_document_extractor.py` preserves

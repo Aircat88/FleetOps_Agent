@@ -59,6 +59,13 @@ class RuntimeEventType(StrEnum):
     ATTACHMENT_PREPARED = "attachment_prepared"
     ATTACHMENT_REJECTED = "attachment_rejected"
     PROVIDER_ATTACHMENT_LOWERED = "provider_attachment_lowered"
+    AGENT_TURN_COMPLETED = "agent_turn_completed"
+    CONTEXT_COMPACTED = "context_compacted"
+    CONTEXT_COMPACTION_FAILED = "context_compaction_failed"
+    CONTEXT_CONTRIBUTION = "context_contribution"
+    MEMORY_HINT = "memory_hint"
+    MEMORY_REVIEW = "memory_review"
+    MEMORY_CANDIDATE_PROPOSED = "memory_candidate_proposed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +94,19 @@ class RuntimeEvent:
             "occurred_at": self.occurred_at.isoformat(),
             "payload": dict(self.payload),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeEventDelivery:
+    """A durable, subscriber-specific delivery lease for one RuntimeEvent."""
+
+    event: RuntimeEvent
+    subscription_id: str
+    attempts: int
+
+    def __post_init__(self) -> None:
+        if not self.subscription_id.strip() or self.attempts < 0:
+            raise ValueError("runtime event delivery is invalid")
 
 
 class EventSink(Protocol):

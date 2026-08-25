@@ -237,6 +237,53 @@ class TurnCompleted(ProductEvent):
         return {"status": self.status}
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MemoryHintCard(ProductEvent):
+    """A safe conversational card for an authorized historical hint."""
+
+    event_type: ClassVar[str] = "memory_hint"
+    attachment_id: str
+    kind: str
+    text: str
+    citations: tuple[str, ...]
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {
+            "attachment_id": self.attachment_id,
+            "kind": self.kind,
+            "text": self.text,
+            "citations": list(self.citations),
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MemoryCandidateCard(ProductEvent):
+    event_type: ClassVar[str] = "memory_candidate_proposed"
+    candidate_id: str
+    title: str
+    status: str
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {"candidate_id": self.candidate_id, "title": self.title, "status": self.status}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MemoryReviewCard(ProductEvent):
+    """Safe status card for an independently scheduled memory review."""
+
+    event_type: ClassVar[str] = "memory_review"
+    job_id: str
+    status: str
+    candidate_count: int = 0
+
+    def payload(self) -> dict[str, JSONValue]:
+        return {
+            "job_id": self.job_id,
+            "status": self.status,
+            "candidate_count": self.candidate_count,
+        }
+
+
 class ProductEventSink(Protocol):
     async def emit(self, event: ProductEvent) -> None: ...
 
@@ -306,6 +353,41 @@ class RuntimeProductEventProjector:
                 usable_input_tokens=usable,
                 context_window_tokens=window,
                 compaction_applied=bool(event.payload.get("compaction_applied", False)),
+            )
+        if event.type is RuntimeEventType.CONTEXT_CONTRIBUTION:
+            attachment_id = event.payload.get("attachment_id")
+            kind = event.payload.get("kind")
+            text = event.payload.get("text")
+            citations = event.payload.get("citations")
+            if not all(isinstance(item, str) for item in (attachment_id, kind, text)):
+                return None
+            if not kind.startswith("historical_memory"):
+                return None
+            return MemoryHintCard(
+                **common, attachment_id=attachment_id, kind=kind,
+                text=text[:2048],
+                citations=tuple(item for item in citations if isinstance(item, str)) if isinstance(citations, list) else (),
+            )
+        if event.type is RuntimeEventType.MEMORY_CANDIDATE_PROPOSED:
+            candidate_id = event.payload.get("candidate_id")
+            title = event.payload.get("title")
+            status = event.payload.get("status")
+            if not all(isinstance(item, str) for item in (candidate_id, title, status)):
+                return None
+            return MemoryCandidateCard(
+                **common, candidate_id=candidate_id, title=title[:256], status=status,
+            )
+        if event.type is RuntimeEventType.MEMORY_REVIEW:
+            job_id = event.payload.get("job_id")
+            status = event.payload.get("status")
+            count = event.payload.get("candidate_count", 0)
+            if (
+                not isinstance(job_id, str) or not isinstance(status, str)
+                or not isinstance(count, int) or count < 0
+            ):
+                return None
+            return MemoryReviewCard(
+                **common, job_id=job_id, status=status, candidate_count=count,
             )
         if event.type in {
             RuntimeEventType.LLM_TOOL_INPUT_STARTED,

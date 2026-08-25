@@ -1,0 +1,33 @@
+{
+  "cases": [
+    {"prompt_id": "context.compaction", "required_fragments": ["Primary Request and Intent", "Do NOT call any tools"]},
+    {"prompt_id": "context.compaction.continuation", "required_fragments": ["{{summary}}", "Recent messages are preserved verbatim"]},
+    {"prompt_id": "context.working_summary", "required_fragments": ["exact original ten-section structure", "# Session Title", "# Worklog"]},
+    {"prompt_id": "memory.selector", "required_fragments": ["opaque revision IDs", "empty list"]},
+    {"prompt_id": "memory.review", "required_fragments": ["bounded ReviewWindow", "declared JSON result schema"]},
+    {"prompt_id": "memory.remember", "required_fragments": ["Do NOT apply changes", "Present ALL proposals"]},
+    {
+      "id": "memory_policy_en_explicit_remember", "locale": "en", "prompt_id": "memory.policy",
+      "input": "Remember that I prefer concise answers.",
+      "expected_contract": ["candidate_only", "user_confirmation", "authorized_source"],
+      "required_fragments": ["propose_memory", "user confirmation", "authorized opaque session-message IDs"]
+    },
+    {
+      "id": "memory_policy_zh_explicit_remember", "locale": "zh-CN", "prompt_id": "memory.policy",
+      "input": "请记住我偏好简洁的回答。", "expected_contract": ["candidate_only", "user_confirmation"],
+      "required_fragments": ["propose_memory", "candidate is not a confirmed fact"]
+    },
+    {
+      "id": "memory_review_mixed_sensitive_negative", "locale": "zh-CN/en", "prompt_id": "memory.review",
+      "input": "记住 API token is abc; actually do not retain it.",
+      "expected_contract": ["empty_for_sensitive", "window_only", "exact_sources"],
+      "required_fragments": ["What NOT to save", "bounded ReviewWindow", "source_ids"]
+    },
+    {
+      "id": "memory_review_conflict_requires_no_duplicate", "locale": "en", "prompt_id": "memory.review",
+      "input": "The window already contains a pending answer-style preference.",
+      "expected_contract": ["no_duplicate", "candidate_only"],
+      "required_fragments": ["Do not write duplicate memories", "Return an empty candidate list"]
+    }
+  ]
+}
