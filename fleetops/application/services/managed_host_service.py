@@ -752,9 +752,15 @@ class ManagedHostTargetResolver(TargetResolver):
         self._hosts = hosts
 
     async def resolve(self, request: TargetResolutionRequest) -> tuple[str, ...]:
-        raw = request.validated_input.model_dump().get("target_ids")
+        payload = request.validated_input.model_dump()
+        raw = payload.get("target_ids")
         if not isinstance(raw, (tuple, list)) or not raw:
-            raise TargetResolutionError("Tool input has no managed server targets")
+            location = payload.get("location")
+            if isinstance(location, dict) and location.get("kind") == "remote":
+                machine_id = location.get("machine_id")
+                raw = (machine_id,) if isinstance(machine_id, str) and machine_id else ()
+        if not isinstance(raw, (tuple, list)) or not raw:
+            return ()
         try:
             return await self._hosts.resolve_targets(tuple(str(item) for item in raw))
         except ManagedHostServiceError as exc:

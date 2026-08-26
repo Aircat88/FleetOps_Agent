@@ -3,7 +3,7 @@ agent_id: fleetops
 tools:
   - update_task_record
   - fleetops_request_user_input
-  - linux_execute_readonly_commands
+  - remote_execute
   - calculator_calculate_expression
   - local_execute_command
   - local_execute_readonly_commands

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "phase": "10.2",
+  "phase": "10.3",
   "source_snapshot": {
     "repository": "claude-code-main",
     "build": "2026-08-24",
@@ -16,12 +16,12 @@
         {"path": "src/tools/FileWriteTool/FileWriteTool.ts#FileWriteTool", "sha256": "996A5284E0376C8686BDD2F8D2E66F740C5E1D8CEBF3CA95A79F92876D91FE80"}
       ],
       "fleetops_files_and_symbols": [
-        {"path": "fleetops/tools/builtin/read_file.py#ReadFileTool", "sha256": "5195A4A6208C26C2B89CFC37A539D5D5ABB77709E5FC0799A316549FF93F3CEB"},
-        {"path": "fleetops/tools/builtin/list_files.py#ListFilesTool", "sha256": "D6CA4759D2515AFCF1340E78AE1431AE57C7A6E6B3AECA0A1E18E057F61503F5"},
-        {"path": "fleetops/tools/builtin/search_text.py#SearchTextTool", "sha256": "523527AADA4EA52C2B3487BD3415F6198335A5DFFBA605055043CE83EF302820"},
-        {"path": "fleetops/tools/builtin/edit_file.py#EditFileTool", "sha256": "A6AD9A3AE4BC1C1E8EB7B32CFD9218ABD2AD798F4570B68E48567F624704E2D5"},
-        {"path": "fleetops/tools/builtin/create_file.py#CreateFileTool", "sha256": "533780C0B0CEC9FE50A085DB065A86EE182CC3DBC5421B6B52699C801E85FAF7"},
-        {"path": "fleetops/tools/builtin/apply_patch.py#ApplyPatchTool", "sha256": "DD028257E06F1420CA3BF59FFE130030FA5F25EA1C4D1F5F46D1C046B2963565"}
+        {"path": "fleetops/tools/builtin/read_file.py#ReadFileTool", "sha256": "CB2089C7D8124730E64C36D57B0A6E139D007F6253E86709316A144F2BE6588F"},
+        {"path": "fleetops/tools/builtin/list_files.py#ListFilesTool", "sha256": "5ED81BB81BFFDAD935744E6972937469637DD6DEE3D80F370A22D9BEBB528E98"},
+        {"path": "fleetops/tools/builtin/search_text.py#SearchTextTool", "sha256": "08B105C1130A5B4EB795CF1C06826C22E36CE45444B3BCEC140F13207C95EC5B"},
+        {"path": "fleetops/tools/builtin/edit_file.py#EditFileTool", "sha256": "4D5E9B5E7DEEC7FE0D6FED564AEDC7BA39D68AD911B22F8483A50F213A703593"},
+        {"path": "fleetops/tools/builtin/create_file.py#CreateFileTool", "sha256": "B73781FE3C9ED2C1556AFFD26BBCF9BC526BCB0758DFB8EAACE184DB2BE8E191"},
+        {"path": "fleetops/tools/builtin/apply_patch.py#ApplyPatchTool", "sha256": "12510DC35B7314932696DF435BD222E4FF48DD835BC9AD82E8581C9DE6A0D620"}
       ],
       "adaptation": "Retains bounded file semantics but replaces direct tool permissions with FleetOps workspace guards, prepared actions, policy, audit, hashes, and artifacts."
     },
@@ -63,6 +63,16 @@
         {"path": "fleetops/tools/prompts/lsp.py#DESCRIPTION", "sha256": "8C4B079FAE79F88715CBF884D8E9237D61FA621B45311D3DD23AE084E019A974"}
       ],
       "adaptation": "Runs bounded local Python and TypeScript stdio servers behind the LspPort; semantic evidence cannot edit files or bypass Runtime."
+    },
+    {
+      "id": "remote_operations",
+      "source_files_and_symbols": [],
+      "fleetops_files_and_symbols": [
+        {"path": "fleetops/tools/builtin/remote_execute.py#RemoteExecuteTool", "sha256": "6C52094DA295ED3A18D72FE3758F02CFB25BDB07C583E7D86C27D145667AF9C3"},
+        {"path": "fleetops/application/services/remote_execution_service.py#RemoteExecutionService", "sha256": "4073885719DAF890E421878D5053925305E3DC0E06E35653B49B1AAFD52EF960"},
+        {"path": "fleetops/infrastructure/remote/remote_workspace.py#RemoteWorkspace", "sha256": "650B0DC7AC0119842845BBB4F7E7734EFA892B9359D4A3647ADA321B365FE119"}
+      ],
+      "adaptation": "FleetOps-original single-approval remote workspace and Bash execution contract; scope, host identity, artifacts, and audit remain Runtime-owned."
     }
   ]
 }

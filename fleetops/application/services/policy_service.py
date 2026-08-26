@@ -51,6 +51,13 @@ class FleetOpsPolicy:
             return self._deny("environment_denied", "Environment is not allowed")
         if self._allowed_actor_ids is not None and request.actor_id not in self._allowed_actor_ids:
             return self._deny("actor_denied", "Actor is not allowed")
+        if request.protocol is CapabilityProtocol.REMOTE_SHELL:
+            return PolicyDecision(
+                PolicyDisposition.REQUIRE_APPROVAL,
+                "remote_execute_approval_required",
+                "Every remote command requires an explicit one-time approval.",
+                grantable=False,
+            )
         if (
             request.protocol is not CapabilityProtocol.LOCAL_SHELL
             and any(clause.effect_class is EffectClass.UNKNOWN for clause in request.clauses)

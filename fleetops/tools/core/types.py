@@ -21,9 +21,7 @@ from fleetops.application.ports.policy import CapabilityProtocol
 from fleetops.application.ports.local_execution import FrozenLocalExecution
 from fleetops.application.services.interaction_service import InteractionIntent
 from fleetops.application.services.prepared_action_service import (
-    ActionPreview,
-    EffectDescriptor,
-    ReplaySemantics,
+    ActionPreview, EffectDescriptor, ExecutionSnapshot, ReplaySemantics,
 )
 from fleetops.application.services.verification_service import VerificationContract
 from fleetops.domain.project import ProjectAccessContext
@@ -47,6 +45,7 @@ class ToolTargetKind(StrEnum):
     NONE = "none"
     ENVIRONMENT = "environment"
     HOST_SET = "host_set"
+    LOCATION = "location"
 
 
 class SessionAuthorizationDecision(StrEnum):
@@ -363,11 +362,10 @@ class ToolProgressKind(StrEnum):
     CALCULATION = "calculation"
     USER_INPUT = "user_input"
     LOCAL_EXECUTION = "local_execution"
-    CONTROLLED_EXECUTION = "controlled_execution"
+    REMOTE_EXECUTION = "remote_execution"
     PLAN = "plan"
     WORKSPACE = "workspace"
     WEB = "web"
-    FILE_TRANSFER = "file_transfer"
 
 
 class ToolConvergenceGroup(StrEnum):
@@ -377,7 +375,6 @@ class ToolConvergenceGroup(StrEnum):
     CALCULATION = "calculation"
     INTERACTION = "interaction"
     LOCAL_EXECUTION = "local_execution"
-    CONTROLLED_EXECUTION = "controlled_execution"
 
 
 def validate_tool_name(name: str) -> str:
@@ -570,6 +567,7 @@ class ToolExecutionContext:
 
     workspace_root: str | None = None
     local_execution: FrozenLocalExecution | None = None
+    execution_snapshot: ExecutionSnapshot | None = None
     project_access: ProjectAccessContext | None = None
     disabled_plugin_ids: frozenset[str] = frozenset()
 
@@ -640,6 +638,7 @@ class PreparedOperation(BaseModel):
     preview: ActionPreview
     replay_semantics: ReplaySemantics
     verification_contract: VerificationContract | None
+    execution_snapshot: ExecutionSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)

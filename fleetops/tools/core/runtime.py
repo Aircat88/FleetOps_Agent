@@ -78,6 +78,7 @@ from fleetops.tools.core.preparation import ValidatedCall
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.types import (
     PreparedOperation,
+    ReconcileContext,
     RepairOwner,
     RetryPolicy,
     SessionAuthorizationDecision,
@@ -92,6 +93,7 @@ from fleetops.tools.core.types import (
     ToolResult,
     ToolReceipt,
     ToolStatus,
+    ToolTiming,
     ToolTargetKind,
     ToolValidationIssue,
 )
@@ -421,6 +423,7 @@ class ToolRuntime:
             resolved_targets=action.resolved_targets, effect=action.effect,
             preview=action.preview, replay_semantics=action.replay_semantics,
             verification_contract=action.verification_contract,
+            execution_snapshot=action.execution_snapshot,
         )
         authorization = SingleUseAuthorization(
             authorization_id=f"authorization-{request.interaction_id}",
@@ -702,7 +705,9 @@ class ToolRuntime:
                 # host targets therefore always use the frozen Session scope gate,
                 # just like effectful remote operations do.
                 if (
-                    definition.target_kind is ToolTargetKind.HOST_SET
+                    definition.target_kind in (
+                        ToolTargetKind.HOST_SET, ToolTargetKind.LOCATION,
+                    )
                     and self._session_authorizer is not None
                 ):
                     session_decision = await self._session_authorizer.authorize(
@@ -771,6 +776,14 @@ class ToolRuntime:
                     )
                 return policy_decision
             if session_decision is SessionAuthorizationDecision.ASK:
+                if targets:
+                    return PolicyDecision(
+                        PolicyDisposition.REQUIRE_APPROVAL,
+                        "remote_effect_approval_required",
+                        "Every remote effect requires a one-time approval.",
+                        matched_rule_ids=("session:remote-scope",),
+                        grantable=False,
+                    )
                 if policy_decision.disposition is PolicyDisposition.REQUIRE_APPROVAL:
                     return policy_decision
                 return PolicyDecision(
@@ -856,7 +869,9 @@ class ToolRuntime:
             identity_refs=permission.service_ids,
             inventory_snapshot_id=permission.inventory_snapshot_id,
             execution_snapshot=(
-                LocalExecutionSnapshot(execution=permission.local_execution)
+                operation.execution_snapshot
+                if operation.execution_snapshot is not None
+                else LocalExecutionSnapshot(execution=permission.local_execution)
                 if permission.local_execution is not None
                 else NoExecutionSnapshot()
             ),
@@ -1156,6 +1171,7 @@ class ToolRuntime:
                     if action is None
                     else None
                 ),
+                execution_snapshot=action.execution_snapshot if action is not None else None,
             )
         except asyncio.CancelledError:
             if action is not None:
@@ -1163,8 +1179,15 @@ class ToolRuntime:
             raise
         if execution.error is not None:
             if action is not None:
-                return await self._settle_unknown(
-                    call.intent, run, execution.error.code, execution.error
+                return await self._reconcile_unknown_effect(
+                    call,
+                    operation,
+                    action,
+                    run,
+                    dispatch_token,
+                    execution.error.code,
+                    execution.error,
+                    execution.timing,
                 )
             outcome = ToolOutcome(ToolResult.failed(execution.error, timing=execution.timing))
             verification = None
@@ -1189,6 +1212,62 @@ class ToolRuntime:
                 outcome, call.intent, run, action, dispatch_token, verification
             )
         return await self._settle(outcome, call.intent, run)
+
+    async def _reconcile_unknown_effect(
+        self,
+        call: ValidatedCall,
+        operation: PreparedOperation,
+        action: PreparedAction,
+        run: RunContext,
+        dispatch_token: str,
+        code: str,
+        error: ToolErrorInfo,
+        timing: ToolTiming,
+    ) -> ToolOutcome:
+        """Run a Tool's declared observation-only reconciliation before settling unknown."""
+
+        if run.session_id is None:
+            return await self._settle_unknown(call.intent, run, code, error)
+        try:
+            reconciliation = await call.registration.tool.reconcile(
+                operation,
+                ReconcileContext(
+                    run_id=run.run_id,
+                    session_id=run.session_id,
+                    source_call_id=call.intent.call_id,
+                    correlation_id=f"{call.intent.call_id}:reconcile:{code}",
+                ),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return await self._settle_unknown(call.intent, run, code, error)
+        if reconciliation.effect_state != "known" or reconciliation.output is None:
+            return await self._settle_unknown(call.intent, run, code, error)
+        processed = self._outputs.validate(
+            reconciliation.output,
+            call.registration.definition,
+            timing,
+        )
+        if isinstance(processed, ToolOutcome):
+            return await self._settle_unknown(call.intent, run, code, error)
+        outcome = ToolOutcome(await self._outputs.build_result(
+            call.intent,
+            operation.resolved_targets,
+            processed.output,
+            timing,
+            run,
+            call.registration.definition,
+            operation.normalized_arguments,
+        ))
+        return await self._settle_effect(
+            outcome,
+            call.intent,
+            run,
+            action,
+            dispatch_token,
+            processed.output.verification,
+        )
 
     async def _settle_unknown(
         self, intent: ToolCallIntent, run: RunContext, code: str,
@@ -1483,6 +1562,8 @@ class ToolRuntime:
         targets = await self._targets.resolve(TargetResolutionRequest(
             environment_id=run.spec.environment_id, validated_input=value
         ))
+        if definition.target_kind is ToolTargetKind.LOCATION and not targets:
+            return ()
         if not targets or len(set(targets)) != len(targets):
             raise TargetResolutionError("Tool target set is empty or unstable")
         return targets

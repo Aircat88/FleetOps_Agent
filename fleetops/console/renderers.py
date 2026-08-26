@@ -265,7 +265,7 @@ TOOL_RENDER_RULES = (
     ToolRenderRule(("search_workspace", "workspace_search"), "Searched", "Searching"),
     ToolRenderRule(("execute_local_command", "local_command"), "Ran", "Running"),
     ToolRenderRule(("linux_read_file",), "Read", "Reading"),
-    ToolRenderRule(("linux_execute_controlled_commands",), "Ran remotely", "Running remotely"),
+    ToolRenderRule(("remote_execute",), "Ran remotely", "Running remotely"),
 )
 
 

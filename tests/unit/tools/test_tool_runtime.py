@@ -7,7 +7,6 @@ import asyncio
 
 import pytest
 
-from fleetops.application.ports.remote_access import RemoteCommandResult
 from fleetops.application.services.inventory_service import (
     InventoryService,
     InventoryTargetResolver,
@@ -20,16 +19,19 @@ from fleetops.testing.fake_ports import (
     StaticPolicy,
 )
 from fleetops.tools.builtin.calculator_calculate_expression import CalculatorTool
+from fleetops.tools.builtin.calculator_calculate_expression import CalculatorInput
 from fleetops.tools.builtin.fleetops_get_environment_context import GetEnvironmentContextTool
 from fleetops.tools.builtin.fleetops_request_user_input import RequestUserInputTool
-from fleetops.tools.builtin.linux_execute_readonly_commands import ExecuteReadOnlyCommandsTool
 from fleetops.tools.builtin.local_execute_command import LocalExecuteCommandTool
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
+from fleetops.tools.core.preparation import ValidatedCall
 from fleetops.tools.core.types import (
-    SessionAuthorizationDecision,
-    ToolCallIntent,
-    ToolStatus,
+    PreparedOperation, ReconcileResult, SessionAuthorizationDecision,
+    ToolCallIntent, ToolErrorCategory, ToolErrorInfo, ToolStatus, ToolTiming,
+)
+from fleetops.application.services.prepared_action_service import (
+    ActionPreview, EffectDescriptor, ReplaySemantics,
 )
 from fleetops.agents.fleetops.tool_calls import DispatchPhase, ToolCallRecord, ToolCallStatus
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
@@ -43,15 +45,6 @@ from fleetops.application.ports.local_execution import (
 )
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from tests.conftest import make_context, make_spec
-
-
-class RecordingRemote:
-    def __init__(self) -> None:
-        self.calls = []
-
-    async def run(self, host_id, command, *, timeout_seconds=None):
-        self.calls.append((host_id, command, timeout_seconds))
-        return RemoteCommandResult(host_id, command.command_id, 0, "Linux", "", 2)
 
 
 def inventory() -> InventoryService:
@@ -160,7 +153,6 @@ async def test_environment_tool_uses_same_runtime_without_remote_or_artifacts():
 @pytest.mark.asyncio
 async def test_calculator_uses_same_runtime_without_remote_access():
     source = inventory()
-    remote = RecordingRemote()
     registry = build_tools(CalculatorTool())
     outcome = (
         await runtime(registry, source).invoke_many(
@@ -180,7 +172,6 @@ async def test_calculator_uses_same_runtime_without_remote_access():
         "expression": "sqrt(81) + 2 ^ 3",
         "result": "17",
     }
-    assert remote.calls == []
 
 
 @pytest.mark.asyncio
@@ -202,84 +193,6 @@ async def test_calculator_invalid_expression_returns_governed_failure():
 
     assert outcome.result.status is ToolStatus.FAILED
     assert outcome.result.error.code == "invalid_arguments"
-
-
-def command_arguments(argv=("uname", "-a")):
-    return json.dumps(
-        {
-            "target_ids": ["gateway-01"],
-            "commands": [
-                {
-                    "command_id": "host_info",
-                    "purpose": "read host information",
-                    "target_ids": ["gateway-01"],
-                    "argv": list(argv),
-                    "timeout_seconds": 5,
-                }
-            ],
-        }
-    )
-
-
-@pytest.mark.asyncio
-async def test_host_tool_resolves_inventory_executes_and_persists_artifact():
-    source = inventory()
-    remote = RecordingRemote()
-    artifacts = MemoryArtifactStore()
-    registry = build_tools(ExecuteReadOnlyCommandsTool(remote))
-    outcome = (
-        await runtime(registry, source, artifacts=artifacts).invoke_many(
-            (ToolCallIntent("cmd", "linux_execute_readonly_commands", command_arguments()),),
-            context(registry.snapshot().names),
-        )
-    )[0]
-
-    assert outcome.result.status is ToolStatus.SUCCESS
-    assert remote.calls[0][0] == "gateway-01"
-    assert len(artifacts.entries) == 1
-    assert outcome.result.artifact_refs == (artifacts.entries[0]["ref"],)
-
-
-@pytest.mark.asyncio
-async def test_readonly_host_tool_is_denied_by_the_frozen_session_scope_before_ssh():
-    class CrossProjectScopeAuthorizer:
-        async def authorize(self, *_args, **_kwargs):
-            return SessionAuthorizationDecision.DENY
-
-    source = inventory()
-    remote = RecordingRemote()
-    registry = build_tools(ExecuteReadOnlyCommandsTool(remote))
-    outcome = (
-        await runtime(
-            registry,
-            source,
-            session_authorizer=CrossProjectScopeAuthorizer(),
-        ).invoke_many(
-            (ToolCallIntent("cross-project", "linux_execute_readonly_commands", command_arguments()),),
-            context(registry.snapshot().names),
-        )
-    )[0]
-
-    assert outcome.result.status is ToolStatus.DENIED
-    assert outcome.result.error.code == "session_scope_denied"
-    assert remote.calls == []
-
-
-@pytest.mark.asyncio
-async def test_dangerous_command_is_denied_before_remote_access():
-    source = inventory()
-    remote = RecordingRemote()
-    registry = build_tools(ExecuteReadOnlyCommandsTool(remote))
-    outcome = (
-        await runtime(registry, source).invoke_many(
-            (ToolCallIntent("rm", "linux_execute_readonly_commands", command_arguments(("rm", "-rf", "/tmp/x"))),),
-            context(registry.snapshot().names),
-        )
-    )[0]
-
-    assert outcome.result.status is ToolStatus.DENIED
-    assert outcome.result.error.code == "command_not_allowed"
-    assert remote.calls == []
 
 
 @pytest.mark.asyncio
@@ -509,3 +422,52 @@ async def test_dynamic_local_unknown_batch_is_rejected_before_execution(tmp_path
 
     assert all(item.result.error.code == "mixed_suspending_or_effectful_tools" for item in outcomes)
     assert execution.started == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_invokes_reconcile_before_settling_an_effect_as_unknown():
+    class ReconcileCountingCalculator(CalculatorTool):
+        def __init__(self) -> None:
+            self.reconcile_calls = 0
+
+        async def reconcile(self, operation, context):
+            del operation, context
+            self.reconcile_calls += 1
+            return ReconcileResult(effect_state="unknown")
+
+    source = inventory()
+    tool = ReconcileCountingCalculator()
+    registry = build_tools(tool)
+    tools = runtime(registry, source)
+    registration = registry.resolve(tool.name)
+    assert registration is not None
+    value = CalculatorInput(expression="1 + 1")
+    intent = ToolCallIntent("reconcile-call", tool.name, value.model_dump_json())
+    operation = PreparedOperation(
+        normalized_arguments=value.model_dump(mode="json"),
+        resolved_targets=(),
+        effect=EffectDescriptor(effect_class="write", external_side_effect=True, reversible=False),
+        preview=ActionPreview(kind="test", summary="test", details={}),
+        replay_semantics=ReplaySemantics.NON_REPLAYABLE,
+        verification_contract=None,
+    )
+    run = context(registry.snapshot().names)
+    run.session_id = "session-1"
+
+    outcome = await tools._reconcile_unknown_effect(
+        ValidatedCall(intent, registration, value),
+        operation,
+        None,  # The unknown branch does not finalize or dereference the frozen action.
+        run,
+        "dispatch-token",
+        "remote_effect_unknown",
+        ToolErrorInfo(
+            "remote_effect_unknown",
+            ToolErrorCategory.REMOTE_EXECUTION,
+            "Remote effect is unknown.",
+        ),
+        ToolTiming(1),
+    )
+
+    assert tool.reconcile_calls == 1
+    assert outcome.result.status is ToolStatus.FAILED

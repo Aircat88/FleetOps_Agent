@@ -130,6 +130,23 @@ class FleetOpsPermissionRequestFactory:
             clauses, service_ids, inventory_snapshot_id = self._controlled_clauses(
                 validated_input, target_ids
             )
+        elif protocol is CapabilityProtocol.REMOTE_SHELL:
+            command = str(getattr(validated_input, "command", ""))
+            working_directory = getattr(validated_input, "working_directory", None)
+            timeout = float(getattr(validated_input, "timeout_seconds", timeout_seconds))
+            clauses = tuple(
+                CapabilityClause(
+                    stage=PlanStage.WRITE, batch_id="remote-execute",
+                    step_id="command", target_id=target_id,
+                    effect_class=EffectClass.WRITE, normalized_pattern=command,
+                    path_scope=(), timeout_seconds=timeout,
+                    working_directory=working_directory,
+                    model_declared_purpose=str(getattr(validated_input, "description", "")),
+                )
+                for target_id in target_ids
+            )
+            service_ids = ()
+            inventory_snapshot_id = None
         elif protocol is CapabilityProtocol.LOCAL_SHELL:
             command_text = str(getattr(validated_input, "command_text", ""))
             working_directory = getattr(validated_input, "working_directory", None)

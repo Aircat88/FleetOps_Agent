@@ -1009,8 +1009,13 @@ class PersistentFleetOpsSessionService:
             remote_scope = await self._managed_hosts.session_scope(record.session_id)
             if remote_scope.revision != record.scope_revision:
                 raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        remote_tools_visible = remote_scope is not None and bool(remote_scope.machine_ids)
+        tool_snapshot = tuple(
+            item for item in spec.tool_snapshot
+            if item.name != "remote_execute" or remote_tools_visible
+        )
         return replace(
-            spec, model_id=record.model_id,
+            spec, model_id=record.model_id, tool_snapshot=tool_snapshot,
             project_snapshot={
                 "project_id": project.project_id,
                 "workspace_root": project.workspace_root,

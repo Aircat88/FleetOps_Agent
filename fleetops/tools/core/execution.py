@@ -15,6 +15,7 @@ from fleetops.agent_runtime.events import JSONValue, RuntimeEventType
 from fleetops.agent_runtime.run_context import RunContext
 from fleetops.application.ports.artifact import ArtifactStore, RedactionClass
 from fleetops.application.ports.local_execution import FrozenLocalExecution
+from fleetops.application.services.prepared_action_service import ExecutionSnapshot
 from fleetops.application.ports.redaction import Redactor
 from fleetops.tools.core.registry import ToolRegistration
 from fleetops.tools.core.types import (
@@ -109,6 +110,7 @@ class HandlerExecutor:
         authorization_id: str | None = None,
         root_user_message_id: str | None = None,
         local_execution: FrozenLocalExecution | None = None,
+        execution_snapshot: ExecutionSnapshot | None = None,
     ) -> HandlerExecution:
         async with self._semaphore:
             return await self._execute(
@@ -124,6 +126,7 @@ class HandlerExecutor:
                 authorization_id=authorization_id,
                 root_user_message_id=root_user_message_id,
                 local_execution=local_execution,
+                execution_snapshot=execution_snapshot,
             )
 
     async def _execute(
@@ -141,6 +144,7 @@ class HandlerExecutor:
         authorization_id: str | None,
         root_user_message_id: str | None,
         local_execution: FrozenLocalExecution | None,
+        execution_snapshot: ExecutionSnapshot | None,
     ) -> HandlerExecution:
         definition = registration.definition
         started = time.monotonic()
@@ -172,6 +176,7 @@ class HandlerExecutor:
                 events=run.events,
                 workspace_root=run.workspace_root,
                 local_execution=local_execution,
+                execution_snapshot=execution_snapshot,
                 project_access=run.project_access,
                 disabled_plugin_ids=run.disabled_plugin_ids,
             )

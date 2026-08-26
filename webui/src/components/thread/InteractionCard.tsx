@@ -20,6 +20,7 @@ export function InteractionCard({
   const prepared = interaction.preparedAction ?? {};
   const preview = objectValue(prepared.preview);
   const details = objectValue(preview.details);
+  const argumentsValue = objectValue(details.arguments);
   const targets = Array.isArray(prepared.targets) ? prepared.targets.map(String) : [];
 
   const submit = (event: FormEvent) => {
@@ -67,9 +68,11 @@ export function InteractionCard({
               <Fact label="验证" value={objectValue(prepared.verification).method} />
               <Fact label="计划 ID" value={prepared.action_id} mono />
               {Object.keys(details).length ? (
-                <pre className="col-span-full max-h-48 overflow-auto rounded-xl bg-muted/55 p-3 text-[11px] leading-relaxed text-foreground/80">
-                  {JSON.stringify(details, null, 2)}
-                </pre>
+                <OperationPreview
+                  toolName={String(prepared.tool_name ?? "")}
+                  argumentsValue={argumentsValue}
+                  details={details}
+                />
               ) : null}
             </div>
           ) : null}
@@ -106,6 +109,51 @@ export function InteractionCard({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function OperationPreview({
+  toolName,
+  argumentsValue,
+  details,
+}: {
+  toolName: string;
+  argumentsValue: Record<string, unknown>;
+  details: Record<string, unknown>;
+}) {
+  const location = objectValue(argumentsValue.location);
+  const changes = Array.isArray(details.changes)
+    ? details.changes.filter((value): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value))
+    : [];
+  if (toolName === "remote_execute") {
+    const verification = Array.isArray(argumentsValue.verification_commands)
+      ? argumentsValue.verification_commands
+      : [];
+    return (
+      <div className="col-span-full space-y-2 border-t border-border/35 pt-2 text-foreground/80">
+        <Fact label="工作目录" value={argumentsValue.working_directory || "受管主机默认目录"} mono />
+        <pre className="max-h-48 overflow-auto rounded-xl bg-muted/55 p-3 text-[11px] leading-relaxed">{String(argumentsValue.command ?? "")}</pre>
+        {verification.length ? <pre className="max-h-32 overflow-auto rounded-xl bg-muted/35 p-3 text-[11px] leading-relaxed">{JSON.stringify(verification, null, 2)}</pre> : null}
+      </div>
+    );
+  }
+  if (location.kind === "remote" && changes.length) {
+    return (
+      <div className="col-span-full space-y-2 border-t border-border/35 pt-2 text-foreground/80">
+        <Fact label="远程目录" value={`${String(location.machine_id ?? "")}: ${String(location.root_path ?? "")}`} mono />
+        {changes.map((change) => (
+          <div key={`${String(change.path)}:${String(change.after_hash)}`} className="space-y-1">
+            <span className="block font-mono text-[11px]">{String(change.operation)} {String(change.path)}</span>
+            <pre className="max-h-40 overflow-auto rounded-xl bg-muted/55 p-3 text-[11px] leading-relaxed">{String(change.diff ?? "")}</pre>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <pre className="col-span-full max-h-48 overflow-auto rounded-xl bg-muted/55 p-3 text-[11px] leading-relaxed text-foreground/80">
+      {JSON.stringify(details, null, 2)}
+    </pre>
   );
 }
 

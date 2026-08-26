@@ -20,6 +20,7 @@ class CapabilityProtocol(StrEnum):
     INVENTORY = "inventory"
     SHELL_ARGV = "shell_argv"
     CONTROLLED_SHELL = "controlled_shell"
+    REMOTE_SHELL = "remote_shell"
 
     LOCAL_SHELL = "local_shell"
 

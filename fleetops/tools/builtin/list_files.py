@@ -10,6 +10,9 @@ from fleetops.tools.core.types import (
     ToolExecutionContext, ToolHandlerOutput, ToolProgressKind,
     ToolRisk, ToolStatus, ToolTargetKind,
 )
+from fleetops.tools.core.workspace_location import (
+    LocalWorkspaceLocation, WorkspaceLocation, resolve_workspace,
+)
 
 TOOL_NAME = "list_files"
 
@@ -17,6 +20,7 @@ TOOL_NAME = "list_files"
 class ListFilesInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     pattern: str = Field(default="**/*", min_length=1, max_length=1024)
+    location: WorkspaceLocation = Field(default_factory=LocalWorkspaceLocation)
     limit: int = Field(default=500, ge=1, le=2000)
 
 
@@ -32,8 +36,9 @@ class ListFilesTool(FleetOpsTool):
     input_model = ListFilesInput
     output_model = ListFilesOutput
 
-    def __init__(self, workspace: WorkspacePort) -> None:
+    def __init__(self, workspace: WorkspacePort, remote_workspaces=None) -> None:
         self._workspace = workspace
+        self._remote_workspaces = remote_workspaces
 
     def get_definition(self) -> ToolDefinition:
         return ToolDefinition(
@@ -41,15 +46,17 @@ class ListFilesTool(FleetOpsTool):
             output_model=self.output_model, read_only=True, concurrency_safe=True,
             exclusive=False, idempotent=True, risk=ToolRisk.LOW, timeout_seconds=10,
             effect_kind=ToolEffectKind.READ, progress_kind=ToolProgressKind.WORKSPACE,
-            convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.NONE,
+            convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.LOCATION,
             operation_family="workspace.list", scope_description="workspace glob",
             authority_owner="workspace_port",
         )
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
-        del context
         assert isinstance(request, ListFilesInput)
-        entries = await self._workspace.list(request.pattern, limit=request.limit + 1)
+        workspace = await resolve_workspace(
+            request.location, context, self._workspace, self._remote_workspaces,
+        )
+        entries = await workspace.list(request.pattern, limit=request.limit + 1)
         truncated = len(entries) > request.limit
         entries = entries[: request.limit]
         data = tuple({"path": item.path, "is_directory": item.is_directory, "byte_count": item.byte_count} for item in entries)
@@ -63,4 +70,4 @@ class ListFilesTool(FleetOpsTool):
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
     if dependencies.workspace is None:
         raise ValueError("workspace is not configured")
-    return ListFilesTool(dependencies.workspace)
+    return ListFilesTool(dependencies.workspace, dependencies.remote_workspaces)

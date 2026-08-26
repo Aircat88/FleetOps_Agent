@@ -62,6 +62,10 @@ class FleetOpsSessionToolAuthorizer:
             return SessionAuthorizationDecision.DENY
         if not _workspace_paths_are_relative(arguments):
             return SessionAuthorizationDecision.DENY
+        # Remote effects always require one explicit approval. A Session's
+        # full-auto mode and reusable local grants cannot authorize SSH writes.
+        if target_ids:
+            return SessionAuthorizationDecision.ASK
         if session.mode is SessionMode.FULL_AUTO:
             return SessionAuthorizationDecision.ALLOW
         if await self.matching_grant_id(

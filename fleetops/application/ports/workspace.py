@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import PurePath
 from typing import Mapping, Protocol
 
 
@@ -55,13 +55,29 @@ class WorkspaceConflictError(RuntimeError):
     pass
 
 
+class WorkspacePartialError(RuntimeError):
+    """A multi-file change stopped after deterministic prior changes committed."""
+
+    def __init__(
+        self,
+        completed: tuple[FileChange, ...],
+        incomplete_paths: tuple[str, ...],
+        *,
+        effect_unknown: bool,
+    ) -> None:
+        self.completed = completed
+        self.incomplete_paths = incomplete_paths
+        self.effect_unknown = effect_unknown
+        super().__init__("remote workspace patch completed only partially")
+
+
 class WorkspaceBoundaryError(ValueError):
     pass
 
 
 class WorkspacePort(Protocol):
     @property
-    def root(self) -> Path: ...
+    def root(self) -> PurePath: ...
     async def read(self, path: str, *, offset: int = 0, line_limit: int = 500, byte_limit: int = 64_000) -> FileContent: ...
     async def read_bytes(self, path: str, *, expected_hash: str | None = None, byte_limit: int = 50_000_000) -> BinaryContent: ...
     async def list(self, pattern: str = "**/*", *, limit: int = 500) -> tuple[FileEntry, ...]: ...
@@ -72,3 +88,22 @@ class WorkspacePort(Protocol):
     async def apply_patch(self, changes: Mapping[str, tuple[str | None, str | None]]) -> tuple[FileChange, ...]: ...
     async def snapshot(self) -> Mapping[str, str]: ...
     async def diff(self, before: Mapping[str, str]) -> tuple[FileChange, ...]: ...
+
+
+class RemoteWorkspacePort(WorkspacePort, Protocol):
+    """A scoped workspace rooted at one managed remote Linux directory."""
+
+    @property
+    def machine_id(self) -> str: ...
+
+    @property
+    def configuration_revision(self) -> int: ...
+
+    @property
+    def host_key_fingerprint(self) -> str: ...
+
+
+class RemoteWorkspaceResolver(Protocol):
+    async def resolve(
+        self, machine_id: str, root_path: str, session_id: str
+    ) -> RemoteWorkspacePort: ...

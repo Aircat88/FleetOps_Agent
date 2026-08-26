@@ -73,11 +73,16 @@ class FleetOpsAgent:
             raise RuntimeConfigurationError("agent snapshot does not match RunSpec")
         if environment_id != spec.environment_id:
             raise RuntimeConfigurationError("request environment does not match RunSpec")
+        expected_contracts = tuple(
+            item for item in self.loop.registry.snapshot().contracts
+            if item.name in spec.tool_names
+        )
         if (
             spec.prompt_version != PROMPT_VERSION
-            or spec.tool_names != self.tool_names
             or tuple(item.as_dict() for item in spec.tool_snapshot)
-            != tuple(item.as_dict() for item in self.loop.registry.snapshot().contracts)
+            != tuple(item.as_dict() for item in expected_contracts)
+            or set(self.tool_names).difference(spec.tool_names) - {"remote_execute"}
+            or set(spec.tool_names).difference(self.tool_names)
         ):
             raise RuntimeConfigurationError("prompt or Tool snapshot does not match Agent")
         if not self.runtime.llm_for(spec.model_id).capabilities.tool_calling:

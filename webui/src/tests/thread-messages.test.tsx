@@ -896,4 +896,69 @@ describe("ThreadMessages", () => {
     fireEvent.click(screen.getByRole("button", { name: "批准一次" }));
     expect(onReply).toHaveBeenCalledWith({ decision: "approve_once" });
   });
+
+  it("renders the exact remote command and remote workspace diff on approval cards", () => {
+    render(<ThreadMessages
+      messages={[{
+        id: "remote-approval",
+        role: "system",
+        kind: "interaction",
+        content: "Approve remote operations",
+        createdAt: 2,
+        interaction: {
+          interactionId: "remote-approval",
+          kind: "approval",
+          status: "pending",
+          prompt: "Approve remote operations",
+          recordRevision: 1,
+          preparedAction: {
+            tool_name: "remote_execute",
+            risk: "high",
+            targets: ["app-01"],
+            effect: { effect_class: "write" },
+            verification: { method: "declared_remote_verification" },
+            action_id: "action-remote",
+            preview: {
+              details: {
+                arguments: {
+                  command: "./deploy.sh",
+                  working_directory: "/srv/app",
+                  verification_commands: [{ command_id: "check", argv: ["test", "-f", "deployed"] }],
+                },
+              },
+            },
+          },
+        },
+      }, {
+        id: "remote-workspace-approval",
+        role: "system",
+        kind: "interaction",
+        content: "Approve remote patch",
+        createdAt: 3,
+        interaction: {
+          interactionId: "remote-workspace-approval",
+          kind: "approval",
+          status: "pending",
+          prompt: "Approve remote patch",
+          recordRevision: 1,
+          preparedAction: {
+            tool_name: "apply_patch",
+            risk: "medium",
+            preview: {
+              details: {
+                arguments: { location: { kind: "remote", machine_id: "app-01", root_path: "/srv/app" } },
+                changes: [{ operation: "edit", path: "config.py", diff: "-debug = true\n+debug = false" }],
+              },
+            },
+          },
+        },
+      }]}
+    />);
+
+    expect(screen.getByText("./deploy.sh")).toBeInTheDocument();
+    expect(screen.getByText("/srv/app")).toBeInTheDocument();
+    expect(screen.getByText(/test/)).toBeInTheDocument();
+    expect(screen.getByText("app-01: /srv/app")).toBeInTheDocument();
+    expect(screen.getByText(/debug = false/)).toBeInTheDocument();
+  });
 });

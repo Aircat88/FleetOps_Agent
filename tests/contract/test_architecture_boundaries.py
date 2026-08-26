@@ -94,8 +94,7 @@ def test_tool_runtime_nodes_and_workflow_never_route_by_concrete_tool_name():
     for name in (
         "fleetops_request_user_input",
         "fleetops_get_environment_context",
-        "linux_execute_readonly_commands",
-        "linux_execute_controlled_commands",
+        "remote_execute",
         "calculator_calculate_expression",
         "local_execute_command",
     ):

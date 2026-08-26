@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import PurePosixPath
 import shlex
 from typing import Protocol
 
@@ -26,7 +27,7 @@ class MachineConnectionSpec:
 
 
 @dataclass(frozen=True, slots=True)
-class FileTransferResult:
+class RemoteFileResult:
     machine_id: str
     remote_path: str
     byte_count: int
@@ -38,18 +39,39 @@ class FileTransferResult:
 
 
 @dataclass(frozen=True, slots=True)
+class RemoteFileEntry:
+    path: str
+    is_directory: bool
+    byte_count: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class RemoteCommand:
     command_id: str
     argv: tuple[str, ...]
+    working_directory: str | None = None
 
     def __post_init__(self) -> None:
         if not self.command_id or not self.argv or not self.argv[0]:
             raise ValueError("remote command ID and argv must not be empty")
         if any("\x00" in argument or "\n" in argument or "\r" in argument for argument in self.argv):
             raise ValueError("remote command arguments contain control characters")
+        if self.working_directory is not None:
+            directory = PurePosixPath(self.working_directory)
+            if (
+                not self.working_directory
+                or not directory.is_absolute()
+                or ".." in directory.parts
+                or "\x00" in self.working_directory
+            ):
+                raise ValueError("remote command working directory must be an absolute POSIX path")
 
     def render(self) -> str:
-        return shlex.join(self.argv)
+        command = shlex.join(self.argv)
+        if self.working_directory is None:
+            return command
+        script = f"cd -- {shlex.quote(self.working_directory)} && {command}"
+        return f"bash --noprofile --norc -c {shlex.quote(script)}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +124,8 @@ class ControlledShellCommand:
             raise ValueError("controlled Shell working directory must be absolute")
 
     def render(self) -> str:
-        return f"cd -- {shlex.quote(self.working_directory)} && {self.command_text}"
+        script = f"cd -- {shlex.quote(self.working_directory)} && {self.command_text}"
+        return f"bash --noprofile --norc -c {shlex.quote(script)}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,8 +176,27 @@ class RemoteAccess(Protocol):
         timeout_seconds: float,
     ) -> ControlledShellResult: ...
 
-    async def upload(
-        self, host_id: str, remote_path: str, content: bytes, *, overwrite: bool
-    ) -> FileTransferResult: ...
+    async def list_files(
+        self, host_id: str, root_path: str, pattern: str, *, limit: int
+    ) -> tuple[RemoteFileEntry, ...]: ...
 
-    async def download(self, host_id: str, remote_path: str) -> FileTransferResult: ...
+    async def read_file(
+        self, host_id: str, root_path: str, remote_path: str, *, byte_limit: int
+    ) -> RemoteFileResult: ...
+
+    async def write_file(
+        self,
+        host_id: str,
+        root_path: str,
+        remote_path: str,
+        content: bytes,
+        *,
+        expected_hash: str | None,
+        require_absent: bool,
+    ) -> RemoteFileResult: ...
+
+    async def delete_file(
+        self, host_id: str, root_path: str, remote_path: str, *, expected_hash: str
+    ) -> RemoteFileResult: ...
+
+    async def connection_spec(self, host_id: str) -> MachineConnectionSpec: ...

@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 import inspect
 import time
 import hashlib
+from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from uuid import uuid4
 from typing import Any, Protocol
@@ -21,8 +22,9 @@ from fleetops.application.ports.remote_access import (
     RemoteAccessError,
     RemoteCommand,
     RemoteCommandResult,
-    FileTransferResult,
+    RemoteFileResult,
     MachineConnectionSpec,
+    RemoteFileEntry,
 )
 from fleetops.application.ports.credential_store import CredentialKind, CredentialStore
 from fleetops.application.managed_host_contracts import HostKeyFingerprint
@@ -77,6 +79,7 @@ class AsyncSSHRemoteAccess:
         self._semaphore = asyncio.Semaphore(max_concurrent_hosts)
         self._connections: dict[str, tuple[int, Any]] = {}
         self._connection_locks: dict[str, asyncio.Lock] = {}
+        self._file_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     async def run(
         self,
@@ -277,52 +280,200 @@ class AsyncSSHRemoteAccess:
         value = self._directory.connection_spec(host_id)
         return await value if inspect.isawaitable(value) else value
 
-    async def upload(
-        self, host_id: str, remote_path: str, content: bytes, *, overwrite: bool
-    ) -> FileTransferResult:
-        _require_remote_path(remote_path)
-        digest = hashlib.sha256(content).hexdigest()
-        async with self._semaphore:
-            connection, _ = await self._connection(host_id)
-            temporary = f"{remote_path}.fleetops-{uuid4().hex}.tmp"
-            try:
-                async with connection.start_sftp_client() as sftp:
-                    if not overwrite:
-                        try:
-                            await sftp.stat(remote_path)
-                        except (FileNotFoundError, asyncssh.SFTPNoSuchFile):
-                            pass
-                        else:
-                            raise RemoteAccessError(
-                                "remote_file_exists", "Remote destination already exists",
-                                retryable=False,
-                            )
-                    async with sftp.open(temporary, "wb") as stream:
-                        await stream.write(content)
-                    await sftp.rename(temporary, remote_path)
-            except RemoteAccessError:
-                raise
-            except asyncio.CancelledError:
-                return FileTransferResult(host_id, remote_path, len(content), digest, DispatchStatus.UNKNOWN, EffectStatus.UNKNOWN, error_code="sftp_upload_cancelled_unknown")
-            except Exception:
-                return FileTransferResult(host_id, remote_path, len(content), digest, DispatchStatus.UNKNOWN, EffectStatus.UNKNOWN, error_code="sftp_upload_unknown")
-        return FileTransferResult(host_id, remote_path, len(content), digest, DispatchStatus.ACKNOWLEDGED, EffectStatus.SUCCEEDED)
+    async def connection_spec(self, host_id: str) -> MachineConnectionSpec:
+        """Expose only frozen connection metadata to scoped workspace resolution."""
 
-    async def download(self, host_id: str, remote_path: str) -> FileTransferResult:
-        _require_remote_path(remote_path)
+        return await self._connection_spec(host_id)
+
+    async def list_files(
+        self, host_id: str, root_path: str, pattern: str, *, limit: int
+    ) -> tuple[RemoteFileEntry, ...]:
+        _require_remote_path(root_path)
+        if not pattern or limit <= 0 or PurePosixPath(pattern).is_absolute() or ".." in PurePosixPath(pattern).parts:
+            raise ValueError("remote workspace pattern is invalid")
         async with self._semaphore:
             try:
                 connection, _ = await self._connection(host_id)
                 async with connection.start_sftp_client() as sftp:
-                    async with sftp.open(remote_path, "rb") as stream:
-                        content = await stream.read()
+                    values: list[RemoteFileEntry] = []
+                    root = await _require_workspace_root(sftp, root_path)
+
+                    async def visit(directory: PurePosixPath) -> None:
+                        async for entry in sftp.scandir(str(directory)):
+                            if len(values) >= limit:
+                                return
+                            name = str(entry.filename)
+                            if name in {".", ".."}:
+                                continue
+                            remote_path = directory / name
+                            attributes = await sftp.lstat(str(remote_path))
+                            if attributes.type == asyncssh.FILEXFER_TYPE_SYMLINK:
+                                continue
+                            relative = str(remote_path.relative_to(root))
+                            is_directory = attributes.type == asyncssh.FILEXFER_TYPE_DIRECTORY
+                            if _matches_workspace_pattern(relative, pattern):
+                                values.append(RemoteFileEntry(
+                                    path=str(remote_path),
+                                    is_directory=is_directory,
+                                    byte_count=None if is_directory else attributes.size,
+                                ))
+                            if is_directory:
+                                await visit(remote_path)
+
+                    await visit(root)
+                    values.sort(key=lambda item: item.path)
+                    return tuple(values)
             except asyncio.CancelledError:
                 raise
-            except FileNotFoundError as exc:
-                raise RemoteAccessError("remote_file_not_found", "Remote file was not found", retryable=False) from exc
+            except RemoteAccessError:
+                raise
             except Exception as exc:
-                raise RemoteAccessError("sftp_download_failed", "Remote file download failed", retryable=True) from exc
-        return FileTransferResult(host_id, remote_path, len(content), hashlib.sha256(content).hexdigest(), DispatchStatus.ACKNOWLEDGED, EffectStatus.SUCCEEDED, content=content)
+                raise RemoteAccessError(
+                    "remote_list_failed", "Remote directory listing failed", retryable=True,
+                ) from exc
+
+    async def read_file(
+        self, host_id: str, root_path: str, remote_path: str, *, byte_limit: int
+    ) -> RemoteFileResult:
+        _require_remote_path(root_path)
+        _require_remote_path(remote_path)
+        if byte_limit <= 0:
+            raise ValueError("remote byte limit must be positive")
+        async with self._semaphore:
+            try:
+                connection, _ = await self._connection(host_id)
+                async with connection.start_sftp_client() as sftp:
+                    await _require_workspace_path(sftp, root_path, remote_path, allow_missing=False)
+                    async with sftp.open(remote_path, "rb") as stream:
+                        content = await stream.read(byte_limit + 1)
+                if len(content) > byte_limit:
+                    raise ValueError("remote workspace file exceeds byte limit")
+            except asyncio.CancelledError:
+                raise
+            except (FileNotFoundError, asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath) as exc:
+                raise RemoteAccessError(
+                    "remote_file_not_found", "Remote file was not found", retryable=False,
+                ) from exc
+            except RemoteAccessError:
+                raise
+            except Exception as exc:
+                raise RemoteAccessError(
+                    "remote_file_read_failed", "Remote file read failed", retryable=True,
+                ) from exc
+        return RemoteFileResult(
+            host_id, remote_path, len(content), hashlib.sha256(content).hexdigest(),
+            DispatchStatus.ACKNOWLEDGED, EffectStatus.SUCCEEDED, content=content,
+        )
+
+    async def write_file(
+        self,
+        host_id: str,
+        root_path: str,
+        remote_path: str,
+        content: bytes,
+        *,
+        expected_hash: str | None,
+        require_absent: bool,
+    ) -> RemoteFileResult:
+        _require_remote_path(root_path)
+        _require_remote_path(remote_path)
+        if require_absent and expected_hash is not None:
+            raise ValueError("conditional remote write cannot require both absence and a hash")
+        digest = hashlib.sha256(content).hexdigest()
+        lock = self._file_locks.setdefault((host_id, remote_path), asyncio.Lock())
+        async with lock:
+            async with self._semaphore:
+                temporary = f"{remote_path}.fleetops-{uuid4().hex}.tmp"
+                connection = None
+                try:
+                    connection, _ = await self._connection(host_id)
+                    async with connection.start_sftp_client() as sftp:
+                        await _require_workspace_path(
+                            sftp, root_path, remote_path, allow_missing=True
+                        )
+                        before = await _sftp_read_if_exists(sftp, remote_path)
+                        if require_absent and before is not None:
+                            raise RemoteAccessError(
+                                "remote_file_exists", "Remote destination already exists", retryable=False,
+                            )
+                        if expected_hash is not None and (
+                            before is None or hashlib.sha256(before).hexdigest() != expected_hash
+                        ):
+                            raise RemoteAccessError(
+                                "remote_file_conflict", "Remote file changed since it was read", retryable=False,
+                            )
+                        await sftp.makedirs(str(PurePosixPath(remote_path).parent), exist_ok=True)
+                        async with sftp.open(temporary, "xb") as stream:
+                            await stream.write(content)
+                        await sftp.rename(temporary, remote_path)
+                        committed = await _sftp_read_if_exists(sftp, remote_path)
+                        if committed is None or hashlib.sha256(committed).hexdigest() != digest:
+                            raise RemoteAccessError(
+                                "remote_file_verify_failed", "Remote file write verification failed", retryable=False,
+                            )
+                except RemoteAccessError:
+                    raise
+                except asyncio.CancelledError:
+                    return RemoteFileResult(
+                        host_id, remote_path, len(content), digest, DispatchStatus.UNKNOWN,
+                        EffectStatus.UNKNOWN, error_code="remote_file_write_cancelled_unknown",
+                    )
+                except Exception:
+                    return RemoteFileResult(
+                        host_id, remote_path, len(content), digest, DispatchStatus.UNKNOWN,
+                        EffectStatus.UNKNOWN, error_code="remote_file_write_unknown",
+                    )
+                finally:
+                    if connection is not None:
+                        try:
+                            async with connection.start_sftp_client() as cleanup_sftp:
+                                await cleanup_sftp.remove(temporary)
+                        except Exception:
+                            pass
+        return RemoteFileResult(
+            host_id, remote_path, len(content), digest, DispatchStatus.ACKNOWLEDGED,
+            EffectStatus.SUCCEEDED,
+        )
+
+    async def delete_file(
+        self, host_id: str, root_path: str, remote_path: str, *, expected_hash: str
+    ) -> RemoteFileResult:
+        _require_remote_path(root_path)
+        _require_remote_path(remote_path)
+        lock = self._file_locks.setdefault((host_id, remote_path), asyncio.Lock())
+        async with lock:
+            async with self._semaphore:
+                try:
+                    connection, _ = await self._connection(host_id)
+                    async with connection.start_sftp_client() as sftp:
+                        await _require_workspace_path(sftp, root_path, remote_path, allow_missing=False)
+                        before = await _sftp_read_if_exists(sftp, remote_path)
+                        if before is None:
+                            raise RemoteAccessError(
+                                "remote_file_not_found", "Remote file was not found", retryable=False,
+                            )
+                        digest = hashlib.sha256(before).hexdigest()
+                        if digest != expected_hash:
+                            raise RemoteAccessError(
+                                "remote_file_conflict", "Remote file changed since it was read", retryable=False,
+                            )
+                        await sftp.remove(remote_path)
+                except RemoteAccessError:
+                    raise
+                except asyncio.CancelledError:
+                    return RemoteFileResult(
+                        host_id, remote_path, 0, expected_hash, DispatchStatus.UNKNOWN,
+                        EffectStatus.UNKNOWN, error_code="remote_file_delete_cancelled_unknown",
+                    )
+                except Exception:
+                    return RemoteFileResult(
+                        host_id, remote_path, 0, expected_hash, DispatchStatus.UNKNOWN,
+                        EffectStatus.UNKNOWN, error_code="remote_file_delete_unknown",
+                    )
+        return RemoteFileResult(
+            host_id, remote_path, 0, expected_hash, DispatchStatus.ACKNOWLEDGED,
+            EffectStatus.SUCCEEDED,
+        )
 
     def _discard(self, host_id: str) -> None:
         entry = self._connections.pop(host_id, None)
@@ -347,6 +498,81 @@ def _require_remote_path(value: str) -> None:
     path = PurePosixPath(value)
     if "\x00" in value or not path.is_absolute() or ".." in path.parts:
         raise ValueError("remote path must be an absolute normalized POSIX path")
+
+
+async def _require_workspace_root(sftp, root_path: str) -> PurePosixPath:
+    """Reject links so the configured remote root is a stable trust boundary."""
+
+    root = PurePosixPath(root_path)
+    attributes = await sftp.lstat(str(root))
+    if attributes.type == asyncssh.FILEXFER_TYPE_SYMLINK:
+        raise RemoteAccessError(
+            "remote_workspace_root_symlink",
+            "Remote workspace root cannot be a symbolic link",
+            retryable=False,
+        )
+    if attributes.type != asyncssh.FILEXFER_TYPE_DIRECTORY:
+        raise RemoteAccessError(
+            "remote_workspace_root_not_directory",
+            "Remote workspace root must be a directory",
+            retryable=False,
+        )
+    canonical = PurePosixPath(str(await sftp.realpath(str(root))))
+    if canonical != root:
+        raise RemoteAccessError(
+            "remote_workspace_root_changed",
+            "Remote workspace root did not resolve to its configured directory",
+            retryable=False,
+        )
+    return root
+
+
+async def _require_workspace_path(
+    sftp,
+    root_path: str,
+    remote_path: str,
+    *,
+    allow_missing: bool,
+) -> None:
+    """Ensure every existing path component remains inside the SFTP workspace."""
+
+    root = await _require_workspace_root(sftp, root_path)
+    candidate = PurePosixPath(remote_path)
+    if candidate == root or root not in candidate.parents:
+        raise RemoteAccessError(
+            "remote_workspace_path_denied",
+            "Remote path is outside the configured workspace root",
+            retryable=False,
+        )
+    current = root
+    for part in candidate.relative_to(root).parts:
+        current /= part
+        try:
+            attributes = await sftp.lstat(str(current))
+        except (FileNotFoundError, asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath):
+            if allow_missing:
+                return
+            raise
+        if attributes.type == asyncssh.FILEXFER_TYPE_SYMLINK:
+            raise RemoteAccessError(
+                "remote_workspace_symlink_denied",
+                "Remote workspace operations cannot follow symbolic links",
+                retryable=False,
+            )
+
+
+def _matches_workspace_pattern(relative_path: str, pattern: str) -> bool:
+    if pattern in {"*", "**", "**/*"}:
+        return True
+    return fnmatchcase(relative_path, pattern) or PurePosixPath(relative_path).match(pattern)
+
+
+async def _sftp_read_if_exists(sftp, path: str) -> bytes | None:
+    try:
+        async with sftp.open(path, "rb") as stream:
+            return await stream.read()
+    except (FileNotFoundError, asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath):
+        return None
 
 
 def _ssh_authentication(credential) -> dict[str, object]:

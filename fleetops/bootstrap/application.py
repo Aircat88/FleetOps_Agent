@@ -23,7 +23,6 @@ from fleetops.application.services.managed_host_service import (
 )
 from fleetops.agents.fleetops.session_expiry import SessionExpiryCoordinator
 from fleetops.application.ports.local_execution import LocalExecutionSettingsSnapshot
-from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.application.services.policy_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
@@ -57,6 +56,7 @@ from fleetops.infrastructure.attachments.service import AttachmentService
 from fleetops.infrastructure.attachments.resolver import AttachmentResolver
 from fleetops.llm.adapters.openai_compatible import OpenAICompatibleAdapter
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
+from fleetops.infrastructure.remote.remote_workspace import ScopedRemoteWorkspaceResolver
 from fleetops.infrastructure.credentials.windows_secure_store import WindowsSecureCredentialStore
 from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
 from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
@@ -252,6 +252,7 @@ def build_fleetops_application(
         doom_loop_threshold=app_config.local_doom_loop_threshold,
         termination_grace_ms=app_config.local_termination_grace_ms,
     )
+    remote_workspaces = ScopedRemoteWorkspaceResolver(remote, managed_hosts)
     local_parser = PowerShellAstParser()
     local_driver = WindowsLocalProcessDriver(settings=local_execution_settings)
     local_execution = LocalExecutionService(
@@ -265,17 +266,14 @@ def build_fleetops_application(
         deny_matcher=remote_deny,
         local_deny_matcher=local_deny,
     )
-    controlled_execution = ControlledExecutionService(
-        remote, audit, "/"
-    )
     agent_config = load_agent_tool_config(app_config.agent_config_path)
     tool_deps = ToolDependencies(
         inventory=None,
         remote_access=remote,
-        controlled_execution=controlled_execution,
         local_execution=local_execution,
         local_deny_matcher=local_deny,
         workspace=workspace,
+        remote_workspaces=remote_workspaces,
         artifacts=artifacts,
         web=web,
         search=search,

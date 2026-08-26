@@ -64,8 +64,37 @@ class LocalExecutionSnapshot(BaseModel):
     execution: FrozenLocalExecution
 
 
+class RemoteHostExecutionSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    machine_id: str = Field(min_length=1)
+    configuration_revision: int = Field(ge=1)
+    host_key_fingerprint: str = Field(min_length=1)
+    working_directory: str = Field(min_length=1)
+
+
+class RemoteWorkspaceExecutionSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["remote_workspace"] = "remote_workspace"
+    schema_version: Literal["v1"] = "v1"
+    host: RemoteHostExecutionSnapshot
+    root_path: str = Field(min_length=1)
+
+
+class RemoteExecutionSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["remote_execution"] = "remote_execution"
+    schema_version: Literal["v1"] = "v1"
+    hosts: tuple[RemoteHostExecutionSnapshot, ...] = Field(min_length=1)
+    command: str = Field(min_length=1)
+    working_directories: tuple[str, ...] = Field(min_length=1)
+    verification_commands: tuple[tuple[str, ...], ...]
+
+
 ExecutionSnapshot = Annotated[
-    NoExecutionSnapshot | LocalExecutionSnapshot,
+    NoExecutionSnapshot | LocalExecutionSnapshot | RemoteWorkspaceExecutionSnapshot | RemoteExecutionSnapshot,
     Field(discriminator="kind"),
 ]
 

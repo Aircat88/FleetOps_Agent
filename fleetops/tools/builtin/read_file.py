@@ -10,6 +10,9 @@ from fleetops.tools.core.types import (
     ToolExecutionContext, ToolHandlerOutput, ToolProgressKind,
     ToolRisk, ToolStatus, ToolTargetKind,
 )
+from fleetops.tools.core.workspace_location import (
+    LocalWorkspaceLocation, WorkspaceLocation, resolve_workspace,
+)
 
 TOOL_NAME = "read_file"
 
@@ -17,6 +20,7 @@ TOOL_NAME = "read_file"
 class ReadFileInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     path: str = Field(min_length=1, max_length=4096)
+    location: WorkspaceLocation = Field(default_factory=LocalWorkspaceLocation)
     offset: int = Field(default=0, ge=0)
     line_limit: int = Field(default=500, ge=1, le=2000)
     byte_limit: int = Field(default=64_000, ge=256, le=256_000)
@@ -40,8 +44,9 @@ class ReadFileTool(FleetOpsTool):
     input_model = ReadFileInput
     output_model = ReadFileOutput
 
-    def __init__(self, workspace: WorkspacePort) -> None:
+    def __init__(self, workspace: WorkspacePort, remote_workspaces=None) -> None:
         self._workspace = workspace
+        self._remote_workspaces = remote_workspaces
 
     def get_definition(self) -> ToolDefinition:
         return ToolDefinition(
@@ -49,15 +54,17 @@ class ReadFileTool(FleetOpsTool):
             output_model=self.output_model, read_only=True, concurrency_safe=True,
             exclusive=False, idempotent=True, risk=ToolRisk.LOW, timeout_seconds=10,
             effect_kind=ToolEffectKind.READ, progress_kind=ToolProgressKind.WORKSPACE,
-            convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.NONE,
+            convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.LOCATION,
             operation_family="workspace.read", scope_description="workspace-relative file",
             authority_owner="workspace_port",
         )
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
-        del context
         assert isinstance(request, ReadFileInput)
-        value = await self._workspace.read(request.path, offset=request.offset, line_limit=request.line_limit, byte_limit=request.byte_limit)
+        workspace = await resolve_workspace(
+            request.location, context, self._workspace, self._remote_workspaces,
+        )
+        value = await workspace.read(request.path, offset=request.offset, line_limit=request.line_limit, byte_limit=request.byte_limit)
         output = ReadFileOutput(
             path=value.path, text=value.text, content_hash=value.content_hash,
             encoding=value.encoding, newline=value.newline, total_lines=value.total_lines,
@@ -72,4 +79,4 @@ class ReadFileTool(FleetOpsTool):
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
     if dependencies.workspace is None:
         raise ValueError("workspace is not configured")
-    return ReadFileTool(dependencies.workspace)
+    return ReadFileTool(dependencies.workspace, dependencies.remote_workspaces)

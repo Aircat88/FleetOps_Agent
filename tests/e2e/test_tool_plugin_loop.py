@@ -10,10 +10,8 @@ from fleetops.agents.fleetops.context import FleetOpsContextAssembler
 from fleetops.agents.fleetops.prompts import PROMPT_VERSION
 from fleetops.agents.fleetops.schemas import FleetOpsRequest, FleetOpsResponseStatus
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
-from fleetops.application.ports.remote_access import RemoteCommandResult
 from fleetops.application.ports.local_execution import LocalExecutionSettingsSnapshot
 from fleetops.application.services.inventory_service import InventoryService, InventoryTargetResolver
-from fleetops.application.services.controlled_execution_service import ControlledExecutionService
 from fleetops.application.services.local_process_service import LocalExecutionService
 from fleetops.config.context import ContextSettings
 from fleetops.config.application import FleetOpsSettings
@@ -41,10 +39,6 @@ from tests.fixtures.projects import create_project
 class RecordingRemote:
     def __init__(self):
         self.calls = []
-
-    async def run(self, host_id, command, *, timeout_seconds=None):
-        self.calls.append((host_id, command.argv))
-        return RemoteCommandResult(host_id, command.command_id, 0, "Linux demo", "", 5)
 
 
 def response(*, text=None, calls=()):
@@ -81,18 +75,14 @@ def build_agent(responses):
     tool_names = (
         "fleetops_request_user_input",
         "fleetops_get_environment_context",
-        "linux_execute_readonly_commands",
         "calculator_calculate_expression",
     )
     registry = ToolLoader().load(
         tool_names,
         ToolDependencies(
-            source,
-            remote,
-            ControlledExecutionService(
-                remote, audit, source.inventory.machines[0].working_directory
-            ),
-            LocalExecutionService(
+            inventory=source,
+            remote_access=remote,  # type: ignore[arg-type]
+            local_execution=LocalExecutionService(
                 WindowsLocalProcessDriver(settings=local_settings),
                 local_settings,
                 audit,
@@ -139,54 +129,6 @@ def build_agent(responses):
         policy_version="test-policy-v1",
     )
     return agent, llm, remote, spec
-
-
-def command_arguments(argv=("uname", "-a")):
-    return json.dumps(
-        {
-            "target_ids": ["gateway-01"],
-            "commands": [
-                {
-                    "command_id": "host_info",
-                    "purpose": "read host information",
-                    "target_ids": ["gateway-01"],
-                    "argv": list(argv),
-                    "timeout_seconds": 5,
-                }
-            ],
-        }
-    )
-
-
-@pytest.mark.asyncio
-async def test_environment_command_answer_and_continuation_history():
-    agent, llm, remote, spec = build_agent(
-        [
-            response(calls=(LLMToolCall(id="env", name="fleetops_get_environment_context", arguments_json="{}"),)),
-            response(calls=(LLMToolCall(id="cmd", name="linux_execute_readonly_commands", arguments_json=command_arguments()),)),
-            response(text="All hosts were inspected."),
-            response(text="We loaded Inventory context and ran a read-only command."),
-        ]
-    )
-    first_context, _ = make_context(spec=spec, run_id="e2e-first")
-    first = await agent.run(
-        FleetOpsRequest(query="查询当前 demo 环境中每台容器的基础信息。", environment_id="demo"),
-        first_context,
-    )
-
-    assert [message.role.value for message in first.state.messages] == [
-        "user", "assistant", "tool", "assistant", "tool", "assistant"
-    ]
-    assert [message.tool_calls[0].name for message in first.state.messages if message.tool_calls] == [
-        "fleetops_get_environment_context", "linux_execute_readonly_commands"
-    ]
-    assert remote.calls == [("gateway-01", ("uname", "-a"))]
-
-    second_context, _ = make_context(spec=spec, run_id="e2e-second")
-    second = await agent.continue_turn(first.state, "刚刚我们做了什么？", second_context)
-    assert second.state.response.status is FleetOpsResponseStatus.ANSWERED
-    assert len(llm.requests) == 4
-    assert remote.calls == [("gateway-01", ("uname", "-a"))]
 
 
 @pytest.mark.asyncio
@@ -297,29 +239,6 @@ async def test_multiple_expressions_use_one_llm_response_and_many_atomic_tool_ca
         "各表达式结果依次为：14、20、256、256、9、4、-3。"
     )
     assert remote.calls == []
-
-@pytest.mark.asyncio
-async def test_dangerous_rejection_enters_history_before_final_answer():
-    agent, llm, remote, spec = build_agent(
-        [
-            response(calls=(LLMToolCall(
-                id="rm", name="linux_execute_readonly_commands",
-                arguments_json=command_arguments(("rm", "-rf", "/tmp/x")),
-            ),)),
-            response(text="The command was denied by policy."),
-        ]
-    )
-    run, _ = make_context(spec=spec, run_id="e2e-denied")
-    outcome = await agent.run(
-        FleetOpsRequest(query="run unsafe probe", environment_id="demo"), run
-    )
-
-    payload = json.loads(outcome.state.messages[-2].content)
-    assert payload["status"] == "denied"
-    assert payload["error"]["code"] == "command_not_allowed"
-    assert llm.requests[1].messages[-1].role.value == "tool"
-    assert remote.calls == []
-
 
 @pytest.mark.asyncio
 async def test_request_user_input_pauses_and_resumes_through_persisted_interaction(tmp_path):

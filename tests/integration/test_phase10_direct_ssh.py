@@ -21,10 +21,14 @@ from fleetops.application.managed_host_contracts import (
 from fleetops.application.ports.credential_store import CredentialKind
 from fleetops.application.ports.remote_access import RemoteCommand
 from fleetops.application.services.managed_host_service import ManagedHostService
+from fleetops.application.services.remote_execution_service import (
+    RemoteExecutionRequest, RemoteExecutionService,
+)
 from fleetops.domain.project import ProjectRecord, ProjectStatus
 from fleetops.infrastructure.credentials.file_store import FileCredentialStore
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
 from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
+from fleetops.tools.builtin.remote_execute import RemoteVerificationCommand
 
 
 pytestmark = [
@@ -104,6 +108,24 @@ async def test_four_docker_hosts_use_managed_assets_scopes_and_pinned_ssh(tmp_pa
         ))
         assert {result.stdout.strip() for result in results} == {item[0] for item in _DEMO_HOSTS}
         assert all(result.exit_status == 0 for result in results)
+
+        command_results = await RemoteExecutionService(remote).execute(
+            RemoteExecutionRequest(
+                target_ids=(hosts[1].machine_id, hosts[2].machine_id),
+                command="printf 'phase10-3\\n' > phase10-3-remote-execute.txt",
+                working_directory="/home/fleetops",
+                timeout_seconds=30,
+                verification_commands=(RemoteVerificationCommand(
+                    command_id="written",
+                    argv=("test", "-s", "/home/fleetops/phase10-3-remote-execute.txt"),
+                ),),
+            )
+        )
+        assert [item["target_id"] for item in command_results] == [
+            hosts[1].machine_id, hosts[2].machine_id,
+        ]
+        assert all(item["effect_status"] == "succeeded" for item in command_results)
+        assert all(item["verifications"][0]["status"] == "passed" for item in command_results)
     finally:
         await remote.close()
         await store.close()

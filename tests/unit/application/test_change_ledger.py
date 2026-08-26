@@ -26,7 +26,7 @@ def test_change_ledger_derives_file_counts_and_verification_from_structured_resu
     ledger = append_tool_result(
         ledger,
         call_id="verify-1",
-        tool_name="linux_execute_controlled_commands",
+        tool_name="remote_execute",
         status="success",
         summary="verified",
         data={"step_results": [{"assertion_passed": True}]},
@@ -51,11 +51,11 @@ def test_change_ledger_ignores_free_form_text_without_change_schema():
     assert ledger == ChangeLedger()
 
 
-def test_change_ledger_includes_structured_sftp_local_and_remote_changes():
+def test_change_ledger_includes_structured_local_and_remote_changes():
     downloaded = append_tool_result(
         ChangeLedger(),
         call_id="download-1",
-        tool_name="sftp_download",
+        tool_name="read_file",
         status="success",
         summary="downloaded",
         data={
@@ -73,7 +73,7 @@ def test_change_ledger_includes_structured_sftp_local_and_remote_changes():
     uploaded = append_tool_result(
         downloaded,
         call_id="upload-1",
-        tool_name="sftp_upload",
+        tool_name="remote_execute",
         status="success",
         summary="uploaded",
         data={

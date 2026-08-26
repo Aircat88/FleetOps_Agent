@@ -10,6 +10,9 @@ from fleetops.tools.core.types import (
     ToolExecutionContext, ToolHandlerOutput, ToolProgressKind,
     ToolRisk, ToolStatus, ToolTargetKind,
 )
+from fleetops.tools.core.workspace_location import (
+    LocalWorkspaceLocation, WorkspaceLocation, resolve_workspace,
+)
 
 TOOL_NAME = "search_text"
 
@@ -17,6 +20,7 @@ TOOL_NAME = "search_text"
 class SearchTextInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     pattern: str = Field(min_length=1, max_length=1000)
+    location: WorkspaceLocation = Field(default_factory=LocalWorkspaceLocation)
     path_pattern: str = Field(default="**/*", min_length=1, max_length=1024)
     limit: int = Field(default=200, ge=1, le=1000)
 
@@ -33,8 +37,9 @@ class SearchTextTool(FleetOpsTool):
     input_model = SearchTextInput
     output_model = SearchTextOutput
 
-    def __init__(self, workspace: WorkspacePort) -> None:
+    def __init__(self, workspace: WorkspacePort, remote_workspaces=None) -> None:
         self._workspace = workspace
+        self._remote_workspaces = remote_workspaces
 
     def get_definition(self) -> ToolDefinition:
         return ToolDefinition(
@@ -42,15 +47,17 @@ class SearchTextTool(FleetOpsTool):
             output_model=self.output_model, read_only=True, concurrency_safe=True,
             exclusive=False, idempotent=True, risk=ToolRisk.LOW, timeout_seconds=15,
             effect_kind=ToolEffectKind.READ, progress_kind=ToolProgressKind.WORKSPACE,
-            convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.NONE,
+            convergence_group=ToolConvergenceGroup.CONTEXT, target_kind=ToolTargetKind.LOCATION,
             operation_family="workspace.search", scope_description="workspace path pattern",
             authority_owner="workspace_port",
         )
 
     async def execute(self, request: BaseModel, context: ToolExecutionContext) -> ToolHandlerOutput:
-        del context
         assert isinstance(request, SearchTextInput)
-        matches = await self._workspace.search(request.pattern, path_pattern=request.path_pattern, limit=request.limit + 1)
+        workspace = await resolve_workspace(
+            request.location, context, self._workspace, self._remote_workspaces,
+        )
+        matches = await workspace.search(request.pattern, path_pattern=request.path_pattern, limit=request.limit + 1)
         truncated = len(matches) > request.limit
         matches = matches[: request.limit]
         data = tuple({"path": item.path, "line": item.line, "column": item.column, "preview": item.preview} for item in matches)
@@ -64,4 +71,4 @@ class SearchTextTool(FleetOpsTool):
 def create_tool(dependencies: ToolDependencies) -> FleetOpsTool:
     if dependencies.workspace is None:
         raise ValueError("workspace is not configured")
-    return SearchTextTool(dependencies.workspace)
+    return SearchTextTool(dependencies.workspace, dependencies.remote_workspaces)

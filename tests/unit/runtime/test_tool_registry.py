@@ -5,8 +5,6 @@ import pytest
 from pydantic import ValidationError
 
 from fleetops.application.services.inventory_service import InventoryService
-from fleetops.application.services.controlled_execution_service import ControlledExecutionService
-from fleetops.testing.fake_ports import MemoryAuditPort
 from fleetops.testing.fake_ports import MemoryArtifactStore
 from fleetops.config.agent_tools import AgentToolConfig, load_agent_tool_config
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
@@ -33,9 +31,6 @@ def dependencies(workspace_root: Path) -> ToolDependencies:
     return ToolDependencies(
         inventory=inventory,
         remote_access=object(),  # type: ignore[arg-type]
-        controlled_execution=ControlledExecutionService(
-            object(), MemoryAuditPort(), "/home/fleetops"  # type: ignore[arg-type]
-        ),
         local_execution=object(),  # type: ignore[arg-type]
         local_deny_matcher=DenyPatternMatcher.empty(),
         workspace=LocalWorkspace(workspace_root),
@@ -57,7 +52,7 @@ def test_real_allowlist_loads_all_frozen_phase10_tools(tmp_path):
     assert set(config.tools) == {
         "fleetops_request_user_input",
         "update_task_record",
-        "linux_execute_readonly_commands",
+        "remote_execute",
         "calculator_calculate_expression",
         "local_execute_command",
         "local_execute_readonly_commands",

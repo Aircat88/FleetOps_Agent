@@ -453,7 +453,7 @@ async def test_rejected_interaction_resumes_same_prepared_action_once_after_rest
     (workspace / "release.txt").write_bytes(payload)
     upload = LLMToolCall(
         id="upload-release",
-        name="sftp_upload",
+        name="remote_execute",
         arguments_json=json.dumps(
             {
                 "target_ids": ["app-01"],
@@ -557,7 +557,7 @@ async def test_approval_audit_failure_never_starts_adapter(
     (workspace / "release.txt").write_bytes(payload)
     upload = LLMToolCall(
         id=f"upload-{failed_event}",
-        name="sftp_upload",
+        name="remote_execute",
         arguments_json=json.dumps(
             {
                 "target_ids": ["app-01"],
@@ -636,7 +636,7 @@ async def test_startup_does_not_replay_an_approved_unconsumed_interaction(tmp_pa
     (workspace / "release.txt").write_bytes(payload)
     upload = LLMToolCall(
         id="upload-approved-before-consume",
-        name="sftp_upload",
+        name="remote_execute",
         arguments_json=json.dumps(
             {
                 "target_ids": ["app-01"],
@@ -711,7 +711,7 @@ async def test_restart_does_not_replay_a_claimed_authorization(tmp_path):
     (workspace / "release.txt").write_bytes(payload)
     upload = LLMToolCall(
         id="upload-consumed-claim",
-        name="sftp_upload",
+        name="remote_execute",
         arguments_json=json.dumps(
             {
                 "target_ids": ["app-01"],

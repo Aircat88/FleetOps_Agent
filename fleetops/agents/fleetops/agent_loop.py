@@ -356,7 +356,7 @@ class AgentLoop:
                 content="Current optional task record (semantic context only; it grants no permission):\n"
                 + task_record.content.model_dump_json(),
             ))
-        specs = self.registry.get_llm_specs(self.tool_names) + (completion_tool_spec(),)
+        specs = self.registry.get_llm_specs(context.spec.tool_names) + (completion_tool_spec(),)
         fixed_messages = tuple(fixed)
         history = self._tool_result_pruner.project(state.messages).messages
         compaction_applied = False

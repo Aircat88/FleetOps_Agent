@@ -182,7 +182,13 @@ def new_run_context(
 ) -> RunContext:
     if run_spec.model_id not in bundle.model_ids:
         raise BootstrapConfigurationError("RunSpec model is not registered")
-    if run_spec.tool_snapshot != bundle.tool_snapshot:
+    expected_tool_snapshot = bundle.tool_snapshot
+    if remote_scope is not None and not remote_scope.machine_ids:
+        expected_tool_snapshot = tuple(
+            contract for contract in bundle.tool_snapshot
+            if contract.name != "remote_execute"
+        )
+    if run_spec.tool_snapshot != expected_tool_snapshot:
         raise BootstrapConfigurationError("RunSpec Tool contract does not match runtime")
     if run_spec.policy_version != bundle.policy_version:
         raise BootstrapConfigurationError("RunSpec policy does not match runtime")

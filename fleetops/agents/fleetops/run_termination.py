@@ -19,11 +19,11 @@ def project_run_termination(
     error_code: str,
 ) -> FleetOpsResponse:
     remote_write_state = _remote_write_state(state, error_code)
-    controlled_attempts = tuple(
+    remote_attempts = tuple(
         observation
         for observation in state.capability_observations
         if observation.convergence_group
-        is ToolConvergenceGroup.CONTROLLED_EXECUTION
+        is ToolConvergenceGroup.REMOTE_EXECUTION
     )
     return FleetOpsResponse(
         status=FleetOpsResponseStatus.UNABLE_TO_COMPLETE,
@@ -38,7 +38,7 @@ def project_run_termination(
                 state.awaiting_interaction is not None
                 or any(
                     observation.status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
-                    for observation in controlled_attempts
+                    for observation in remote_attempts
                 )
             ),
             remote_write_state=remote_write_state,
@@ -49,18 +49,18 @@ def project_run_termination(
 def _remote_write_state(
     state: FleetOpsAgentState, error_code: str
 ) -> RemoteWriteState:
-    if error_code == "controlled_execution_unknown":
+    if error_code == "remote_execution_unknown":
         return RemoteWriteState.UNKNOWN
-    controlled = tuple(
+    remote_operations = tuple(
         observation
         for observation in state.capability_observations
         if observation.convergence_group
-        is ToolConvergenceGroup.CONTROLLED_EXECUTION
+        is ToolConvergenceGroup.REMOTE_EXECUTION
     )
     if (
-        controlled
+        remote_operations
         and state.awaiting_interaction is None
-        and controlled[-1].status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
+        and remote_operations[-1].status in (ToolStatus.SUCCESS, ToolStatus.PARTIAL)
     ):
         return RemoteWriteState.COMPLETED
     return RemoteWriteState.NOT_STARTED
@@ -73,7 +73,7 @@ def _answer(
 ) -> str:
     if remote_write_state is RemoteWriteState.UNKNOWN:
         reason = (
-            "受控动作结果未知，系统已停止后续批次并禁止自动重放；"
+            "远程动作结果未知，系统已停止后续执行并禁止自动重放；"
             "请先执行只读核验。"
         )
     elif error_code == "agent_stalled_on_tool_validation":
