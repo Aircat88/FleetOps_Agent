@@ -78,6 +78,35 @@ async def test_actor_private_memory_is_visible_across_projects_but_not_actors(tm
 
 
 @pytest.mark.asyncio
+async def test_search_splits_chinese_punctuation_in_natural_language_query(tmp_path: Path) -> None:
+    storage = MemoryStorage(tmp_path / "memory")
+    await storage.initialize()
+    repo = storage.repository
+    outbox, search, _ = await search_stack(tmp_path, storage)
+    current = access(tmp_path)
+    candidate = await repo.create_candidate(
+        current,
+        MemoryCandidateInput(
+            MemoryKind.USER_PREFERENCE,
+            "用户姓名",
+            "用户名叫李瑞",
+            suggested_scope=MemoryScope.PROJECT,
+        ),
+        proposed_by="agent",
+    )
+    await repo.confirm_candidate(
+        current, candidate.candidate_id, expected_revision=1,
+        content_hash=candidate.content_hash, scope=MemoryScope.PROJECT,
+    )
+    await outbox.drain_once()
+
+    results = await search.search(current, "用户的名字、称呼、姓名")
+
+    assert len(results) == 1
+    assert results[0].content == "用户名叫李瑞"
+
+
+@pytest.mark.asyncio
 async def test_candidate_confirmation_is_optimistic(tmp_path: Path) -> None:
     storage = MemoryStorage(tmp_path / "memory")
     await storage.initialize()

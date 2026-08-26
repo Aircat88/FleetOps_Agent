@@ -50,6 +50,13 @@ const projectCandidate: MemoryCandidate = {
   updated_at: "2026-08-26T00:00:00Z",
 };
 
+const resolvedCandidate: MemoryCandidate = {
+  ...projectCandidate,
+  candidate_id: "candidate-confirmed",
+  title: "已确认的旧候选",
+  status: "confirmed",
+};
+
 describe("MemoryCenter overview", () => {
   it("shows actor-private and project memory without an open project session", async () => {
     const api = {
@@ -66,5 +73,18 @@ describe("MemoryCenter overview", () => {
     expect(screen.getByText("FleetOps Agent")).toBeInTheDocument();
     expect(screen.getByText("部署规范")).toBeInTheDocument();
     expect(screen.queryByText("请先打开一个项目，再管理该项目的记忆。")).not.toBeInTheDocument();
+  });
+
+  it("only shows pending candidates in a project's approval tab", async () => {
+    const api = {
+      memorySettings: vi.fn().mockResolvedValue({ enabled: true, revision: 1 }),
+      memories: vi.fn().mockResolvedValue([]),
+      memoryCandidates: vi.fn().mockResolvedValue([projectCandidate, resolvedCandidate]),
+    } as unknown as FleetOpsApi;
+
+    render(<MemoryCenter api={api} projectId={project.project_id} projects={[project]} />);
+
+    await waitFor(() => expect(screen.getByRole("tab", { name: "候选 1" })).toBeInTheDocument());
+    expect(screen.queryByText("已确认的旧候选")).not.toBeInTheDocument();
   });
 });

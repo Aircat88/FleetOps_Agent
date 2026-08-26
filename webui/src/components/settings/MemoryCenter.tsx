@@ -61,7 +61,7 @@ function ProjectMemoryCenter({ api, projectId, sessionId, projects, onMutation }
         api.memoryCandidates(projectId, sessionId),
       ]);
       setMemories(nextMemories);
-      setCandidates(nextCandidates);
+      setCandidates(nextCandidates.filter((candidate) => candidate.status === "pending"));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Memory 加载失败");
     } finally {

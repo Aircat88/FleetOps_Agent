@@ -190,7 +190,7 @@ async def memory_candidates(request: Request) -> JSONResponse:
         return _json({"error": {"code": "memory_disabled", "message": "Memory is not installed."}}, 503)
     try:
         access = await _memory_access(request)
-        values = await service.list_candidates(access)
+        values = await service.list_candidates(access, statuses=(MemoryCandidateStatus.PENDING,))
         return _json({"candidates": [_candidate_payload(item) for item in values]})
     except MemoryServiceError as exc:
         return _memory_error(exc)

@@ -1,4 +1,3 @@
-import { Layers } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { MemoryCandidateCard } from "@/components/thread/MemoryCandidateCard";
@@ -36,44 +35,46 @@ export function MemoryCandidateStack({
 
   return (
     <div className="mx-auto mb-2 w-full max-w-[49.5rem]" aria-label="待确认记忆队列">
-      <div className="relative" style={{ paddingBottom: `${visibleQueued.length * 10}px` }}>
-        {visibleQueued.slice().reverse().map((candidate, index) => {
-          const depth = visibleQueued.length - index;
-          const additional = depth === visibleQueued.length && queued.length > visibleQueued.length
-            ? ` · 另有 ${queued.length - visibleQueued.length} 条`
-            : "";
-          return (
-            <button
-              key={candidate.candidate_id}
-              type="button"
-              onClick={() => setActiveId(candidate.candidate_id)}
-              aria-label={`查看记忆候选：${candidate.title}`}
-              className={cn(
-                "absolute flex min-h-[3rem] items-end justify-between rounded-[18px] border border-black/[0.05]",
-                "bg-muted/75 px-3 pb-2 text-left text-xs text-muted-foreground shadow-[0_8px_22px_rgba(15,23,42,0.05)]",
-                "transition-transform hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                "dark:border-white/[0.07]",
-              )}
-              style={{
-                top: `${depth * 7}px`,
-                bottom: 0,
-                left: `${depth * 6}px`,
-                right: `${depth * 6}px`,
-                zIndex: 10 - depth,
-              }}
-            >
-              <span className="min-w-0 truncate">{candidate.title}{additional}</span>
-              <Layers className="ml-3 h-3.5 w-3.5 shrink-0" aria-hidden />
-            </button>
-          );
-        })}
-        <MemoryCandidateCard
-          candidate={active}
-          queueCount={pending.length}
-          onDecision={onDecision}
-          onUpdate={onUpdate}
-          className="relative z-20"
-        />
+      <div style={{ paddingBottom: `${visibleQueued.length * 11}px` }}>
+        <div className="relative">
+          {visibleQueued.map((candidate, index) => {
+            const depth = index + 1;
+            return (
+              <button
+                key={candidate.candidate_id}
+                type="button"
+                onClick={() => setActiveId(candidate.candidate_id)}
+                aria-label={`查看记忆候选：${candidate.title}`}
+                title={`查看：${candidate.title}`}
+                className={cn(
+                  "absolute inset-y-0 overflow-hidden rounded-[14px] border border-border/70 bg-card",
+                  "shadow-[0_1px_2px_rgba(28,25,23,0.05),0_10px_20px_-16px_rgba(28,25,23,0.45)]",
+                  "transition-[transform,box-shadow] duration-200 hover:shadow-[0_2px_4px_rgba(28,25,23,0.08),0_12px_24px_-16px_rgba(28,25,23,0.55)]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                )}
+                style={{
+                  left: `${depth * 4}px`,
+                  right: `${depth * 4}px`,
+                  transform: `translateY(${depth * 11}px) scale(${1 - depth * 0.012})`,
+                  transformOrigin: "center top",
+                  zIndex: 10 - depth,
+                }}
+              >
+                <span className="sr-only">{candidate.title}</span>
+              </button>
+            );
+          })}
+          <MemoryCandidateCard
+            candidate={active}
+            queueCount={pending.length}
+            onDecision={onDecision}
+            onUpdate={onUpdate}
+            className={cn(
+              "relative z-20 rounded-[14px] border-border/70 bg-card p-4",
+              "shadow-[0_1px_2px_rgba(28,25,23,0.06),0_16px_32px_-18px_rgba(28,25,23,0.55)]",
+            )}
+          />
+        </div>
       </div>
     </div>
   );

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+import re
 import sqlite3
 import time
 
@@ -22,6 +23,22 @@ from fleetops.application.ports.retrieval import (
 
 class RetrievalProviderError(RuntimeError):
     pass
+
+
+_QUERY_TERM_RE = re.compile(r"[\u3400-\u9fff]+|[A-Za-z0-9_]+")
+
+
+def _query_terms(query: str) -> list[str]:
+    return [term for term in _QUERY_TERM_RE.findall(query) if term]
+
+
+def _fts_match_expression(query: str) -> str:
+    """Split natural-language punctuation before building a bound FTS query."""
+
+    terms = [term for term in _query_terms(query) if len(term) >= 3]
+    if not terms:
+        terms = [term for term in query.split() if len(term) >= 3]
+    return " OR ".join(f'"{term.replace(chr(34), "")}"' for term in terms)
 
 
 class SQLiteFTS5IndexProvider(RetrievalIndexPort):
@@ -165,15 +182,42 @@ class SQLiteFTS5IndexProvider(RetrievalIndexPort):
         conn = self._connect()
         try:
             # FTS5 MATCH is bound as a parameter; no model text is interpolated.
-            match = " OR ".join(f'"{token.replace(chr(34), "")}"' for token in query.split() if token)
-            if not match:
+            match = _fts_match_expression(query)
+            query_terms = _query_terms(query)
+            has_cjk_pair = any(
+                all("\u3400" <= char <= "\u9fff" for char in term)
+                and len(term) >= 2
+                for term in query_terms
+            )
+            if not match and not has_cjk_pair:
                 return ()
             rows = conn.execute(
                 "SELECT entry_id,title,text,metadata_json,bm25(retrieval_fts) AS rank "
                 "FROM retrieval_fts WHERE namespace=? AND retrieval_fts MATCH ? "
                 "AND scope=? ORDER BY rank LIMIT ?",
                 (namespace, match, filters.scope, limit * 4),
-            ).fetchall()
+            ).fetchall() if match else []
+            if not rows:
+                # Trigram FTS cannot match two-character Chinese terms such as
+                # '姓名'. Fall back to bound substring predicates for those
+                # terms so natural-language identity queries remain useful.
+                like_terms = list(dict.fromkeys(
+                    pair
+                    for term in query_terms
+                    if all("\u3400" <= char <= "\u9fff" for char in term)
+                    for start in range(len(term) - 1)
+                    for pair in (term[start:start + 2],)
+                ))
+                if like_terms:
+                    clauses = " OR ".join("(title LIKE ? OR text LIKE ?)" for _ in like_terms)
+                    params: list[object] = [namespace, filters.scope]
+                    params.extend(value for term in like_terms for value in (f"%{term}%", f"%{term}%"))
+                    params.append(limit * 4)
+                    rows = conn.execute(
+                        "SELECT entry_id,title,text,metadata_json,0.0 AS rank "
+                        f"FROM retrieval_fts WHERE namespace=? AND scope=? AND ({clauses}) LIMIT ?",
+                        params,
+                    ).fetchall()
             result: list[RetrievalHit] = []
             used = 0
             for row in rows:
@@ -198,4 +242,3 @@ class SQLiteFTS5IndexProvider(RetrievalIndexPort):
             return tuple(result)
         finally:
             conn.close()
-
