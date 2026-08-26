@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -25,7 +25,7 @@ from fleetops.agents.fleetops.session_schemas import (
     SessionTurnResult,
 )
 from fleetops.agents.fleetops.session_store import (
-    MessageKind, MessageRecord, MessageRole, SessionMode, SessionPhase,
+    MessageKind, MessageRecord, MessageRole, RunStatus, SessionMode, SessionPhase,
     SessionRecord, SessionStatus, SessionStore, SessionUsage,
     SessionStorageUsage,
 )
@@ -69,6 +69,7 @@ class PersistentFleetOpsSessionService:
         redactor: Redactor | None = None,
         idle_ttl: timedelta = timedelta(minutes=30),
         attachment_resolver: AttachmentResolver | None = None,
+        scope_disconnector: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._store = store
         self._agent = agent
@@ -92,6 +93,12 @@ class PersistentFleetOpsSessionService:
         self._interactions = InteractionService(store)
         self._model_ids = model_ids
         self._redactor = redactor
+        self._scope_disconnector = scope_disconnector
+
+    def set_scope_disconnector(
+        self, disconnector: Callable[[str], Awaitable[None]]
+    ) -> None:
+        self._scope_disconnector = disconnector
 
     async def stop_accepting(self) -> None:
         self._accepting = False
@@ -507,6 +514,15 @@ class PersistentFleetOpsSessionService:
         await self._require_active_project_for_session(record, actor_id)
         normalized = tuple(sorted(set(machine_ids)))
         if self._managed_hosts is not None:
+            previous_scope = await self._managed_hosts.session_scope(session_id)
+            removed_machine_ids = tuple(
+                machine_id for machine_id in previous_scope.machine_ids
+                if machine_id not in normalized
+            )
+            if removed_machine_ids:
+                await self._cancel_runs_for_scope_change(record)
+                record = await self._require(session_id, actor_id, None)
+                await self._require_active_project_for_session(record, actor_id)
             try:
                 scope = await self._managed_hosts.update_session_scope(
                     session_id, record.project_id,
@@ -523,6 +539,11 @@ class PersistentFleetOpsSessionService:
                 raise SessionServiceError(code) from exc
             config_revision = scope.revision
             normalized = scope.machine_ids
+            if removed_machine_ids:
+                await self._store.revoke_reusable_grants(
+                    session_id, revoked_at=datetime.now(timezone.utc)
+                )
+                await self._disconnect_removed_servers(removed_machine_ids)
         else:
             assert self._inventory is not None
             machines = tuple(self._inventory.host(item) for item in normalized)
@@ -532,7 +553,10 @@ class PersistentFleetOpsSessionService:
         updated = replace(
             record,
             machine_scope=(record.machine_scope if self._managed_hosts is not None else normalized),
-            scope_revision=record.scope_revision + 1,
+            scope_revision=(
+                scope.revision
+                if self._managed_hosts is not None else record.scope_revision + 1
+            ),
             config_revision=config_revision,
             phase=SessionPhase.PLANNING,
             revision=record.revision + 1,
@@ -543,6 +567,85 @@ class PersistentFleetOpsSessionService:
         ):
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         return self._metadata(updated)
+
+    async def reconcile_project_scope(
+        self,
+        *,
+        project_id: str,
+        allowed_machine_ids: tuple[str, ...],
+        project_scope_revision: int,
+    ) -> None:
+        """Apply a Project range contraction to every active Session."""
+
+        if self._managed_hosts is None:
+            return
+        disconnected: set[str] = set()
+        for record in await self._store.list_sessions():
+            if (
+                record.project_id != project_id
+                or record.status in {SessionStatus.CLOSED, SessionStatus.HISTORICAL}
+            ):
+                continue
+            scope = await self._managed_hosts.session_scope(record.session_id)
+            removed_machine_ids = tuple(
+                machine_id for machine_id in scope.machine_ids
+                if machine_id not in allowed_machine_ids
+            )
+            if not removed_machine_ids:
+                continue
+            await self._cancel_runs_for_scope_change(record)
+            current = await self._store.get_session(record.session_id)
+            if current is None:
+                continue
+            try:
+                restricted = await self._managed_hosts.restrict_session_scope(
+                    record.session_id,
+                    allowed_machine_ids=allowed_machine_ids,
+                    source_project_scope_revision=project_scope_revision,
+                )
+            except ManagedHostServiceError as exc:
+                if exc.code is Phase10ApiErrorCode.STALE_REVISION:
+                    raise SessionServiceError(SessionErrorCode.STALE_REVISION) from exc
+                raise
+            await self._store.revoke_reusable_grants(
+                record.session_id, revoked_at=datetime.now(timezone.utc)
+            )
+            updated = replace(
+                current,
+                scope_revision=restricted.revision,
+                config_revision=restricted.revision,
+                phase=SessionPhase.DISCUSSION,
+                revision=current.revision + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+            if not await self._store.compare_and_set_session(
+                updated, expected_revision=current.revision
+            ):
+                raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+            disconnected.update(removed_machine_ids)
+        await self._disconnect_removed_servers(tuple(sorted(disconnected)))
+
+    async def _cancel_runs_for_scope_change(self, record: SessionRecord) -> None:
+        active = self._active_runs.get(record.session_id)
+        if active is not None:
+            await self._store.cancel_run_with_interaction_cleanup(
+                record.session_id, active.run_id, record.actor_id, "server_scope_changed"
+            )
+            active.cancellation.cancel()
+            if active.task is not asyncio.current_task():
+                await asyncio.gather(active.task, return_exceptions=True)
+            return
+        for run in await self._store.list_runs(record.session_id):
+            if run.status in {RunStatus.PENDING, RunStatus.RUNNING}:
+                await self._store.cancel_run_with_interaction_cleanup(
+                    record.session_id, run.run_id, record.actor_id, "server_scope_changed"
+                )
+
+    async def _disconnect_removed_servers(self, machine_ids: tuple[str, ...]) -> None:
+        if self._scope_disconnector is None:
+            return
+        for machine_id in machine_ids:
+            await self._scope_disconnector(machine_id)
 
     async def get_session(self, *, session_id: str, actor_id: str) -> SessionMetadata:
         record = await self._require(session_id, actor_id, None)

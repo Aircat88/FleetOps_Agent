@@ -15,6 +15,7 @@ import type {
   HostConnectionTestResult,
   ServerGroup,
   ServerGroupDetail,
+  ProjectServerScopeSyncPreview,
   ServerScopeSnapshot,
 } from "./types";
 
@@ -145,6 +146,20 @@ export class FleetOpsApi {
     });
   }
 
+  deleteServerGroup(groupId: string, expectedRevision: number, preserveProjectSnapshots = true): Promise<{
+    deleted: true;
+    group_id: string;
+    preserved_project_snapshot_count: number;
+  }> {
+    return this.get(`/api/server-groups/${encodeURIComponent(groupId)}`, {
+      method: "DELETE",
+      body: JSON.stringify({
+        expected_revision: expectedRevision,
+        preserve_project_snapshots: preserveProjectSnapshots,
+      }),
+    });
+  }
+
   projectServerScope(projectId: string): Promise<ServerScopeSnapshot> {
     return this.get(`/api/projects/${encodeURIComponent(projectId)}/server-scope`);
   }
@@ -155,6 +170,13 @@ export class FleetOpsApi {
     });
   }
 
+  previewProjectServerScopeSync(projectId: string, expectedRevision: number): Promise<ProjectServerScopeSyncPreview> {
+    return this.get(`/api/projects/${encodeURIComponent(projectId)}/server-scope/sync`, {
+      method: "POST",
+      body: JSON.stringify({ expected_revision: expectedRevision }),
+    });
+  }
+
   sessionServerScope(sessionId: string): Promise<ServerScopeSnapshot> {
     return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/server-scope`);
   }
@@ -162,6 +184,13 @@ export class FleetOpsApi {
   updateSessionServerScope(sessionId: string, expectedRevision: number, enabledMachineIds: string[]): Promise<{ scope: ServerScopeSnapshot; session: FleetOpsSession }> {
     return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/server-scope`, {
       method: "PUT", body: JSON.stringify({ expected_revision: expectedRevision, enabled_machine_ids: enabledMachineIds }),
+    });
+  }
+
+  disconnectSessionServer(sessionId: string, machineId: string): Promise<{ disconnected: boolean; machine_id: string }> {
+    return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/servers/${encodeURIComponent(machineId)}/disconnect`, {
+      method: "POST",
+      body: JSON.stringify({}),
     });
   }
 

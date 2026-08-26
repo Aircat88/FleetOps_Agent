@@ -289,6 +289,17 @@ export default function FleetOpsApp() {
               sessionId={fleet.activeSession.session_id}
               load={fleet.loadSessionInfo}
               loadRunSkills={fleet.loadRunSkills}
+              removeServer={async (scopeRevision, enabledMachineIds) => {
+                await fleet.api.updateSessionServerScope(
+                  fleet.activeSession!.session_id, scopeRevision, enabledMachineIds,
+                );
+                await fleet.refreshThread(fleet.activeSession!.session_id);
+              }}
+              disconnectServer={async (machineId) => {
+                await fleet.api.disconnectSessionServer(
+                  fleet.activeSession!.session_id, machineId,
+                );
+              }}
               open={sessionInfoOpen}
               onOpenChange={setSessionInfoOpen}
             />

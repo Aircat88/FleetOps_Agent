@@ -21,6 +21,7 @@ from fleetops.application.services.memory_service import MemoryServiceError
 from fleetops.domain.memory import MemoryCandidateStatus, MemoryScope
 from fleetops.application.managed_host_contracts import (
     HostGroupCreateRequest,
+    HostGroupDeleteRequest,
     HostGroupUpdateRequest,
     HostKeyTrustRequest,
     HostReachability,
@@ -28,6 +29,7 @@ from fleetops.application.managed_host_contracts import (
     ManagedHostUpdateRequest,
     Phase10ApiErrorCode,
     ProjectServerScopeUpdateRequest,
+    ProjectServerScopeSyncRequest,
     SessionServerScopeUpdateRequest,
 )
 from fleetops.application.services.managed_host_service import ManagedHostServiceError
@@ -848,6 +850,17 @@ async def server_groups(request: Request) -> JSONResponse:
             return _json({"groups": [item.model_dump(mode="json") for item in await service.list_groups()]})
         body = await request.json()
         group_id = request.path_params.get("group_id")
+        if request.method == "DELETE":
+            if not group_id:
+                raise ValueError("server group ID is required")
+            preserved = await service.delete_group(
+                group_id, HostGroupDeleteRequest.model_validate(body)
+            )
+            return _json({
+                "deleted": True,
+                "group_id": group_id,
+                "preserved_project_snapshot_count": preserved,
+            })
         result = (
             await service.update_group(group_id, HostGroupUpdateRequest.model_validate(body))
             if group_id else await service.create_group(HostGroupCreateRequest.model_validate(body))
@@ -883,6 +896,31 @@ async def project_server_scope(request: Request) -> JSONResponse:
         return _json({"error": {"code": "invalid_request", "message": "Invalid project server scope"}}, 422)
 
 
+async def project_server_scope_sync(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _managed_hosts(request)
+    gateway = request.app.state.gateway
+    if service is None:
+        return _json({"error": {"code": "unavailable", "message": "Managed servers are unavailable"}}, 503)
+    project_id = request.path_params["project_id"]
+    project = await gateway.application.session_store.get_project(project_id)
+    if project is None or project.actor_id != gateway.actor_id:
+        return _json({"error": {"code": "project_not_found", "message": "Project was not found"}}, 404)
+    try:
+        preview = await service.project_scope_sync_preview(
+            project_id,
+            expected_revision=ProjectServerScopeSyncRequest.model_validate(
+                await request.json()
+            ).expected_revision,
+        )
+        return _json(preview.model_dump(mode="json"))
+    except ManagedHostServiceError as exc:
+        return _managed_host_error(exc)
+    except (ValidationError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid project scope sync request"}}, 422)
+
+
 async def session_server_scope(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _reject_auth()
@@ -914,6 +952,33 @@ async def session_server_scope(request: Request) -> JSONResponse:
         return _managed_host_error(exc)
     except (ValidationError, TypeError, ValueError):
         return _json({"error": {"code": "invalid_request", "message": "Invalid session server scope"}}, 422)
+
+
+async def session_server_disconnect(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _managed_hosts(request)
+    gateway = request.app.state.gateway
+    if service is None:
+        return _json({"error": {"code": "unavailable", "message": "Managed servers are unavailable"}}, 503)
+    session_id = request.path_params["session_id"]
+    machine_id = request.path_params["machine_id"]
+    try:
+        await gateway.application.sessions.get_session(
+            session_id=session_id, actor_id=gateway.actor_id
+        )
+        scope = await service.session_scope(session_id)
+        if machine_id not in scope.machine_ids:
+            raise ManagedHostServiceError(
+                Phase10ApiErrorCode.SESSION_SCOPE_DENIED,
+                "Server is outside the Session scope",
+            )
+        await gateway.application.remote.disconnect(machine_id)
+        return _json({"disconnected": True, "machine_id": machine_id})
+    except SessionServiceError as exc:
+        return _service_error(exc)
+    except ManagedHostServiceError as exc:
+        return _managed_host_error(exc)
 
 
 async def _project_scope_payload(service, project_id: str, *, snapshot=None) -> dict[str, object]:

@@ -269,6 +269,13 @@ export interface ServerScopeSnapshot {
   sources?: Array<{ kind: "host" | "group"; source_id: string; source_revision: number }>;
 }
 
+export interface ProjectServerScopeSyncPreview {
+  revision: number;
+  sources: Array<{ kind: "host" | "group"; source_id: string; source_revision: number }>;
+  added_machine_ids: string[];
+  removed_machine_ids: string[];
+}
+
 export interface SettingsSnapshot {
   environment_id: string;
   model_id: string;

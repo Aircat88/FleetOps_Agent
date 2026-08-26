@@ -13,6 +13,9 @@ from fleetops.application.managed_host_contracts import (
     HostReachability,
     ManagedHostCreateRequest,
     ManagedHostUpdateRequest,
+    HostGroupCreateRequest,
+    HostGroupDeleteRequest,
+    HostGroupUpdateRequest,
     ProjectServerScopeSource,
     ProjectServerScopeUpdateRequest,
     ScopeSourceKind,
@@ -135,6 +138,65 @@ async def test_project_scope_expands_registered_hosts_and_default_is_trusted_onl
     )
     assert scope.machine_ids == (created.machine_id,)
     assert scope.machines[0].host_key_status is HostKeyStatus.UNTRUSTED
+
+
+@pytest.mark.asyncio
+async def test_group_sync_preview_and_delete_preserve_project_host_snapshot(tmp_path: Path):
+    service, store = await _host_service(tmp_path)
+    first = await service.create_host(_host_request())
+    second = await service.create_host(ManagedHostCreateRequest(
+        display_name="Fixture worker", address="127.0.0.2", username="ops",
+        working_directory="/srv/worker", role="worker", labels=("fixture",),
+        credential={"kind": "password", "secret": "never-in-sqlite"},
+    ))
+    group = await service.create_group(HostGroupCreateRequest(
+        display_name="Fixture cluster", machine_ids=(first.machine_id,),
+    ))
+    project_id = "p-group-lifecycle"
+    await store.create_project(ProjectRecord(
+        project_id=project_id,
+        actor_id="fixture",
+        display_name="Group lifecycle",
+        workspace_root=str(tmp_path),
+        status=ProjectStatus.ACTIVE,
+        revision=1,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    ))
+    await service.update_project_scope(
+        project_id,
+        ProjectServerScopeUpdateRequest(
+            expected_revision=1,
+            sources=(ProjectServerScopeSource(
+                kind=ScopeSourceKind.GROUP,
+                source_id=group.group_id,
+                source_revision=group.revision,
+            ),),
+        ),
+    )
+    updated_group = await service.update_group(
+        group.group_id,
+        HostGroupUpdateRequest(
+            expected_revision=group.revision,
+            display_name=group.display_name,
+            machine_ids=(first.machine_id, second.machine_id),
+        ),
+    )
+    preview = await service.project_scope_sync_preview(project_id, expected_revision=1)
+    assert preview.added_machine_ids == (second.machine_id,)
+    assert preview.sources[0].source_revision == updated_group.revision
+    await service.update_project_scope(
+        project_id,
+        ProjectServerScopeUpdateRequest(expected_revision=preview.revision, sources=preview.sources),
+    )
+
+    assert await service.delete_group(
+        group.group_id,
+        request=HostGroupDeleteRequest(expected_revision=updated_group.revision),
+    ) == 1
+    scope = await service.project_scope(project_id)
+    assert scope.machine_ids == (first.machine_id, second.machine_id)
+    assert {kind for kind, _source_id, _revision in await service.project_scope_sources(project_id)} == {"host"}
 
 
 @pytest.mark.asyncio

@@ -4304,6 +4304,19 @@ class SQLiteSessionStore:
             )
         return True
 
+    async def delete_host_group(self, group_id: str, *, expected_revision: int) -> bool:
+        return await self._write(
+            self._delete_host_group_sync, group_id, expected_revision
+        )
+
+    def _delete_host_group_sync(self, group_id: str, expected_revision: int) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                "DELETE FROM managed_host_groups WHERE group_id=? AND revision=?",
+                (group_id, expected_revision),
+            )
+        return result.rowcount == 1
+
     async def list_project_server_scope(
         self, project_id: str
     ) -> ProjectServerScopeRecord | None:

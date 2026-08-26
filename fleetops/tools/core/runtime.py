@@ -698,6 +698,30 @@ class ToolRuntime:
                             failed_precondition="session_scope",
                             required_change="The user must use a valid Session scope.",
                         )
+                # A read-only command can still disclose production data.  Managed
+                # host targets therefore always use the frozen Session scope gate,
+                # just like effectful remote operations do.
+                if (
+                    definition.target_kind is ToolTargetKind.HOST_SET
+                    and self._session_authorizer is not None
+                ):
+                    session_decision = await self._session_authorizer.authorize(
+                        definition, call.input.model_dump(mode="json"), targets,
+                        session_id=run.session_id, workspace_root=run.workspace_root,
+                        actor_id=run.actor_id, policy_version=permission.policy_version,
+                        identity_refs=permission.service_ids,
+                        effect_class=effect_class,
+                        tool_binding_hash=permission.tool_binding_hash,
+                    )
+                    if session_decision is not SessionAuthorizationDecision.ALLOW:
+                        return self._failure(
+                            "session_scope_denied", ToolErrorCategory.PERMISSION,
+                            "Operation is outside the frozen Session scope.",
+                            repair_owner=RepairOwner.USER,
+                            retry_policy=RetryPolicy.AFTER_USER_ACTION,
+                            failed_precondition="session_scope",
+                            required_change="The user must expand the Session scope.",
+                        )
                 return policy_decision
             session_decision = (
                 await self._session_authorizer.authorize(

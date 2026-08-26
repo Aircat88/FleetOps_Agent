@@ -62,7 +62,9 @@ from fleetops.webui.http_routes import (
     managed_host_mutation,
     server_groups,
     project_server_scope,
+    project_server_scope_sync,
     session_server_scope,
+    session_server_disconnect,
 )
 from fleetops.webui.ws_gateway import WebUIGateway
 
@@ -126,13 +128,15 @@ def create_webui_app(
         Route("/api/managed-hosts/{machine_id:str}/trust", managed_host_mutation, methods=["POST"]),
         Route("/api/managed-hosts/{machine_id:str}/disconnect", managed_host_mutation, methods=["POST"]),
         Route("/api/server-groups", server_groups, methods=["GET", "POST"]),
-        Route("/api/server-groups/{group_id:str}", server_groups, methods=["GET", "PATCH"]),
+        Route("/api/server-groups/{group_id:str}", server_groups, methods=["GET", "PATCH", "DELETE"]),
         Route("/api/projects", project_mutation, methods=["POST"]),
         Route("/api/projects", projects, methods=["GET"]),
         Route("/api/projects/{project_id:str}", project_mutation, methods=["PATCH", "DELETE"]),
         Route("/api/projects/{project_id:str}/sessions", create_project_session, methods=["POST"]),
         Route("/api/projects/{project_id:str}/server-scope", project_server_scope, methods=["GET", "PUT"]),
+        Route("/api/projects/{project_id:str}/server-scope/sync", project_server_scope_sync, methods=["POST"]),
         Route("/api/sessions/{session_id:str}/server-scope", session_server_scope, methods=["GET", "PUT"]),
+        Route("/api/sessions/{session_id:str}/servers/{machine_id:str}/disconnect", session_server_disconnect, methods=["POST"]),
         Route("/api/memories", memories, methods=["GET"]),
         Route("/api/memories/export", memory_export, methods=["GET"]),
         Route("/api/memories/import", memory_import, methods=["POST"]),

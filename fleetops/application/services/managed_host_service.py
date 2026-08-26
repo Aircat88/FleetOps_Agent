@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timezone
 from secrets import token_urlsafe
+from typing import Protocol
 
 from fleetops.application.managed_host_contracts import (
     HostConnectionTestResult,
     HostGroupCreateRequest,
+    HostGroupDeleteRequest,
     HostGroupSummary,
     HostGroupUpdateRequest,
     HostKeyFingerprint,
@@ -21,6 +23,7 @@ from fleetops.application.managed_host_contracts import (
     ManagedHostSummary,
     Phase10ApiErrorCode,
     ProjectServerScopeUpdateRequest,
+    ProjectServerScopeSyncPreview,
     RemoteScopeMachineSummary,
     ScopeSourceKind,
     ServerScopeSnapshot,
@@ -50,12 +53,30 @@ class ManagedHostServiceError(ValueError):
         super().__init__(message)
 
 
+class ProjectScopeChangeHandler(Protocol):
+    """Reconcile active Sessions after their Project's upper bound shrinks."""
+
+    async def reconcile_project_scope(
+        self,
+        *,
+        project_id: str,
+        allowed_machine_ids: tuple[str, ...],
+        project_scope_revision: int,
+    ) -> None: ...
+
+
 class ManagedHostService:
     """The only production directory for direct Linux SSH host identities."""
 
     def __init__(self, store: ManagedHostStore, credentials: CredentialStore) -> None:
         self._store = store
         self._credentials = credentials
+        self._project_scope_change_handler: ProjectScopeChangeHandler | None = None
+
+    def set_project_scope_change_handler(
+        self, handler: ProjectScopeChangeHandler
+    ) -> None:
+        self._project_scope_change_handler = handler
 
     async def create_host(self, request: ManagedHostCreateRequest) -> ManagedHostSummary:
         now = datetime.now(timezone.utc)
@@ -313,6 +334,86 @@ class ManagedHostService:
             )
         return await self._group_summary(updated)
 
+    async def delete_group(
+        self, group_id: str, request: HostGroupDeleteRequest
+    ) -> int:
+        """Delete a logical group while preserving or deliberately removing references."""
+
+        group = await self._group(group_id)
+        if group.revision != request.expected_revision:
+            raise ManagedHostServiceError(
+                Phase10ApiErrorCode.STALE_REVISION, "Server group revision is stale"
+            )
+        project_scopes = tuple(
+            scope for scope in await self._project_scopes()
+            if any(
+                kind == ScopeSourceKind.GROUP.value and source_id == group_id
+                for kind, source_id, _ in scope.sources
+            )
+        )
+        host_sources_list: list[tuple[str, str, int]] = []
+        for machine_id in group.machine_ids:
+            host = await self.host(machine_id)
+            host_sources_list.append((
+                ScopeSourceKind.HOST.value,
+                host.machine_id,
+                host.revision,
+            ))
+        host_sources = tuple(host_sources_list)
+        for scope in project_scopes:
+            replacement: list[tuple[str, str, int]] = []
+            identities: set[tuple[str, str]] = set()
+            for source in scope.sources:
+                replacements = (
+                    host_sources
+                    if (
+                        request.preserve_project_snapshots
+                        and source[0] == ScopeSourceKind.GROUP.value
+                        and source[1] == group_id
+                    )
+                    else ()
+                    if source[0] == ScopeSourceKind.GROUP.value and source[1] == group_id
+                    else (source,)
+                )
+                for item in replacements:
+                    identity = (item[0], item[1])
+                    if identity not in identities:
+                        identities.add(identity)
+                        replacement.append(item)
+            sources = tuple(replacement)
+            machine_ids = await self._expand_scope_sources(sources)
+            updated = replace(
+                scope,
+                revision=scope.revision + 1,
+                machine_ids=machine_ids,
+                sources=sources,
+                updated_at=datetime.now(timezone.utc),
+            )
+            if not await self._store.compare_and_set_project_server_scope(
+                updated, expected_revision=scope.revision
+            ):
+                raise ManagedHostServiceError(
+                    Phase10ApiErrorCode.STALE_REVISION,
+                    "Project server scope changed while deleting the server group",
+                )
+            removed_machine_ids = tuple(
+                machine_id for machine_id in scope.machine_ids
+                if machine_id not in machine_ids
+            )
+            if removed_machine_ids and self._project_scope_change_handler is not None:
+                await self._project_scope_change_handler.reconcile_project_scope(
+                    project_id=scope.project_id,
+                    allowed_machine_ids=machine_ids,
+                    project_scope_revision=updated.revision,
+                )
+        if not await self._store.delete_host_group(
+            group_id, expected_revision=group.revision
+        ):
+            raise ManagedHostServiceError(
+                Phase10ApiErrorCode.STALE_REVISION, "Server group revision is stale"
+            )
+        return len(project_scopes)
+
     async def list_groups(self) -> tuple[HostGroupSummary, ...]:
         return tuple(
             [await self._group_summary(item) for item in await self._store.list_host_groups()]
@@ -355,6 +456,17 @@ class ManagedHostService:
                 raise ManagedHostServiceError(
                     Phase10ApiErrorCode.STALE_REVISION, "Project server scope revision is stale"
                 )
+        removed_machine_ids = tuple(
+            machine_id
+            for machine_id in (existing.machine_ids if existing is not None else ())
+            if machine_id not in machine_ids
+        )
+        if removed_machine_ids and self._project_scope_change_handler is not None:
+            await self._project_scope_change_handler.reconcile_project_scope(
+                project_id=project_id,
+                allowed_machine_ids=machine_ids,
+                project_scope_revision=record.revision,
+            )
         return await self.project_scope(project_id)
 
     async def project_scope(self, project_id: str) -> ServerScopeSnapshot:
@@ -371,6 +483,42 @@ class ManagedHostService:
     ) -> tuple[tuple[str, str, int], ...]:
         scope = await self._store.list_project_server_scope(project_id)
         return scope.sources if scope is not None else ()
+
+    async def project_scope_sync_preview(
+        self, project_id: str, *, expected_revision: int
+    ) -> ProjectServerScopeSyncPreview:
+        scope = await self._store.list_project_server_scope(project_id)
+        if scope is None or scope.revision != expected_revision:
+            raise ManagedHostServiceError(
+                Phase10ApiErrorCode.STALE_REVISION, "Project server scope revision is stale"
+            )
+        sources: list[tuple[str, str, int]] = []
+        for kind, source_id, _source_revision in scope.sources:
+            if kind == ScopeSourceKind.GROUP.value:
+                source = await self._group(source_id)
+            elif kind == ScopeSourceKind.HOST.value:
+                source = await self.host(source_id)
+            else:
+                raise ManagedHostServiceError(
+                    Phase10ApiErrorCode.PROJECT_SCOPE_DENIED,
+                    "Unknown project server source",
+                )
+            sources.append((kind, source_id, source.revision))
+        refreshed = tuple(sources)
+        machine_ids = await self._expand_scope_sources(refreshed)
+        return ProjectServerScopeSyncPreview(
+            revision=scope.revision,
+            sources=tuple(
+                {"kind": kind, "source_id": source_id, "source_revision": revision}
+                for kind, source_id, revision in refreshed
+            ),
+            added_machine_ids=tuple(
+                machine_id for machine_id in machine_ids if machine_id not in scope.machine_ids
+            ),
+            removed_machine_ids=tuple(
+                machine_id for machine_id in scope.machine_ids if machine_id not in machine_ids
+            ),
+        )
 
     async def freeze_session_scope(self, session_id: str, project_id: str) -> ServerScopeSnapshot:
         project_scope = await self._store.list_project_server_scope(project_id)
@@ -432,9 +580,52 @@ class ManagedHostService:
             )
         return await self.session_scope(session_id)
 
+    async def restrict_session_scope(
+        self,
+        session_id: str,
+        *,
+        allowed_machine_ids: tuple[str, ...],
+        source_project_scope_revision: int,
+    ) -> ServerScopeSnapshot:
+        """Remove targets made invalid by a Project range contraction."""
+
+        scope = await self._store.get_session_server_scope(session_id)
+        if scope is None:
+            raise ManagedHostServiceError(
+                Phase10ApiErrorCode.SESSION_SCOPE_DENIED,
+                "Session server scope was not found",
+            )
+        allowed = set(allowed_machine_ids)
+        machine_ids = tuple(
+            machine_id for machine_id in scope.machine_ids if machine_id in allowed
+        )
+        if machine_ids == scope.machine_ids:
+            return await self.session_scope(session_id)
+        updated = replace(
+            scope,
+            revision=scope.revision + 1,
+            source_project_scope_revision=source_project_scope_revision,
+            machine_ids=machine_ids,
+            updated_at=datetime.now(timezone.utc),
+        )
+        if not await self._store.compare_and_set_session_server_scope(
+            updated, expected_revision=scope.revision
+        ):
+            raise ManagedHostServiceError(
+                Phase10ApiErrorCode.STALE_REVISION,
+                "Session server scope changed during Project range reconciliation",
+            )
+        return await self.session_scope(session_id)
+
     async def is_session_target_allowed(self, session_id: str, target_ids: tuple[str, ...]) -> bool:
         scope = await self._store.get_session_server_scope(session_id)
         if scope is None or not set(target_ids).issubset(scope.machine_ids):
+            return False
+        session = await self._store.get_session(session_id)
+        if session is None:
+            return False
+        project_scope = await self._store.list_project_server_scope(session.project_id)
+        if project_scope is None or not set(target_ids).issubset(project_scope.machine_ids):
             return False
         return set(await self._effective_machine_ids(target_ids)) == set(target_ids)
 

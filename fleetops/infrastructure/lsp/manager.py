@@ -139,12 +139,34 @@ class LspManager(LspPort):
         self._lock = asyncio.Lock()
 
     async def query(self, request: LspQuery) -> LspResult:
-        language = self._language(request.path)
         if not self._settings.enabled:
             raise LspError("lsp_unavailable", "Language-server support is disabled")
+        root = Path(request.workspace_root).resolve()
+        if request.operation == "workspace_symbol":
+            return await self._workspace_symbol(root, request)
+        language = self._language(request.path)
         if language is None:
             raise LspError("lsp_language_unsupported", "Only Python and TypeScript files are supported")
-        root = Path(request.workspace_root).resolve()
+        return await self._query_language(root, language, request)
+
+    async def _workspace_symbol(self, root: Path, request: LspQuery) -> LspResult:
+        languages = self._workspace_languages(root)
+        if not languages:
+            raise LspError("lsp_language_unsupported", "Only Python and TypeScript workspaces are supported")
+        results: list[LspResult] = []
+        errors: list[LspError] = []
+        for language in languages:
+            try:
+                results.append(await self._query_language(root, language, request))
+            except LspError as exc:
+                errors.append(exc)
+        if not results:
+            raise errors[0]
+        return _merge_workspace_symbol_results(results, self._settings.max_results)
+
+    async def _query_language(
+        self, root: Path, language: str, request: LspQuery
+    ) -> LspResult:
         server = await self._server(root, language)
         async with server.lock:
             await server.start()
@@ -156,6 +178,27 @@ class LspManager(LspPort):
             }[request.operation]
             raw = await server.request(method, params)
         return _project(raw, request.operation, root, self._settings.max_results)
+
+    @staticmethod
+    def _workspace_languages(root: Path) -> tuple[str, ...]:
+        languages: set[str] = set()
+        inspected = 0
+        ignored_directories = {".git", ".venv", "node_modules"}
+        try:
+            candidates = root.rglob("*")
+            for path in candidates:
+                inspected += 1
+                if inspected > 4_096:
+                    break
+                if ignored_directories.intersection(path.relative_to(root).parts):
+                    continue
+                if path.is_file():
+                    language = _EXTENSIONS.get(path.suffix.lower())
+                    if language is not None:
+                        languages.add(language)
+        except OSError as exc:
+            raise LspError("lsp_workspace_unavailable", "LSP workspace cannot be inspected") from exc
+        return tuple(language for language in ("python", "typescript") if language in languages)
 
     async def close(self) -> None:
         servers = tuple(self._servers.values())
@@ -209,6 +252,28 @@ def _project(raw: Any, operation: str, root: Path, limit: int) -> LspResult:
     return LspResult(tuple(locations), truncated=len(values) > len(locations))
 
 
+def _merge_workspace_symbol_results(
+    results: list[LspResult], limit: int
+) -> LspResult:
+    locations: list[LspLocation] = []
+    seen: set[tuple[object, ...]] = set()
+    for result in results:
+        for location in result.locations:
+            key = (
+                location.path, location.line, location.character,
+                location.end_line, location.end_character, location.name,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            locations.append(location)
+            if len(locations) >= limit:
+                return LspResult(tuple(locations), truncated=True)
+    return LspResult(
+        tuple(locations), truncated=any(result.truncated for result in results)
+    )
+
+
 def _flatten(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, list):
         return [item for item in value if isinstance(item, dict)]
@@ -224,7 +289,10 @@ def _location(value: dict[str, Any], root: Path) -> LspLocation | None:
     if not isinstance(uri, str) or not isinstance(range_value, dict):
         return None
     try:
-        path = Path(unquote(urlparse(uri).path)).resolve()
+        raw_path = unquote(urlparse(uri).path)
+        if len(raw_path) >= 3 and raw_path[0] == "/" and raw_path[2] == ":":
+            raw_path = raw_path[1:]
+        path = Path(raw_path).resolve()
         relative = path.relative_to(root).as_posix()
         start = range_value["start"]
         end = range_value.get("end", start)

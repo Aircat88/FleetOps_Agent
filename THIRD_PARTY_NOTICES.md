@@ -9,6 +9,18 @@ adaptation manifests are maintained in `tests/fixtures/prompts/claude_prompt_gol
 The runtime registry is `fleetops/prompts/catalog.py`; it preserves attribution
 and does not copy Claude Code's file writes, team scope, or permission model.
 
+## Claude Code Phase 10 tool contracts
+
+Phase 10.2 File, Web Search, local PowerShell, and LSP tool contracts use the
+approved `claude-code-main` source snapshot dated 2026-08-24 as a comparison
+and adaptation source. `tests/fixtures/prompts/phase10_tool_provenance.json`
+locks every adopted source file and symbol, source hash, FleetOps runtime file
+hash, adaptation statement, and the applicable internal license authority.
+`run_verification` is a FleetOps-original declared-command contract and is
+explicitly recorded as such in the same manifest. FleetOps does not copy
+Claude Code's direct filesystem permissions, shell permissions, or product
+services.
+
 ## nanobot 0.2.2 document preparation
 
 `fleetops/infrastructure/attachments/nanobot_document_extractor.py` preserves

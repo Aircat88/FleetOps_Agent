@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CircleAlert, ListTodo, RefreshCcw } from "lucide-react";
+import { CircleAlert, ListTodo, RefreshCcw, Unplug, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -9,18 +9,23 @@ export function FleetOpsSessionInfoPopover({
   sessionId,
   load,
   loadRunSkills,
+  removeServer,
+  disconnectServer,
   open,
   onOpenChange,
 }: {
   sessionId: string;
   load: (sessionId: string) => Promise<SessionInfoSnapshot>;
   loadRunSkills: (runId: string) => Promise<RunSkillsSnapshot>;
+  removeServer: (scopeRevision: number, enabledMachineIds: string[]) => Promise<void>;
+  disconnectServer: (machineId: string) => Promise<void>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const [info, setInfo] = useState<SessionInfoSnapshot | null>(null);
   const [runSkills, setRunSkills] = useState<RunSkillsSnapshot | null>(null);
   const [error, setError] = useState(false);
+  const [serverAction, setServerAction] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -39,6 +44,23 @@ export function FleetOpsSessionInfoPopover({
       .catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [load, loadRunSkills, open, sessionId]);
+  const remove = async (machineId: string) => {
+    if (!info?.server_scope) return;
+    setServerAction(`remove:${machineId}`);
+    try {
+      await removeServer(
+        info.server_scope.revision,
+        info.server_scope.machine_ids.filter((item) => item !== machineId),
+      );
+      setInfo(await load(sessionId));
+    }
+    catch { setError(true); } finally { setServerAction(null); }
+  };
+  const disconnect = async (machineId: string) => {
+    setServerAction(`disconnect:${machineId}`);
+    try { await disconnectServer(machineId); }
+    catch { setError(true); } finally { setServerAction(null); }
+  };
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -65,7 +87,7 @@ export function FleetOpsSessionInfoPopover({
             <Fact label="Workspace" value={info.session.workspace_root} wide />
             <Fact label="服务器范围" value={`${info.server_scope?.machine_ids.length ?? 0} 台已授权服务器`} wide />
           </div>
-          {info.server_scope?.machines.length ? <section className="border-t border-border/45 pt-3"><p className="mb-2 text-xs font-medium text-muted-foreground">授权服务器</p><div className="space-y-1.5 text-xs">{info.server_scope.machines.map((machine) => <div key={machine.machine_id} className="flex items-center justify-between gap-2"><span className="truncate">{machine.display_name}</span><span className="shrink-0 text-muted-foreground">{machine.host_key_status === "trusted" ? "已信任" : "待确认"} · {machine.reachability}</span></div>)}</div></section> : null}
+          {info.server_scope?.machines.length ? <section className="border-t border-border/45 pt-3"><p className="mb-2 text-xs font-medium text-muted-foreground">授权服务器</p><div className="space-y-1.5 text-xs">{info.server_scope.machines.map((machine) => <div key={machine.machine_id} className="flex items-center justify-between gap-2"><span className="min-w-0 truncate">{machine.display_name}</span><span className="shrink-0 text-muted-foreground">{machine.host_key_status === "trusted" ? "已信任" : "待确认"} · {machine.reachability}</span><span className="flex shrink-0 items-center"><Button type="button" variant="ghost" size="icon" className="h-7 w-7" title="断开当前连接" aria-label={`断开 ${machine.display_name} 连接`} disabled={serverAction !== null} onClick={() => void disconnect(machine.machine_id)}><Unplug className="h-3.5 w-3.5" /></Button><Button type="button" variant="ghost" size="icon" className="h-7 w-7" title="从本会话移除服务器" aria-label={`从本会话移除 ${machine.display_name}`} disabled={serverAction !== null} onClick={() => void remove(machine.machine_id)}><X className="h-3.5 w-3.5" /></Button></span></div>)}</div></section> : null}
           {runSkills ? <section className="border-t border-border/45 pt-3">
             <p className="mb-2 text-xs font-medium text-muted-foreground">本次 Run 的 Skills</p>
             {runSkills.visible.length ? <div className="space-y-1.5 text-xs">

@@ -26,7 +26,11 @@ from fleetops.tools.builtin.linux_execute_readonly_commands import ExecuteReadOn
 from fleetops.tools.builtin.local_execute_command import LocalExecuteCommandTool
 from fleetops.tools.core.registry import ToolRegistry
 from fleetops.tools.core.runtime import ToolRuntime
-from fleetops.tools.core.types import ToolCallIntent, ToolStatus
+from fleetops.tools.core.types import (
+    SessionAuthorizationDecision,
+    ToolCallIntent,
+    ToolStatus,
+)
 from fleetops.agents.fleetops.tool_calls import DispatchPhase, ToolCallRecord, ToolCallStatus
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
 from fleetops.application.ports.local_execution import (
@@ -63,7 +67,7 @@ def build_tools(*tools):
     return registry.freeze()
 
 
-def runtime(registry, source, *, artifacts=None):
+def runtime(registry, source, *, artifacts=None, session_authorizer=None):
     policy = StaticPolicy()
     return ToolRuntime(
         registry,
@@ -77,6 +81,7 @@ def runtime(registry, source, *, artifacts=None):
         permission_requests=FleetOpsPermissionRequestFactory(
             TreeSitterBashParser(), policy_version=policy.version
         ),
+        session_authorizer=session_authorizer,
     )
 
 
@@ -233,6 +238,31 @@ async def test_host_tool_resolves_inventory_executes_and_persists_artifact():
     assert remote.calls[0][0] == "gateway-01"
     assert len(artifacts.entries) == 1
     assert outcome.result.artifact_refs == (artifacts.entries[0]["ref"],)
+
+
+@pytest.mark.asyncio
+async def test_readonly_host_tool_is_denied_by_the_frozen_session_scope_before_ssh():
+    class CrossProjectScopeAuthorizer:
+        async def authorize(self, *_args, **_kwargs):
+            return SessionAuthorizationDecision.DENY
+
+    source = inventory()
+    remote = RecordingRemote()
+    registry = build_tools(ExecuteReadOnlyCommandsTool(remote))
+    outcome = (
+        await runtime(
+            registry,
+            source,
+            session_authorizer=CrossProjectScopeAuthorizer(),
+        ).invoke_many(
+            (ToolCallIntent("cross-project", "linux_execute_readonly_commands", command_arguments()),),
+            context(registry.snapshot().names),
+        )
+    )[0]
+
+    assert outcome.result.status is ToolStatus.DENIED
+    assert outcome.result.error.code == "session_scope_denied"
+    assert remote.calls == []
 
 
 @pytest.mark.asyncio

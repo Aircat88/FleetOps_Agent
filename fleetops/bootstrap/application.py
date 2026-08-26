@@ -439,6 +439,8 @@ def build_fleetops_application(
         model_ids=runtime.model_ids,
         redactor=redactor,
     )
+    sessions.set_scope_disconnector(remote.disconnect)
+    managed_hosts.set_project_scope_change_handler(sessions)
     session_expiry = SessionExpiryCoordinator(
         sessions,
         scan_interval_seconds=app_config.session_expiry_scan_seconds,

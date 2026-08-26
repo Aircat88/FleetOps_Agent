@@ -107,20 +107,20 @@
     },
     {
       "fleetops_file": "webui/src/components/settings/ServerManagementSettings.tsx",
-      "fleetops_sha256": "CCD2D21CACD3985DA41F36FFD7B1612A566865465E1C2529D40BC47FDD9CD2CF",
+      "fleetops_sha256": "8D3664B55C2A5A701561599DE54ED088532ED2771C8910ACBF663067F9B4A11D",
       "nanobot_source": "webui/src/components/thread/WorkspaceControls.tsx",
       "nanobot_sha256": "9D7ACE92BD02898760EDC1F9A717212A9BFCA18D0164E36C3A8122FC2E0D6F67",
       "classification": "fleetops-adapter",
-      "adaptation": "Uses the upstream workspace-control layout pattern with FleetOps SettingsGroup, Dialog, Button, and input primitives; active projects are presented as a compact card grid before configuring server and group sources.",
+      "adaptation": "Uses the upstream workspace-control layout pattern with FleetOps SettingsGroup, Dialog, Button, and input primitives; active projects are presented as a compact card grid before configuring server and group sources, with confirmed group deletion and range-sync previews.",
       "verification": ["webui/src/tests/fleetops-app.test.tsx", "webui/e2e/fleetops.spec.ts"]
     },
     {
       "fleetops_file": "webui/src/components/thread/FleetOpsSessionInfoPopover.tsx",
-      "fleetops_sha256": "79CF61512CBDE2CFCC09FBFD4863FD6E8363F006A673A668DAB4EBC8A114268A",
+      "fleetops_sha256": "CC138E0EBDE39CD596351A0787122087D3612A1161961AC85805DD99E0758B85",
       "nanobot_source": "webui/src/components/thread/SessionInfoPopover.tsx",
       "nanobot_sha256": "BC6BB415E30B3F6299E04D36052FC8AD553BD248FC71CCB4BAEF6CD826990CD6",
       "classification": "fleetops-adapter",
-      "adaptation": "FleetOps retains its governed Session facts; Batch 10.1B adds server authorization and reachability rows using the upstream popover structure.",
+      "adaptation": "FleetOps retains its governed Session facts; Batch 10.1B adds server authorization and reachability rows plus scoped remove and disconnect actions using the upstream popover structure.",
       "verification": ["webui/src/tests/fleetops-app.test.tsx"]
     },
     {
@@ -143,7 +143,7 @@
     },
     {
       "fleetops_file": "webui/src/FleetOpsApp.tsx",
-      "fleetops_sha256": "71C79ED15463D70CFCD8F75C7BA6ED610A2C616275F97F5F00AFE186D87F9FB6",
+      "fleetops_sha256": "195987B8344CB535825E71FB2FDF3FBFDE1F77579CBE43D49C1A9AF03A92660B",
       "nanobot_source": "webui/src/components/thread/WorkspaceControls.tsx",
       "nanobot_sha256": "9D7ACE92BD02898760EDC1F9A717212A9BFCA18D0164E36C3A8122FC2E0D6F67",
       "classification": "fleetops-adapter",

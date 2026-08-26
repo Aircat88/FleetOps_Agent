@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "phase": "10.2",
+  "source_snapshot": {
+    "repository": "claude-code-main",
+    "build": "2026-08-24",
+    "license_authority": "FleetOps internal approved use, modification, and distribution",
+    "notice": "THIRD_PARTY_NOTICES.md#claude-code-phase-10-tool-contracts"
+  },
+  "tool_families": [
+    {
+      "id": "file_tools",
+      "source_files_and_symbols": [
+        {"path": "src/tools/FileReadTool/FileReadTool.ts#FileReadTool", "sha256": "09D6BC8554732CE7F1ABBB7EDDA07DFB6CB97B0413ADE26D78F37F1499098E36"},
+        {"path": "src/tools/FileEditTool/FileEditTool.ts#FileEditTool", "sha256": "A9FA2AC618273F5B1D48B20AE54E6A3B06D4BE2C731DAA78DFAE654C1CA6652E"},
+        {"path": "src/tools/FileWriteTool/FileWriteTool.ts#FileWriteTool", "sha256": "996A5284E0376C8686BDD2F8D2E66F740C5E1D8CEBF3CA95A79F92876D91FE80"}
+      ],
+      "fleetops_files_and_symbols": [
+        {"path": "fleetops/tools/builtin/read_file.py#ReadFileTool", "sha256": "5195A4A6208C26C2B89CFC37A539D5D5ABB77709E5FC0799A316549FF93F3CEB"},
+        {"path": "fleetops/tools/builtin/list_files.py#ListFilesTool", "sha256": "D6CA4759D2515AFCF1340E78AE1431AE57C7A6E6B3AECA0A1E18E057F61503F5"},
+        {"path": "fleetops/tools/builtin/search_text.py#SearchTextTool", "sha256": "523527AADA4EA52C2B3487BD3415F6198335A5DFFBA605055043CE83EF302820"},
+        {"path": "fleetops/tools/builtin/edit_file.py#EditFileTool", "sha256": "A6AD9A3AE4BC1C1E8EB7B32CFD9218ABD2AD798F4570B68E48567F624704E2D5"},
+        {"path": "fleetops/tools/builtin/create_file.py#CreateFileTool", "sha256": "533780C0B0CEC9FE50A085DB065A86EE182CC3DBC5421B6B52699C801E85FAF7"},
+        {"path": "fleetops/tools/builtin/apply_patch.py#ApplyPatchTool", "sha256": "DD028257E06F1420CA3BF59FFE130030FA5F25EA1C4D1F5F46D1C046B2963565"}
+      ],
+      "adaptation": "Retains bounded file semantics but replaces direct tool permissions with FleetOps workspace guards, prepared actions, policy, audit, hashes, and artifacts."
+    },
+    {
+      "id": "web_search",
+      "source_files_and_symbols": [{"path": "src/tools/WebSearchTool/WebSearchTool.ts#WebSearchTool", "sha256": "572DA41C174FD78B4AB0E43534A16EE59B68C01E2B687E983F50BB6899DD6E94"}],
+      "fleetops_files_and_symbols": [
+        {"path": "fleetops/tools/builtin/web_search.py#WebSearchTool", "sha256": "DE9FAEF0E60A44FDF21BA742192573F5C23A530A39963DFF840E59FB605C09CF"},
+        {"path": "fleetops/tools/prompts/web_search.py#DESCRIPTION", "sha256": "17F925B93430417E921E835728A4CD26247B45D1F702AA8110B10C960243D7D9"}
+      ],
+      "adaptation": "Uses a configured provider through SearchPort; source URLs are untrusted evidence and never authorization."
+    },
+    {
+      "id": "local_readonly",
+      "source_files_and_symbols": [{"path": "src/tools/PowerShellTool/PowerShellTool.tsx#PowerShellTool", "sha256": "E129E4742A53EEE646B6007656C4DA8EACA1A4189A2F5B1842AD7B9A8839149B"}],
+      "fleetops_files_and_symbols": [
+        {"path": "fleetops/tools/builtin/local_execute_readonly_commands.py#LocalExecuteReadOnlyCommandsTool", "sha256": "8E7322C4358854BBB4F2BFE75596A4CF9C7836DFB160478B7FF1E5918C2D5A73"},
+        {"path": "fleetops/tools/prompts/local_readonly.py#DESCRIPTION", "sha256": "70AB84DBC7A009A35C688073F0C5200E0572643645D8985C88E680871C999354"}
+      ],
+      "adaptation": "Uses FleetOps PowerShell AST effect classification and Session-owned process lifecycle; no unrestricted shell parity is claimed."
+    },
+    {
+      "id": "verification",
+      "source_files_and_symbols": [],
+      "fleetops_files_and_symbols": [
+        {"path": "fleetops/tools/builtin/run_verification.py#RunVerificationTool", "sha256": "9F063A574608A7E235D896BCE00FC3C3C90663A46E9E742F8DF75C00307AB795"},
+        {"path": "fleetops/tools/prompts/verification.py#DESCRIPTION", "sha256": "8CC070301F6A79FB9CB13DF4B9912A31FC3D12381DA8BFBD1B1B18D581D8BD3F"}
+      ],
+      "adaptation": "FleetOps-original declared-command contract; no Claude Code implementation was copied."
+    },
+    {
+      "id": "lsp_query",
+      "source_files_and_symbols": [
+        {"path": "src/tools/LSPTool/LSPTool.ts#LSPTool", "sha256": "4244B7430F353CB9025A1A78F8572763205A7EB536B1594A3D66429419E037BA"},
+        {"path": "src/services/lsp/LSPServerManager.ts#LSPServerManager", "sha256": "25F425215676B98F89A403CE0CA1B2A4159B8493A60F20B6F45B679FD852BB08"}
+      ],
+      "fleetops_files_and_symbols": [
+        {"path": "fleetops/tools/builtin/lsp_query.py#LspQueryTool", "sha256": "070FB09046EA19278FDDE50F19CAAC87F3F983745C670FEAB0FD20F933F99D63"},
+        {"path": "fleetops/tools/prompts/lsp.py#DESCRIPTION", "sha256": "8C4B079FAE79F88715CBF884D8E9237D61FA621B45311D3DD23AE084E019A974"}
+      ],
+      "adaptation": "Runs bounded local Python and TypeScript stdio servers behind the LspPort; semantic evidence cannot edit files or bypass Runtime."
+    }
+  ]
+}

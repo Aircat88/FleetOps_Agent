@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Archive, ChevronRight, FolderCog, Network, Pencil, Plus, RefreshCw, Server, ShieldCheck, Unplug, UsersRound } from "lucide-react";
+import { Archive, ChevronRight, FolderCog, Network, Pencil, Plus, RefreshCw, Server, ShieldCheck, Trash2, Unplug, UsersRound } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SettingsGroup, SettingsRow, SettingsSectionTitle } from "@/components/settings/SettingsView";
 import type { FleetOpsApi } from "@/fleetops/api";
-import type { FleetOpsProject, HostConnectionTestResult, ManagedHost, ServerGroup, ServerScopeSnapshot } from "@/fleetops/types";
+import type { FleetOpsProject, HostConnectionTestResult, ManagedHost, ProjectServerScopeSyncPreview, ServerGroup, ServerScopeSnapshot } from "@/fleetops/types";
 
 type Pane = "servers" | "project_scope";
 
@@ -25,6 +25,7 @@ export function ServerManagementSettings({ api, projects }: { api: FleetOpsApi; 
   const [hostDialog, setHostDialog] = useState(false);
   const [editingHost, setEditingHost] = useState<ManagedHost | null>(null);
   const [groupDialog, setGroupDialog] = useState<ServerGroup | "new" | null>(null);
+  const [groupDeleteTarget, setGroupDeleteTarget] = useState<ServerGroup | null>(null);
   const [groupMembers, setGroupMembers] = useState<Record<string, string[]>>({});
   const [hostDraft, setHostDraft] = useState(EMPTY_HOST);
   const [fingerprints, setFingerprints] = useState<Record<string, HostConnectionTestResult>>({});
@@ -127,7 +128,7 @@ export function ServerManagementSettings({ api, projects }: { api: FleetOpsApi; 
       <section>
         <div className="mb-2 flex items-center justify-between gap-3"><SettingsSectionTitle>服务器组</SettingsSectionTitle><Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => setGroupDialog("new")} disabled={!hosts.some((host) => host.status === "active")}><Plus className="h-4 w-4" />新建分组</Button></div>
         <SettingsGroup>
-          {groups.length ? groups.map((group) => <SettingsRow key={group.group_id} title={group.display_name} description={`${group.member_count} 台服务器 · 被 ${group.project_reference_count} 个项目引用`}><Button type="button" variant="outline" size="sm" onClick={() => void api.serverGroup(group.group_id).then((detail) => { setGroupMembers((current) => ({ ...current, [group.group_id]: detail.machine_ids })); setGroupDialog(group); }).catch((reason) => setError(message(reason, "无法读取服务器组")))}>编辑</Button></SettingsRow>) : <SettingsRow title="尚未创建服务器组" description="分组可作为项目服务器范围的可追溯来源。" />}
+          {groups.length ? groups.map((group) => <SettingsRow key={group.group_id} title={group.display_name} description={`${group.member_count} 台服务器 · 被 ${group.project_reference_count} 个项目引用`}><div className="flex items-center gap-1"><Button type="button" variant="outline" size="sm" onClick={() => void api.serverGroup(group.group_id).then((detail) => { setGroupMembers((current) => ({ ...current, [group.group_id]: detail.machine_ids })); setGroupDialog(group); }).catch((reason) => setError(message(reason, "无法读取服务器组")))}>编辑</Button><Button type="button" variant="ghost" size="icon" title="删除服务器组" aria-label={`删除 ${group.display_name}`} onClick={() => setGroupDeleteTarget(group)}><Trash2 className="h-4 w-4" /></Button></div></SettingsRow>) : <SettingsRow title="尚未创建服务器组" description="分组可作为项目服务器范围的可追溯来源。" />}
         </SettingsGroup>
       </section>
     </> : <ProjectScopePanel api={api} projects={projects} hosts={hosts} groups={groups} />}
@@ -136,6 +137,10 @@ export function ServerManagementSettings({ api, projects }: { api: FleetOpsApi; 
       if (groupDialog === "new") await api.createServerGroup(displayName, machineIds);
       else if (groupDialog) await api.updateServerGroup(groupDialog.group_id, groupDialog.revision, displayName, machineIds);
       setGroupDialog(null);
+    })} />
+    <GroupDeleteDialog target={groupDeleteTarget} busy={busy === "delete-group"} onOpenChange={setGroupDeleteTarget} onSubmit={() => void mutate("delete-group", async () => {
+      if (groupDeleteTarget) await api.deleteServerGroup(groupDeleteTarget.group_id, groupDeleteTarget.revision);
+      setGroupDeleteTarget(null);
     })} />
   </div>;
 }
@@ -163,6 +168,7 @@ function ProjectScopePanel({ api, projects, hosts, groups }: { api: FleetOpsApi;
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncPreview, setSyncPreview] = useState<ProjectServerScopeSyncPreview | null>(null);
 
   useEffect(() => {
     setProjectId((current) => activeProjects.some((project) => project.project_id === current)
@@ -199,11 +205,37 @@ function ProjectScopePanel({ api, projects, hosts, groups }: { api: FleetOpsApi;
     if (!projectId || !scope) return;
     setBusy(true); setError(null);
     try {
-      const sources = sourceItems.filter((item) => selected.includes(item.key)).map((item) => ({ kind: item.kind, source_id: item.id, source_revision: item.revision }));
+      const existingSources = new Map(
+        (scope.sources ?? []).map((item) => [`${item.kind}:${item.source_id}`, item]),
+      );
+      const sources = sourceItems.filter((item) => selected.includes(item.key)).map((item) => (
+        existingSources.get(item.key) ?? {
+          kind: item.kind,
+          source_id: item.id,
+          source_revision: item.revision,
+        }
+      ));
       const next = await api.updateProjectServerScope(projectId, scope.revision, sources);
       setScopes((current) => ({ ...current, [projectId]: next }));
       setSelected((next.sources ?? []).map((item) => `${item.kind}:${item.source_id}`));
-    } catch (reason) { setError(message(reason, "项目服务器范围未保存")); } finally { setBusy(false); }
+    } catch (reason) { setError(message(reason, "项目服务器范围未保存；服务器组如有变更，请先同步后再保存")); } finally { setBusy(false); }
+  };
+  const previewSync = async () => {
+    if (!projectId || !scope) return;
+    setBusy(true); setError(null);
+    try {
+      setSyncPreview(await api.previewProjectServerScopeSync(projectId, scope.revision));
+    } catch (reason) { setError(message(reason, "无法读取服务器组变更")); } finally { setBusy(false); }
+  };
+  const applySync = async () => {
+    if (!projectId || !scope || !syncPreview) return;
+    setBusy(true); setError(null);
+    try {
+      const next = await api.updateProjectServerScope(projectId, scope.revision, syncPreview.sources);
+      setScopes((current) => ({ ...current, [projectId]: next }));
+      setSelected((next.sources ?? []).map((item) => `${item.kind}:${item.source_id}`));
+      setSyncPreview(null);
+    } catch (reason) { setError(message(reason, "服务器组变更未同步")); } finally { setBusy(false); }
   };
   const selectedProject = activeProjects.find((project) => project.project_id === projectId) ?? null;
 
@@ -233,8 +265,9 @@ function ProjectScopePanel({ api, projects, hosts, groups }: { api: FleetOpsApi;
         <span className="flex min-w-0 items-center gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">{item.kind === "host" ? <Server className="h-4 w-4" /> : <UsersRound className="h-4 w-4" />}</span><span className="min-w-0"><span className="block truncate text-[14px] font-medium text-foreground">{item.title}</span><span className="mt-0.5 block truncate text-[12px] text-muted-foreground">{item.kind === "host" ? "服务器" : "服务器组"} · {item.description}</span></span></span>
         <input type="checkbox" aria-label={item.title} checked={selected.includes(item.key)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, item.key] : current.filter((value) => value !== item.key))} />
       </label>) : <SettingsRow title="尚无可选服务器" description="先登记服务器或创建服务器组。" />}</SettingsGroup>
-      <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><p className="max-w-xl text-xs leading-5 text-muted-foreground">新会话会继承其中全部有效且身份已信任的服务器；服务器组会保留为可追溯来源。</p><Button type="button" size="sm" onClick={() => void save()} disabled={!scope || busy}>{busy ? "保存中" : "保存范围"}</Button></div>
+      <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><p className="max-w-xl text-xs leading-5 text-muted-foreground">新会话会继承其中全部有效且身份已信任的服务器；服务器组会保留为可追溯来源。</p><div className="flex items-center gap-2"><Button type="button" variant="outline" size="sm" onClick={() => void previewSync()} disabled={!scope || busy}>同步组变更</Button><Button type="button" size="sm" onClick={() => void save()} disabled={!scope || busy}>{busy ? "保存中" : "保存范围"}</Button></div></div>
     </div> : null}
+    <ScopeSyncDialog preview={syncPreview} busy={busy} onOpenChange={setSyncPreview} onSubmit={() => void applySync()} />
   </section>;
 }
 
@@ -248,6 +281,14 @@ function GroupDialog({ target, initialMembers, hosts, busy, onOpenChange, onSubm
   const [name, setName] = useState(""); const [members, setMembers] = useState<string[]>([]);
   useEffect(() => { setName(typeof target === "object" && target ? target.display_name : ""); setMembers(initialMembers); }, [target, initialMembers]);
   return <Dialog open={target !== null} onOpenChange={(open) => { if (!open) onOpenChange(null); }}><DialogContent><DialogHeader><DialogTitle>{target === "new" ? "新建服务器组" : "编辑服务器组"}</DialogTitle><DialogDescription>分组成员只能来自已登记的活跃服务器。</DialogDescription></DialogHeader><Field label="分组名称"><Input value={name} onChange={(event) => setName(event.target.value)} /></Field><div className="max-h-56 space-y-2 overflow-y-auto border border-border p-3">{hosts.filter((host) => host.status === "active").map((host) => <label key={host.machine_id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={members.includes(host.machine_id)} onChange={(event) => setMembers((current) => event.target.checked ? [...current, host.machine_id] : current.filter((id) => id !== host.machine_id))} />{host.display_name}</label>)}</div><DialogFooter><Button type="button" variant="outline" onClick={() => onOpenChange(null)}>取消</Button><Button type="button" disabled={!name || busy} onClick={() => onSubmit(name, members)}>{busy ? "保存中" : "保存分组"}</Button></DialogFooter></DialogContent></Dialog>;
+}
+
+function GroupDeleteDialog({ target, busy, onOpenChange, onSubmit }: { target: ServerGroup | null; busy: boolean; onOpenChange: (target: ServerGroup | null) => void; onSubmit: () => void }) {
+  return <Dialog open={target !== null} onOpenChange={(open) => { if (!open) onOpenChange(null); }}><DialogContent><DialogHeader><DialogTitle>删除服务器组</DialogTitle><DialogDescription>{target?.project_reference_count ? `“${target.display_name}” 被 ${target.project_reference_count} 个项目引用。删除后会将这些项目保留为当前服务器快照，既有项目范围不会被静默改变。` : `删除“${target?.display_name ?? ""}”后，服务器资产不会被删除。`}</DialogDescription></DialogHeader><DialogFooter><Button type="button" variant="outline" onClick={() => onOpenChange(null)}>取消</Button><Button type="button" variant="destructive" disabled={busy} onClick={onSubmit}>{busy ? "删除中" : "删除分组"}</Button></DialogFooter></DialogContent></Dialog>;
+}
+
+function ScopeSyncDialog({ preview, busy, onOpenChange, onSubmit }: { preview: ProjectServerScopeSyncPreview | null; busy: boolean; onOpenChange: (preview: ProjectServerScopeSyncPreview | null) => void; onSubmit: () => void }) {
+  return <Dialog open={preview !== null} onOpenChange={(open) => { if (!open) onOpenChange(null); }}><DialogContent><DialogHeader><DialogTitle>同步服务器组变更</DialogTitle><DialogDescription>确认后只更新当前项目的新会话范围；既有会话不会因服务器组扩容自动获得新服务器。</DialogDescription></DialogHeader>{preview ? <div className="grid grid-cols-2 gap-3 text-sm"><div className="border border-border/70 p-3"><p className="text-xs text-muted-foreground">将新增</p><p className="mt-1 font-medium">{preview.added_machine_ids.length} 台服务器</p></div><div className="border border-border/70 p-3"><p className="text-xs text-muted-foreground">将移除</p><p className="mt-1 font-medium">{preview.removed_machine_ids.length} 台服务器</p></div></div> : null}<DialogFooter><Button type="button" variant="outline" onClick={() => onOpenChange(null)}>取消</Button><Button type="button" disabled={busy} onClick={onSubmit}>{busy ? "同步中" : "确认同步"}</Button></DialogFooter></DialogContent></Dialog>;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) { return <label className="grid gap-1 text-sm text-muted-foreground"><span>{label}</span>{children}</label>; }

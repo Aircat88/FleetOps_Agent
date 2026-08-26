@@ -199,6 +199,13 @@ class HostGroupUpdateRequest(HostGroupCreateRequest):
     expected_revision: int = Field(ge=1)
 
 
+class HostGroupDeleteRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    preserve_project_snapshots: bool = True
+
+
 class HostGroupSummary(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -254,6 +261,21 @@ class ProjectServerScopeUpdateRequest(BaseModel):
         if len(identities) != len(set(identities)):
             raise ValueError("project server scope sources must be unique")
         return value
+
+
+class ProjectServerScopeSyncRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+
+
+class ProjectServerScopeSyncPreview(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    revision: int = Field(ge=1)
+    sources: tuple[ProjectServerScopeSource, ...]
+    added_machine_ids: tuple[str, ...]
+    removed_machine_ids: tuple[str, ...]
 
 
 class SessionServerScopeUpdateRequest(BaseModel):
