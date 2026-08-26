@@ -20,6 +20,10 @@ from fleetops.application.services.deny_patterns import DenyPatternMatcher
 from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
 from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
 from fleetops.application.services.skill_service import SkillService
+from fleetops.application.services.verification_catalog import VerificationCatalog
+from fleetops.infrastructure.search.brave_adapter import DisabledSearchAdapter
+from fleetops.infrastructure.lsp.manager import LspManager
+from fleetops.config.lsp import LspSettings
 
 
 def dependencies(workspace_root: Path) -> ToolDependencies:
@@ -37,12 +41,15 @@ def dependencies(workspace_root: Path) -> ToolDependencies:
         workspace=LocalWorkspace(workspace_root),
         artifacts=MemoryArtifactStore(),
         web=object(),  # type: ignore[arg-type]
+        search=DisabledSearchAdapter(),
+        verification_catalog=VerificationCatalog(),
+        lsp=LspManager(LspSettings(enabled=False)),
         task_records=object(),
         skills=SkillService(SQLiteSessionStore(workspace_root / "sessions.sqlite3"), root=workspace_root / "skills"),
     )
 
 
-def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
+def test_real_allowlist_loads_all_frozen_phase10_tools(tmp_path):
     config = load_agent_tool_config(Path("config/agents/fleetops.yaml"))
     registry = ToolLoader().load(config.tools, dependencies(tmp_path))
 
@@ -50,11 +57,12 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
     assert set(config.tools) == {
         "fleetops_request_user_input",
         "update_task_record",
-        "fleetops_get_environment_context",
         "linux_execute_readonly_commands",
-        "linux_execute_controlled_commands",
         "calculator_calculate_expression",
         "local_execute_command",
+        "local_execute_readonly_commands",
+        "run_verification",
+        "lsp_query",
         "read_file",
         "read_skill",
         "list_files",
@@ -62,9 +70,8 @@ def test_real_allowlist_loads_all_frozen_phase5_tools(tmp_path):
         "create_file",
         "edit_file",
         "apply_patch",
-        "sftp_upload",
-        "sftp_download",
         "web_fetch",
+        "web_search",
     }
     assert registry.snapshot().names == tuple(sorted(config.tools))
     assert {item.name for item in registry.get_llm_specs(registry.snapshot().names)} == set(config.tools)

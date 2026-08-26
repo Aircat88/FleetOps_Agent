@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { SkillsCatalogSettings } from "@/components/settings/SkillsCatalogSettings";
 import { MemoryCenter } from "@/components/settings/MemoryCenter";
+import { ServerManagementSettings } from "@/components/settings/ServerManagementSettings";
 import type { FleetOpsApi } from "@/fleetops/api";
 import type { FleetOpsCapabilities, FleetOpsProject, FleetOpsSession, SettingsSnapshot } from "@/fleetops/types";
 import { useSkills } from "@/hooks/useSkills";
@@ -136,12 +137,15 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
       <p className="text-xs text-muted-foreground">模型切换请使用聊天输入框中的模型徽标；凭据仅保存在服务端。</p>
     </div>;
   }
+  if (section === "servers") {
+    return <ServerManagementSettings api={api} projects={projects} />;
+  }
   if (section === "advanced") {
     return <SettingsGroup>
       <ReadOnly title="Local only" value={settings?.local_only ? "Enabled" : "Disabled"} />
       <ReadOnly title="SSH host key" value={settings?.ssh_host_key_verified ? "Verified" : "Not verified"} />
       <ReadOnly title="Session mode" value={session?.mode} />
-      <ReadOnly title="Machine scope" value={session?.machine_scope.join(", ") || "Local workspace"} />
+      <ReadOnly title="Server scope" value="Managed in the active session" />
     </SettingsGroup>;
   }
   if (section === "runtime") {
@@ -191,7 +195,7 @@ function ReadOnly({ title, value }: { title: string; value: unknown }) {
 
 function sectionTitle(section: SettingsSectionKey): string {
   return {
-    overview: "Overview", appearance: "Appearance", models: "Models", image: "Image",
+    overview: "Overview", appearance: "Appearance", models: "Models", servers: "Servers", image: "Image",
     voice: "Voice", browser: "Web", channels: "Channels", apps: "Apps", memory: "Memory",
     automations: "Automations", skills: "Skills", runtime: "System", advanced: "Security",
   }[section];

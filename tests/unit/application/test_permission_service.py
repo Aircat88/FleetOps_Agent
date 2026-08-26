@@ -118,7 +118,7 @@ async def test_actor_rule_is_fail_closed():
         ),
     ),
 )
-async def test_demo_recovery_helpers_match_exact_approval_rules(
+async def test_demo_recovery_helpers_are_rejected_when_remote_writes_are_disabled(
     target_id, service_id, command, expected_rule
 ):
     config = load_policy_config(Path("config/policies/demo.yaml"))
@@ -146,13 +146,13 @@ async def test_demo_recovery_helpers_match_exact_approval_rules(
 
     decision = await policy.evaluate(permission)
 
-    assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
-    assert decision.matched_rule_ids == (expected_rule,)
+    assert decision.disposition is PolicyDisposition.DENY
+    assert decision.reason_code == "write_disabled"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verb", ("start", "restart"))
-async def test_demo_order_service_lifecycle_commands_require_approval(verb):
+async def test_demo_order_service_lifecycle_commands_are_rejected_when_remote_writes_are_disabled(verb):
     config = load_policy_config(Path("config/policies/demo.yaml"))
     policy = FleetOpsPolicy(
         config.environment_id,
@@ -178,8 +178,8 @@ async def test_demo_order_service_lifecycle_commands_require_approval(verb):
 
     decision = await policy.evaluate(permission)
 
-    assert decision.disposition is PolicyDisposition.REQUIRE_APPROVAL
-    assert decision.matched_rule_ids == ("demo_order_supervisor_requires_approval",)
+    assert decision.disposition is PolicyDisposition.DENY
+    assert decision.reason_code == "write_disabled"
 
 
 @pytest.mark.asyncio

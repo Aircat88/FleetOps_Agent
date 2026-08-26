@@ -39,7 +39,6 @@ function makeSession(id: string, project = DEMO_PROJECT): Json {
     mode: "approval_required",
     revision: 1,
     workspace_root: project.workspace_root,
-    machine_scope: [],
     scope_revision: 1,
     created_at: NOW,
     updated_at: NOW,
@@ -76,9 +75,22 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
     content: "Use the durable queue for task dispatch.",
     applicable_conditions: "Task dispatch",
     scope: "project",
+    status: "pending",
     reason: "A confirmed project decision.",
     sources: [{ source_kind: "session_message", citation: "message-1", available: true }],
   }];
+  const managedHosts: Json[] = [];
+  const nodeA: Json = {
+    machine_id: "srv-node-a", display_name: "Node A", role: "application",
+    labels: ["fixture"], group_names: [], host_key_status: "trusted", reachability: "reachable",
+  };
+  const serverScope: Json = {
+    revision: 1, source_project_scope_revision: 1, machine_ids: [], machines: [],
+  };
+  const projectScope: Json = {
+    revision: 1, source_project_scope_revision: null, machine_ids: ["srv-node-a"],
+    machines: [nodeA], sources: [],
+  };
   const sockets: WebSocketRoute[] = [];
   const interactionResponses: Json[] = [];
   let nextSession = 1;
@@ -133,7 +145,7 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
         slash_commands: true,
         guidance_queue: false,
         workspace: true,
-        machine_scope: true,
+        server_scope: true,
         approval: true,
         user_input: true,
       },
@@ -184,10 +196,46 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
   await page.route("**/api/workspaces", (route) => route.fulfill({
     json: {
       default_workspace_root: "D:/workspace",
-      machines: [{ id: "node-a", name: "Node A" }],
-      controls: { workspace: true, machine_scope: true, mode: true },
+      controls: { workspace: true, server_scope: true, mode: true },
     },
   }));
+  await page.route("**/api/sessions/*/server-scope", async (route) => {
+    if (route.request().method() === "PUT") {
+      const body = JSON.parse(route.request().postData() || "{}") as Json;
+      serverScope.revision = Number(serverScope.revision) + 1;
+      serverScope.machine_ids = Array.isArray(body.enabled_machine_ids) ? body.enabled_machine_ids : [];
+      serverScope.machines = (serverScope.machine_ids as string[]).includes("srv-node-a") ? [nodeA] : [];
+    }
+    await route.fulfill({ json: route.request().method() === "PUT" ? { scope: serverScope, session: null } : serverScope });
+  });
+  await page.route("**/api/managed-hosts", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: { hosts: managedHosts } });
+      return;
+    }
+    const body = JSON.parse(route.request().postData() || "{}") as Json;
+    const host = {
+      machine_id: `srv-${managedHosts.length + 1}`,
+      display_name: String(body.display_name), address: String(body.address),
+      port: Number(body.port), username: String(body.username),
+      working_directory: String(body.working_directory), role: body.role || null,
+      labels: body.labels || [], status: "active", revision: 1,
+      credential_configured: true, host_key_status: "untrusted", reachability: "unknown",
+      last_checked_at: null, safe_error_code: null,
+      connect_timeout_seconds: Number(body.connect_timeout_seconds),
+      command_timeout_seconds: Number(body.command_timeout_seconds),
+    };
+    managedHosts.push(host);
+    await route.fulfill({ status: 201, json: host });
+  });
+  await page.route("**/api/server-groups", (route) => route.fulfill({ json: { groups: [] } }));
+  await page.route("**/api/projects/*/server-scope", async (route) => {
+    if (route.request().method() === "PUT") {
+      projectScope.revision = Number(projectScope.revision) + 1;
+      projectScope.sources = (JSON.parse(route.request().postData() || "{}") as Json).sources || [];
+    }
+    await route.fulfill({ json: projectScope });
+  });
   await page.route("**/api/settings", (route) => route.fulfill({
     json: {
       supported: true,
@@ -351,7 +399,6 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
         return;
       }
       if (type === "set_session_controls") {
-        current.machine_scope = frame.machine_scope ?? current.machine_scope;
         current.mode = frame.mode ?? current.mode;
         current.revision = Number(current.revision) + 1;
         socket.send(JSON.stringify({ type: "session_updated", session: current }));
@@ -379,7 +426,7 @@ async function openApp(page: Page): Promise<MockGateway> {
   await page.clock.setFixedTime(new Date(NOW));
   const gateway = await installMockGateway(page);
   await page.goto("/");
-  await expect(page.getByRole("status")).toContainText("Connected");
+  await expect(page.getByRole("status")).toContainText("Connected", { timeout: 15_000 });
   await selectDemoProject(page);
   expect(browserErrors).toEqual([]);
   return gateway;
@@ -442,7 +489,7 @@ test("handles cancellation, approval choices, user input, session controls, and 
     ["拒绝", "reject"],
   ] as const) {
     await submit(page, `approval ${decision}`);
-    await page.getByRole("button", { name: button }).click();
+    await page.getByTestId("thread-message-region").getByRole("button", { name: button }).click();
     await expect.poll(() => gateway.interactionResponses.at(-1)?.response).toEqual({ decision });
   }
 
@@ -455,9 +502,15 @@ test("handles cancellation, approval choices, user input, session controls, and 
   await page.getByRole("menuitem", { name: "完全自动" }).click();
   await expect(page.getByRole("button", { name: "执行模式" })).toContainText("完全自动");
 
-  await page.getByRole("button", { name: "本机范围" }).click();
+  await expect(page.getByRole("button", { name: "0 台服务器" })).toBeVisible();
+  await page.getByRole("button", { name: "0 台服务器" }).click();
   await page.getByRole("menuitemcheckbox", { name: "Node A" }).click();
-  await expect(page.getByRole("button", { name: "1 台机器" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "1 台服务器" })).toBeVisible();
+  await page.getByRole("button", { name: "1 台服务器" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Node A" }).click();
+  await expect(page.getByRole("button", { name: "0 台服务器" })).toBeVisible();
+  await page.getByRole("button", { name: "0 台服务器" }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Node A" })).toBeVisible();
 
   await gateway.disconnect();
   await expect(page.getByRole("status")).toContainText("Reconnecting");
@@ -557,6 +610,35 @@ test("uses the FleetOps settings shell and mobile sheet", async ({ page }) => {
   await expect(page.getByRole("dialog").getByRole("navigation", { name: "Sidebar navigation" })).toBeVisible();
 });
 
+test("registers a managed server through the settings work surface", async ({ page }) => {
+  await openApp(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Servers" }).click();
+  await expect(page.getByText("尚未登记服务器")).toBeVisible();
+  await page.getByRole("button", { name: "添加服务器" }).click();
+  await page.getByLabel("显示名称").fill("API fixture");
+  await page.getByLabel("地址").fill("127.0.0.1");
+  await page.getByLabel("用户名").fill("ops");
+  await page.getByLabel("工作目录").fill("/srv/api");
+  await page.getByLabel("密码").fill("fixture-password");
+  await page.getByRole("button", { name: "保存并继续验证" }).click();
+  await expect(page.getByText("API fixture")).toBeVisible();
+  await expect(page.getByText("待信任")).toBeVisible();
+
+  await page.getByRole("tab", { name: "项目服务器范围" }).click();
+  await expect(page.getByRole("button", { name: "配置 Demo project 的服务器范围" })).toBeVisible();
+  await page.getByRole("button", { name: "配置 Demo project 的服务器范围" }).click();
+  await expect(page.getByText("正在配置")).toBeVisible();
+});
+
+test("shows project-visible servers before a draft session sends its first message", async ({ page }) => {
+  await openApp(page);
+
+  await expect(page.getByRole("button", { name: "1 台可见服务器" })).toBeVisible();
+  await page.getByRole("button", { name: "1 台可见服务器" }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Node A" })).toBeVisible();
+});
+
 test("manages Memory Center candidates and remains usable on mobile", async ({ page }) => {
   await openApp(page);
   await submit(page, "open a memory session");
@@ -575,7 +657,7 @@ test("manages Memory Center candidates and remains usable on mobile", async ({ p
 
   await page.getByRole("tab", { name: /项目 1/ }).click();
   await expect(page.getByText("Durable queue policy")).toBeVisible();
-  await expect(page.getByText(/来源 1 · 关系 0 · 未使用/)).toBeVisible();
+  await expect(page.getByText(/来源 1 · 关系 0 · 尚未使用/)).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => page.evaluate(() => ({

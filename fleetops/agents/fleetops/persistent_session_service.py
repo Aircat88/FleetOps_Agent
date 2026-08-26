@@ -34,6 +34,15 @@ from fleetops.application.ports.artifact import ArtifactStore
 from fleetops.application.ports.redaction import Redactor
 from fleetops.application.services.change_ledger import ChangeLedger, append_tool_result
 from fleetops.application.services.inventory_service import InventoryService
+from fleetops.application.services.managed_host_service import (
+    ManagedHostService,
+    ManagedHostServiceError,
+)
+from fleetops.application.managed_host_contracts import (
+    Phase10ApiErrorCode,
+    ServerScopeSnapshot,
+    SessionServerScopeUpdateRequest,
+)
 from fleetops.application.services.interaction_service import (
     InteractionConflict,
     InteractionService,
@@ -53,7 +62,8 @@ class PersistentFleetOpsSessionService:
         context_factory: Callable[[str, RunSpec, str, int, str], RunContext],
         default_workspace_root: Path,
         artifacts: ArtifactStore,
-        inventory: InventoryService,
+        inventory: InventoryService | None = None,
+        managed_hosts: ManagedHostService | None = None,
         active_runs: ActiveRunRegistry | None = None,
         model_ids: tuple[str, ...] = (),
         redactor: Redactor | None = None,
@@ -73,7 +83,10 @@ class PersistentFleetOpsSessionService:
         )
         self._workspace = default_workspace_root.resolve()
         self._artifacts = artifacts
+        if inventory is None and managed_hosts is None:
+            raise ValueError("a managed-host directory is required")
         self._inventory = inventory
+        self._managed_hosts = managed_hosts
         self._idle_ttl = idle_ttl
         self._accepting = True
         self._interactions = InteractionService(store)
@@ -211,12 +224,37 @@ class PersistentFleetOpsSessionService:
             model_id=selected_model, tool_names=spec.tool_names,
             policy_version=spec.policy_version, status=SessionStatus.OPEN,
             phase=SessionPhase.DISCUSSION, mode=mode, workspace_root=str(workspace),
-            machine_scope=tuple(sorted(set(machine_scope))), scope_revision=1,
+            machine_scope=(), scope_revision=1,
             config_revision=1, revision=1, created_at=now, updated_at=now,
             expires_at=now + self._idle_ttl, usage=SessionUsage(),
             project_id=project_id,
         )
         await self._store.create_session(record)
+        if self._managed_hosts is not None:
+            try:
+                scope = await self._managed_hosts.freeze_session_scope(
+                    record.session_id, project_id
+                )
+            except Exception:
+                # The Session cannot run if its authoritative server scope was not frozen.
+                await self._store.close_session(
+                    record.session_id, actor_id=actor_id, expected_revision=record.revision
+                )
+                raise
+            updated = replace(
+                record, scope_revision=scope.revision,
+                revision=record.revision + 1, updated_at=datetime.now(timezone.utc),
+            )
+            if not await self._store.compare_and_set_session(
+                updated, expected_revision=record.revision
+            ):
+                raise RuntimeError("Session scope could not be linked to the new Session")
+            return updated
+        if machine_scope:
+            # This compatibility branch only supports existing pre-Phase 10 unit fixtures.
+            record = replace(record, machine_scope=tuple(sorted(set(machine_scope))))
+            if not await self._store.compare_and_set_session(record, expected_revision=record.revision):
+                raise RuntimeError("Legacy session scope could not be saved")
         return record
 
     async def submit_message(
@@ -336,6 +374,8 @@ class PersistentFleetOpsSessionService:
         """
 
         record = await self._require_history(session_id, actor_id)
+        if record.status is SessionStatus.HISTORICAL:
+            raise SessionServiceError(SessionErrorCode.HISTORICAL)
         await self._require_active_project_for_session(record, actor_id)
         if record.revision != expected_revision:
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
@@ -449,10 +489,13 @@ class PersistentFleetOpsSessionService:
             session_status=SessionStatus.OPEN, response=outcome.state.response, run=run,
         )
 
-    def list_machines(self) -> tuple[dict[str, object], ...]:
+    async def list_machines(self) -> tuple[dict[str, object], ...]:
+        if self._managed_hosts is not None:
+            return tuple(item.model_dump(mode="json") for item in await self._managed_hosts.list_hosts())
+        assert self._inventory is not None
         return self._inventory.safe_machine_summaries()
 
-    async def set_machine_scope(
+    async def set_server_scope(
         self,
         *,
         session_id: str,
@@ -463,13 +506,32 @@ class PersistentFleetOpsSessionService:
         record = await self._require(session_id, actor_id, expected_revision)
         await self._require_active_project_for_session(record, actor_id)
         normalized = tuple(sorted(set(machine_ids)))
-        machines = tuple(self._inventory.host(item) for item in normalized)
-        config_revision = max(
-            (machine.config_revision for machine in machines), default=1
-        )
+        if self._managed_hosts is not None:
+            try:
+                scope = await self._managed_hosts.update_session_scope(
+                    session_id, record.project_id,
+                    SessionServerScopeUpdateRequest(
+                        expected_revision=record.scope_revision, enabled_machine_ids=normalized,
+                    ),
+                )
+            except ManagedHostServiceError as exc:
+                code = (
+                    SessionErrorCode.STALE_REVISION
+                    if exc.code is Phase10ApiErrorCode.STALE_REVISION
+                    else SessionErrorCode.SERVER_SCOPE_DENIED
+                )
+                raise SessionServiceError(code) from exc
+            config_revision = scope.revision
+            normalized = scope.machine_ids
+        else:
+            assert self._inventory is not None
+            machines = tuple(self._inventory.host(item) for item in normalized)
+            config_revision = max(
+                (machine.config_revision for machine in machines), default=1
+            )
         updated = replace(
             record,
-            machine_scope=normalized,
+            machine_scope=(record.machine_scope if self._managed_hosts is not None else normalized),
             scope_revision=record.scope_revision + 1,
             config_revision=config_revision,
             phase=SessionPhase.PLANNING,
@@ -814,6 +876,8 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.ACTOR_MISMATCH)
         if revision is not None and record.revision != revision:
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        if record.status is SessionStatus.HISTORICAL:
+            raise SessionServiceError(SessionErrorCode.HISTORICAL)
         if record.status in {SessionStatus.CLOSED, SessionStatus.EXPIRED}:
             raise SessionServiceError(SessionErrorCode.CLOSED)
         return record
@@ -837,6 +901,11 @@ class PersistentFleetOpsSessionService:
         if self._model_ids and record.model_id not in self._model_ids:
             raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
         project = await self._require_active_project_for_session(record, actor_id)
+        remote_scope: ServerScopeSnapshot | None = None
+        if self._managed_hosts is not None:
+            remote_scope = await self._managed_hosts.session_scope(record.session_id)
+            if remote_scope.revision != record.scope_revision:
+                raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         return replace(
             spec, model_id=record.model_id,
             project_snapshot={
@@ -844,6 +913,9 @@ class PersistentFleetOpsSessionService:
                 "workspace_root": project.workspace_root,
                 "project_revision": project.revision,
             },
+            server_scope_snapshot=(
+                remote_scope.model_dump(mode="json") if remote_scope is not None else None
+            ),
         )
 
     async def _execution_record(
@@ -860,6 +932,8 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.ACTOR_MISMATCH)
         if record.revision != expected_revision:
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
+        if record.status is SessionStatus.HISTORICAL:
+            raise SessionServiceError(SessionErrorCode.HISTORICAL)
         if record.status is SessionStatus.CLOSED:
             raise SessionServiceError(SessionErrorCode.CLOSED)
         # This is deliberately before the reopen CAS: a removed model must not
@@ -914,7 +988,6 @@ class PersistentFleetOpsSessionService:
             persistence="sqlite", recoverable_after_restart=True,
             phase=record.phase.value, mode=record.mode.value,
             workspace_root=record.workspace_root,
-            machine_scope=record.machine_scope,
             scope_revision=record.scope_revision,
             disabled_plugin_ids=record.disabled_plugin_ids,
         )

@@ -202,3 +202,14 @@ Phase 6 已解决同一 Session 中先创建文件、再编辑文件时的 TaskP
 6. FleetOps 的 PreparedAction、审批、unknown、验证和 SSH host key 风险必须在界面中可见，不能被普通工具活动摘要掩盖。
 7. 界面布局、颜色、字体层级、间距、动效和响应式规则以 nanobot WebUI 为视觉基线；不得自行重新设计。浏览器和未来桌面壳必须使用同一份 React/CSS/资源构建产物，桌面差异仅限系统窗口区域，并通过截图回归验证。
 8. 日常开发使用 Vite HMR 和桌面壳开发模式，不以每次修改后生成 exe 作为预览方式；正式打包只用于发布候选版本验证。
+
+## 10. Phase 10 能力强化原则
+
+1. Phase 10 的上位范围以[总体闭环实施方案](../具体设计文档/Phase%2010%20多服务器运维强化/PHASE10_OVERALL_CLOSED_LOOP_IMPLEMENTATION_PLAN.md)为准；10.1 和 10.2 不能自行扩大平台、Tool、服务器或远程效果边界。
+2. 首发是 Windows 本机单用户 Electron + Local Gateway；Electron renderer、preload 和 IPC 不得运行 SSH、Shell、LSP 或读取 secret。
+3. 服务器必须先成为受治理资产，再进入 Project 和 Session 范围；消息中的 IP、hostname 或 Tool 参数不能构成授权。
+4. 新 Session 默认原子继承项目全部有效服务器，但该默认只产生授权快照，不代表已建立 SSH 连接；会话范围只能在项目上界内变化。
+5. SSH 主机身份 pinning 和 Windows 安全凭据存储是产品连接的前置条件；`known_hosts=None` 与明文凭据只能存在于迁移前基线或明确隔离的 fixture，不能进入新产品路径。
+6. UI 保持 nanobot 同构主壳，字体/token/primitives/Settings/Thread 组件、Lucide 图标和既有动效必须优先从冻结 nanobot 源码直接复用并登记 source/hash；没有现成组件时才允许组合既有 primitives 做最小适配，不得凭感觉另定样式。服务端 DTO/revision 是唯一权限事实，前端本地状态不能扩大服务器或 Tool 范围。
+7. 10.2 只实现文件、Search、PowerShell、Verification 和 LSP；不得为 MCP、多 Agent、浏览器、调度或跨平台 Shell 提前建立生产抽象。
+8. Phase 10 只交付直连 Linux 多服务器只读调查。远程写操作、生产接入和新网络拓扑必须分别评审，不能由现有审批框架自动推导为已获授权。

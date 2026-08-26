@@ -100,8 +100,8 @@ function responseFor(url: string, init?: RequestInit): Response {
   if (url.endsWith("/api/projects/p-alpha/sessions")) return json(session());
   if (url.endsWith("/api/workspaces")) {
     return json({
-      default_workspace_root: "D:/workspace", machines: [],
-      controls: { workspace: true, machine_scope: false, mode: true },
+      default_workspace_root: "D:/workspace",
+      controls: { workspace: true, server_scope: true, mode: true },
     });
   }
   if (url.endsWith("/api/settings")) {
@@ -137,7 +137,7 @@ function session() {
   return {
     session_id: "session-alpha", project_id: "p-alpha", environment_id: "demo", model_id: "model-a",
     status: "open", phase: "discussion", mode: "approval_required", revision: 1,
-    workspace_root: "D:/projects/alpha", machine_scope: [], scope_revision: 1,
+    workspace_root: "D:/projects/alpha", scope_revision: 1,
     created_at: "2026-08-21T10:00:00Z", updated_at: "2026-08-21T10:00:00Z",
     usage: {
       total_runs: 0, total_llm_calls: 0, total_tool_calls: 0, input_tokens: 0,

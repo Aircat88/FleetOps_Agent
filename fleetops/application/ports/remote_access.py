@@ -8,6 +8,7 @@ import shlex
 from typing import Protocol
 
 from fleetops.domain.machine import CredentialRef
+from fleetops.application.managed_host_contracts import HostKeyFingerprint
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +22,7 @@ class MachineConnectionSpec:
     connect_timeout_seconds: float
     command_timeout_seconds: float
     working_directory: str
+    host_key: HostKeyFingerprint | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,6 +9,7 @@ from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
 from fleetops.agent_runtime.events import EventSink
 from fleetops.agent_runtime.run_context import RunContext, RunSpec
 from fleetops.domain.project import ProjectAccessContext
+from fleetops.domain.remote_scope import RemoteScopeContext
 from fleetops.agent_runtime.runtime import AgentRuntime
 from fleetops.application.ports.audit import AuditPort
 from fleetops.application.ports.artifact import ArtifactStore
@@ -16,6 +17,7 @@ from fleetops.application.ports.local_execution import (
     LocalCommandParserPort,
     LocalExecutionSettingsSnapshot,
 )
+from fleetops.application.services.verification_catalog import VerificationCatalog
 from fleetops.application.ports.policy import PolicyEvaluator
 from fleetops.application.services.capability_analysis import (
     FleetOpsPermissionRequestFactory,
@@ -104,6 +106,7 @@ def build_runtime(
     inventory: InventoryService | None = None,
     local_command_parser: LocalCommandParserPort | None = None,
     local_execution_settings: LocalExecutionSettingsSnapshot | None = None,
+    verification_catalog: VerificationCatalog | None = None,
     max_inline_output_bytes: int = 16 * 1024,
     session_authorizer: SessionToolAuthorizer | None = None,
     tool_call_transitions: ToolCallTransitionPort | None = None,
@@ -129,6 +132,7 @@ def build_runtime(
             inventory=inventory,
             local_command_parser=local_command_parser,
             local_execution_settings=local_execution_settings,
+            verification_catalog=verification_catalog,
         ),
         max_inline_output_bytes=max_inline_output_bytes,
         session_authorizer=session_authorizer,
@@ -174,6 +178,7 @@ def new_run_context(
     session_id: str | None = None,
     session_revision: int | None = None,
     project_access: ProjectAccessContext | None = None,
+    remote_scope: RemoteScopeContext | None = None,
 ) -> RunContext:
     if run_spec.model_id not in bundle.model_ids:
         raise BootstrapConfigurationError("RunSpec model is not registered")
@@ -202,4 +207,5 @@ def new_run_context(
         session_id=session_id,
         session_revision=session_revision,
         project_access=project_access,
+        remote_scope=remote_scope,
     )

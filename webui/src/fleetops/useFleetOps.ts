@@ -59,7 +59,7 @@ const EMPTY_VIEW: SessionView = {
 const DEFAULT_CAPABILITIES: FleetOpsCapabilities = {
   attachments: false, model_selection: false, voice_transcription: false,
   file_preview: false, fork: false, slash_commands: false, guidance_queue: false,
-  workspace: false, machine_scope: false, approval: false, user_input: false,
+  workspace: false, server_scope: false, approval: false, user_input: false,
 };
 
 export function useFleetOps() {
@@ -477,6 +477,10 @@ export function useFleetOps() {
       setError("当前会话无法压缩，请等待运行或交互完成。");
       return false;
     }
+    if (session.status === "historical") {
+      setError("此历史会话仅可查看。请新建会话继续工作。");
+      return false;
+    }
     const sent = send({
       type: "compact",
       session_id: session.session_id,
@@ -568,6 +572,10 @@ export function useFleetOps() {
       })();
       return true;
     }
+    if (session.status === "historical") {
+      setError("此历史会话仅可查看。请新建会话继续工作。");
+      return false;
+    }
     const sent = send({
       type: "message", session_id: session.session_id, text: trimmed, revision: session.revision,
       ...(selectedSkillIds.length ? { selected_skill_ids: selectedSkillIds } : {}),
@@ -596,7 +604,11 @@ export function useFleetOps() {
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
     setPreferredModelId(modelId);
     if (!session) return true;
-    if (session.status === "running" || views[session.session_id]?.interaction) return false;
+    if (
+      session.status === "running"
+      || session.status === "historical"
+      || views[session.session_id]?.interaction
+    ) return false;
     return send({
       type: "set_model",
       session_id: session.session_id,
@@ -705,9 +717,12 @@ export function useFleetOps() {
 
   const setScope = useCallback((changes: {
     mode?: FleetOpsSession["mode"];
-    machine_scope?: string[];
   }) => {
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
+    if (session?.status === "historical") {
+      setError("此历史会话仅可查看。请新建会话继续工作。");
+      return;
+    }
     if (session && send({
       type: "set_session_controls", session_id: session.session_id,
       revision: session.revision, ...changes,
@@ -723,7 +738,6 @@ export function useFleetOps() {
         ? {
             ...item,
             ...(typeof changes.mode === "string" ? { mode: changes.mode } : {}),
-            ...(Array.isArray(changes.machine_scope) ? { machine_scope: changes.machine_scope.map(String) } : {}),
           }
         : item));
     }
@@ -882,15 +896,10 @@ function mergePendingScope(session: FleetOpsSession, changes: Record<string, unk
   return {
     ...session,
     ...(typeof changes.mode === "string" ? { mode: changes.mode as FleetOpsSession["mode"] } : {}),
-    ...(Array.isArray(changes.machine_scope) ? { machine_scope: changes.machine_scope.map(String) } : {}),
   };
 }
 
 function scopeMatches(session: FleetOpsSession, changes: Record<string, unknown>): boolean {
   if (typeof changes.mode === "string" && session.mode !== changes.mode) return false;
-  if (Array.isArray(changes.machine_scope)) {
-    const expected = changes.machine_scope.map(String);
-    if (session.machine_scope.length !== expected.length || session.machine_scope.some((item, index) => item !== expected[index])) return false;
-  }
   return true;
 }

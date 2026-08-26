@@ -328,7 +328,7 @@ async def test_archived_project_rejects_all_session_writes_but_resumes_after_res
             session_id=session.session_id, actor_id="actor-a", expected_revision=expired.revision,
             model_id="fake-model",
         ))
-        await rejects_archived(lambda: application.sessions.set_machine_scope(
+        await rejects_archived(lambda: application.sessions.set_server_scope(
             session_id=session.session_id, actor_id="actor-a", expected_revision=expired.revision,
             machine_ids=(),
         ))

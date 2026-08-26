@@ -66,11 +66,24 @@ from fleetops.domain.project import (
     ProjectRecord,
     ProjectStatus,
 )
+from fleetops.domain.machine import CredentialRef
+from fleetops.domain.managed_host import (
+    ManagedHostGroupRecord,
+    ManagedHostRecord,
+    ProjectServerScopeRecord,
+    SessionServerScopeRecord,
+)
+from fleetops.application.managed_host_contracts import (
+    HostKeyFingerprint,
+    HostKeyStatus,
+    HostReachability,
+    ManagedHostStatus,
+)
 from fleetops.agent_runtime.events import RuntimeEvent, RuntimeEventDelivery, RuntimeEventType
 from fleetops.context.working_summary import SessionWorkingSummary
 
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 21
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -94,7 +107,7 @@ class SQLiteSessionStore:
 
     def _initialize_sync(self) -> None:
         version = self._schema_version_sync()
-        if version == 5:
+        if 0 < version < SCHEMA_VERSION:
             self.create_migration_backup()
         with self._thread_lock, self._connection() as connection:
             # SQLite requires foreign keys to be disabled while rebuilding a
@@ -133,6 +146,8 @@ class SQLiteSessionStore:
                     self._migration_17,
                     self._migration_18,
                     self._migration_19,
+                    self._migration_20,
+                    self._migration_21,
                 )
                 for next_version in range(version + 1, SCHEMA_VERSION + 1):
                     migrations[next_version - 1](connection)
@@ -3517,6 +3532,89 @@ class SQLiteSessionStore:
                 "ALTER TABLE sessions ADD COLUMN auto_compaction_circuit_open INTEGER NOT NULL DEFAULT 0"
             )
 
+    @staticmethod
+    def _migration_20(connection: sqlite3.Connection) -> None:
+        """Preserve pre-Phase 10 Sessions as replayable, non-executable history."""
+
+        connection.execute(
+            """UPDATE sessions SET status='historical', phase='discussion',
+            revision=revision+1, updated_at=?
+            WHERE status != 'closed'""",
+            (_dump_datetime(datetime.now(timezone.utc)),),
+        )
+
+    @staticmethod
+    def _migration_21(connection: sqlite3.Connection) -> None:
+        """Create the single source of truth for Phase 10 managed SSH assets."""
+
+        connection.executescript(
+            """
+            CREATE TABLE managed_hosts (
+                machine_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                address TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                username TEXT NOT NULL,
+                working_directory TEXT NOT NULL,
+                role TEXT,
+                labels_json TEXT NOT NULL,
+                credential_ref TEXT NOT NULL,
+                credential_version INTEGER NOT NULL CHECK(credential_version >= 1),
+                connect_timeout_seconds REAL NOT NULL,
+                command_timeout_seconds REAL NOT NULL,
+                status TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                host_key_status TEXT NOT NULL,
+                host_key_algorithm TEXT,
+                host_key_fingerprint TEXT,
+                reachability TEXT NOT NULL,
+                last_checked_at TEXT,
+                safe_error_code TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX managed_hosts_address_identity
+                ON managed_hosts(address, port, username) WHERE status='active';
+            CREATE TABLE managed_host_groups (
+                group_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE managed_host_group_members (
+                group_id TEXT NOT NULL REFERENCES managed_host_groups(group_id) ON DELETE CASCADE,
+                machine_id TEXT NOT NULL REFERENCES managed_hosts(machine_id),
+                position INTEGER NOT NULL,
+                PRIMARY KEY(group_id, machine_id)
+            );
+            CREATE TABLE project_server_scopes (
+                project_id TEXT PRIMARY KEY REFERENCES projects(project_id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                machine_ids_json TEXT NOT NULL,
+                sources_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE session_server_scopes (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                source_project_scope_revision INTEGER NOT NULL CHECK(source_project_scope_revision >= 1),
+                machine_ids_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE managed_host_health_events (
+                event_id TEXT PRIMARY KEY,
+                machine_id TEXT NOT NULL REFERENCES managed_hosts(machine_id),
+                reachability TEXT NOT NULL,
+                safe_error_code TEXT,
+                observed_key_algorithm TEXT,
+                observed_key_fingerprint TEXT,
+                checked_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_managed_host_health_events_machine
+                ON managed_host_health_events(machine_id, checked_at DESC);
+            """
+        )
+
     async def export_session_snapshot(
         self, session_id: str
     ) -> Mapping[str, Any] | None:
@@ -4085,6 +4183,255 @@ class SQLiteSessionStore:
             ).fetchall()
         return tuple(_skill_load_from_row(row) for row in rows)
 
+    async def create_managed_host(self, record: ManagedHostRecord) -> None:
+        await self._write(self._create_managed_host_sync, record)
+
+    def _create_managed_host_sync(self, record: ManagedHostRecord) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO managed_hosts(
+                machine_id, display_name, address, port, username, working_directory,
+                role, labels_json, credential_ref, credential_version,
+                connect_timeout_seconds, command_timeout_seconds, status, revision,
+                host_key_status, host_key_algorithm, host_key_fingerprint,
+                reachability, last_checked_at, safe_error_code, created_at, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                _managed_host_values(record),
+            )
+
+    async def get_managed_host(self, machine_id: str) -> ManagedHostRecord | None:
+        return await self._read(self._get_managed_host_sync, machine_id)
+
+    def _get_managed_host_sync(self, machine_id: str) -> ManagedHostRecord | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM managed_hosts WHERE machine_id=?", (machine_id,)
+            ).fetchone()
+        return _managed_host_from_row(row) if row is not None else None
+
+    async def list_managed_hosts(self) -> tuple[ManagedHostRecord, ...]:
+        return await self._read(self._list_managed_hosts_sync)
+
+    def _list_managed_hosts_sync(self) -> tuple[ManagedHostRecord, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM managed_hosts ORDER BY display_name, machine_id"
+            ).fetchall()
+        return tuple(_managed_host_from_row(row) for row in rows)
+
+    async def compare_and_set_managed_host(
+        self, record: ManagedHostRecord, *, expected_revision: int
+    ) -> bool:
+        return await self._write(
+            self._compare_and_set_managed_host_sync, record, expected_revision
+        )
+
+    def _compare_and_set_managed_host_sync(
+        self, record: ManagedHostRecord, expected_revision: int
+    ) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE managed_hosts SET
+                display_name=?, address=?, port=?, username=?, working_directory=?, role=?,
+                labels_json=?, credential_ref=?, credential_version=?,
+                connect_timeout_seconds=?, command_timeout_seconds=?, status=?, revision=?,
+                host_key_status=?, host_key_algorithm=?, host_key_fingerprint=?, reachability=?,
+                last_checked_at=?, safe_error_code=?, updated_at=?
+                WHERE machine_id=? AND revision=?""",
+                _managed_host_update_values(record, expected_revision),
+            )
+        return result.rowcount == 1
+
+    async def create_host_group(self, record: ManagedHostGroupRecord) -> None:
+        await self._write(self._create_host_group_sync, record)
+
+    def _create_host_group_sync(self, record: ManagedHostGroupRecord) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                "INSERT INTO managed_host_groups(group_id, display_name, revision, updated_at) VALUES (?,?,?,?)",
+                (record.group_id, record.display_name, record.revision, _dump_datetime(record.updated_at)),
+            )
+            connection.executemany(
+                "INSERT INTO managed_host_group_members(group_id, machine_id, position) VALUES (?,?,?)",
+                ((record.group_id, machine_id, index) for index, machine_id in enumerate(record.machine_ids)),
+            )
+
+    async def get_host_group(self, group_id: str) -> ManagedHostGroupRecord | None:
+        return await self._read(self._get_host_group_sync, group_id)
+
+    def _get_host_group_sync(self, group_id: str) -> ManagedHostGroupRecord | None:
+        with self._connection() as connection:
+            return _host_group_from_connection(connection, group_id)
+
+    async def list_host_groups(self) -> tuple[ManagedHostGroupRecord, ...]:
+        return await self._read(self._list_host_groups_sync)
+
+    def _list_host_groups_sync(self) -> tuple[ManagedHostGroupRecord, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT group_id FROM managed_host_groups ORDER BY display_name, group_id"
+            ).fetchall()
+            return tuple(
+                item for row in rows
+                if (item := _host_group_from_connection(connection, str(row["group_id"]))) is not None
+            )
+
+    async def compare_and_set_host_group(
+        self, record: ManagedHostGroupRecord, *, expected_revision: int
+    ) -> bool:
+        return await self._write(
+            self._compare_and_set_host_group_sync, record, expected_revision
+        )
+
+    def _compare_and_set_host_group_sync(
+        self, record: ManagedHostGroupRecord, expected_revision: int
+    ) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE managed_host_groups SET display_name=?, revision=?, updated_at=?
+                WHERE group_id=? AND revision=?""",
+                (record.display_name, record.revision, _dump_datetime(record.updated_at),
+                 record.group_id, expected_revision),
+            )
+            if result.rowcount != 1:
+                return False
+            connection.execute(
+                "DELETE FROM managed_host_group_members WHERE group_id=?", (record.group_id,)
+            )
+            connection.executemany(
+                "INSERT INTO managed_host_group_members(group_id, machine_id, position) VALUES (?,?,?)",
+                ((record.group_id, machine_id, index) for index, machine_id in enumerate(record.machine_ids)),
+            )
+        return True
+
+    async def list_project_server_scope(
+        self, project_id: str
+    ) -> ProjectServerScopeRecord | None:
+        return await self._read(self._list_project_server_scope_sync, project_id)
+
+    def _list_project_server_scope_sync(
+        self, project_id: str
+    ) -> ProjectServerScopeRecord | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM project_server_scopes WHERE project_id=?", (project_id,)
+            ).fetchone()
+        return _project_scope_from_row(row) if row is not None else None
+
+    async def list_all_project_server_scopes(self) -> tuple[ProjectServerScopeRecord, ...]:
+        return await self._read(self._list_all_project_server_scopes_sync)
+
+    def _list_all_project_server_scopes_sync(self) -> tuple[ProjectServerScopeRecord, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM project_server_scopes ORDER BY project_id"
+            ).fetchall()
+        return tuple(_project_scope_from_row(row) for row in rows)
+
+    async def create_project_server_scope(self, record: ProjectServerScopeRecord) -> None:
+        await self._write(self._create_project_server_scope_sync, record)
+
+    def _create_project_server_scope_sync(self, record: ProjectServerScopeRecord) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO project_server_scopes(
+                project_id, revision, machine_ids_json, sources_json, updated_at
+                ) VALUES (?,?,?,?,?)""",
+                (record.project_id, record.revision, _dump_json(record.machine_ids),
+                 _dump_json(record.sources), _dump_datetime(record.updated_at)),
+            )
+
+    async def compare_and_set_project_server_scope(
+        self, record: ProjectServerScopeRecord, *, expected_revision: int
+    ) -> bool:
+        return await self._write(
+            self._compare_and_set_project_server_scope_sync, record, expected_revision
+        )
+
+    def _compare_and_set_project_server_scope_sync(
+        self, record: ProjectServerScopeRecord, expected_revision: int
+    ) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE project_server_scopes
+                SET revision=?, machine_ids_json=?, sources_json=?, updated_at=?
+                WHERE project_id=? AND revision=?""",
+                (record.revision, _dump_json(record.machine_ids), _dump_json(record.sources),
+                 _dump_datetime(record.updated_at), record.project_id, expected_revision),
+            )
+        return result.rowcount == 1
+
+    async def get_session_server_scope(
+        self, session_id: str
+    ) -> SessionServerScopeRecord | None:
+        return await self._read(self._get_session_server_scope_sync, session_id)
+
+    def _get_session_server_scope_sync(self, session_id: str) -> SessionServerScopeRecord | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM session_server_scopes WHERE session_id=?", (session_id,)
+            ).fetchone()
+        return _session_scope_from_row(row) if row is not None else None
+
+    async def create_session_server_scope(self, record: SessionServerScopeRecord) -> None:
+        await self._write(self._create_session_server_scope_sync, record)
+
+    def _create_session_server_scope_sync(self, record: SessionServerScopeRecord) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO session_server_scopes(
+                session_id, revision, source_project_scope_revision, machine_ids_json, updated_at
+                ) VALUES (?,?,?,?,?)""",
+                (record.session_id, record.revision, record.source_project_scope_revision,
+                 _dump_json(record.machine_ids), _dump_datetime(record.updated_at)),
+            )
+
+    async def compare_and_set_session_server_scope(
+        self, record: SessionServerScopeRecord, *, expected_revision: int
+    ) -> bool:
+        return await self._write(
+            self._compare_and_set_session_server_scope_sync, record, expected_revision
+        )
+
+    def _compare_and_set_session_server_scope_sync(
+        self, record: SessionServerScopeRecord, expected_revision: int
+    ) -> bool:
+        with self._transaction() as connection:
+            result = connection.execute(
+                """UPDATE session_server_scopes
+                SET revision=?, source_project_scope_revision=?, machine_ids_json=?, updated_at=?
+                WHERE session_id=? AND revision=?""",
+                (record.revision, record.source_project_scope_revision,
+                 _dump_json(record.machine_ids), _dump_datetime(record.updated_at),
+                 record.session_id, expected_revision),
+            )
+        return result.rowcount == 1
+
+    async def append_host_health_event(
+        self, machine_id: str, *, reachability: str, safe_error_code: str | None,
+        observed_key: HostKeyFingerprint | None, checked_at: datetime,
+    ) -> None:
+        await self._write(
+            self._append_host_health_event_sync, machine_id, reachability,
+            safe_error_code, observed_key, checked_at,
+        )
+
+    def _append_host_health_event_sync(
+        self, machine_id: str, reachability: str, safe_error_code: str | None,
+        observed_key: HostKeyFingerprint | None, checked_at: datetime,
+    ) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO managed_host_health_events(
+                event_id, machine_id, reachability, safe_error_code,
+                observed_key_algorithm, observed_key_fingerprint, checked_at
+                ) VALUES (?,?,?,?,?,?,?)""",
+                (f"hhe-{uuid4().hex}", machine_id, reachability, safe_error_code,
+                 observed_key.algorithm if observed_key else None,
+                 observed_key.fingerprint if observed_key else None,
+                 _dump_datetime(checked_at)),
+            )
+
     async def _read(self, function, *args):
         async with self._async_lock:
             return await asyncio.to_thread(self._locked_call, function, *args)
@@ -4347,6 +4694,91 @@ def _project_from_row(row: sqlite3.Row) -> ProjectRecord:
         display_name=row["display_name"], workspace_root=row["workspace_root"],
         status=ProjectStatus(row["status"]), revision=int(row["revision"]),
         created_at=_load_datetime(row["created_at"]),
+        updated_at=_load_datetime(row["updated_at"]),
+    )
+
+
+def _managed_host_values(record: ManagedHostRecord) -> tuple[Any, ...]:
+    return (
+        record.machine_id, record.display_name, record.address, record.port,
+        record.username, record.working_directory, record.role, _dump_json(record.labels),
+        record.credential_ref.ref, record.credential_ref.version,
+        record.connect_timeout_seconds, record.command_timeout_seconds,
+        record.status.value, record.revision, record.host_key_status.value,
+        record.host_key.algorithm if record.host_key else None,
+        record.host_key.fingerprint if record.host_key else None,
+        record.reachability.value, _dump_optional_datetime(record.last_checked_at),
+        record.safe_error_code, _dump_datetime(record.created_at), _dump_datetime(record.updated_at),
+    )
+
+
+def _managed_host_update_values(
+    record: ManagedHostRecord, expected_revision: int
+) -> tuple[Any, ...]:
+    values = _managed_host_values(record)
+    return (*values[1:-2], values[-1], record.machine_id, expected_revision)
+
+
+def _managed_host_from_row(row: sqlite3.Row) -> ManagedHostRecord:
+    algorithm = row["host_key_algorithm"]
+    fingerprint = row["host_key_fingerprint"]
+    host_key = (
+        HostKeyFingerprint(algorithm=str(algorithm), fingerprint=str(fingerprint))
+        if algorithm is not None and fingerprint is not None
+        else None
+    )
+    return ManagedHostRecord(
+        machine_id=str(row["machine_id"]), display_name=str(row["display_name"]),
+        address=str(row["address"]), port=int(row["port"]), username=str(row["username"]),
+        working_directory=str(row["working_directory"]), role=row["role"],
+        labels=tuple(json.loads(row["labels_json"])),
+        credential_ref=CredentialRef(
+            ref=str(row["credential_ref"]), version=int(row["credential_version"]),
+        ),
+        connect_timeout_seconds=float(row["connect_timeout_seconds"]),
+        command_timeout_seconds=float(row["command_timeout_seconds"]),
+        status=ManagedHostStatus(str(row["status"])), revision=int(row["revision"]),
+        host_key_status=HostKeyStatus(str(row["host_key_status"])), host_key=host_key,
+        reachability=HostReachability(str(row["reachability"])),
+        last_checked_at=_load_optional_datetime(row["last_checked_at"]),
+        safe_error_code=row["safe_error_code"], created_at=_load_datetime(row["created_at"]),
+        updated_at=_load_datetime(row["updated_at"]),
+    )
+
+
+def _host_group_from_connection(
+    connection: sqlite3.Connection, group_id: str
+) -> ManagedHostGroupRecord | None:
+    row = connection.execute(
+        "SELECT * FROM managed_host_groups WHERE group_id=?", (group_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    members = connection.execute(
+        """SELECT machine_id FROM managed_host_group_members
+        WHERE group_id=? ORDER BY position, machine_id""", (group_id,)
+    ).fetchall()
+    return ManagedHostGroupRecord(
+        group_id=str(row["group_id"]), display_name=str(row["display_name"]),
+        machine_ids=tuple(str(item["machine_id"]) for item in members),
+        revision=int(row["revision"]), updated_at=_load_datetime(row["updated_at"]),
+    )
+
+
+def _project_scope_from_row(row: sqlite3.Row) -> ProjectServerScopeRecord:
+    return ProjectServerScopeRecord(
+        project_id=str(row["project_id"]), revision=int(row["revision"]),
+        machine_ids=tuple(json.loads(row["machine_ids_json"])),
+        sources=tuple(tuple(item) for item in json.loads(row["sources_json"])),
+        updated_at=_load_datetime(row["updated_at"]),
+    )
+
+
+def _session_scope_from_row(row: sqlite3.Row) -> SessionServerScopeRecord:
+    return SessionServerScopeRecord(
+        session_id=str(row["session_id"]), revision=int(row["revision"]),
+        source_project_scope_revision=int(row["source_project_scope_revision"]),
+        machine_ids=tuple(json.loads(row["machine_ids_json"])),
         updated_at=_load_datetime(row["updated_at"]),
     )
 

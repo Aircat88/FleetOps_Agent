@@ -98,13 +98,14 @@ async def test_asyncssh_adapter_resolves_password_per_machine_and_reuses_connect
 
     credentials = Credentials()
     adapter = AsyncSSHRemoteAccess(
-        inventory(), credentials, max_concurrent_hosts=2, connector=connect
+        inventory(), credentials, max_concurrent_hosts=2, connector=connect,
+        strict_host_keys=False,
     )
     await adapter.run("app-01", RemoteCommand("status", ("true",)))
     await adapter.run("app-01", RemoteCommand("status", ("true",)))
     connect_calls = [call for call in calls if call[0] == "connect"]
     assert len(connect_calls) == 1
-    assert connect_calls[0][2]["known_hosts"] is None
+    assert connect_calls[0][2]["known_hosts"] == ()
     assert connect_calls[0][2]["password"] == "demo-password"
     assert len(credentials.references) == 1
     await adapter.close()
@@ -116,7 +117,8 @@ async def test_asyncssh_authentication_failure_is_typed_and_sanitized():
         raise asyncssh.PermissionDenied("details must stay internal")
 
     adapter = AsyncSSHRemoteAccess(
-        inventory(), Credentials(), max_concurrent_hosts=1, connector=reject
+        inventory(), Credentials(), max_concurrent_hosts=1, connector=reject,
+        strict_host_keys=False,
     )
     with pytest.raises(RemoteAccessError) as caught:
         await adapter.run("app-01", RemoteCommand("status", ("true",)))
@@ -137,7 +139,8 @@ async def test_started_write_timeout_is_unknown_and_never_replayed():
         def close(self): pass
     async def connect(*args, **kwargs): return Connection()
     adapter = AsyncSSHRemoteAccess(
-        inventory(), Credentials(), max_concurrent_hosts=1, connector=connect
+        inventory(), Credentials(), max_concurrent_hosts=1, connector=connect,
+        strict_host_keys=False,
     )
     result = await adapter.run_shell(
         "app-01",
@@ -158,7 +161,8 @@ async def test_started_write_cancellation_is_unknown_instead_of_safe_cancelled()
         def close(self): pass
     async def connect(*args, **kwargs): return Connection()
     adapter = AsyncSSHRemoteAccess(
-        inventory(), Credentials(), max_concurrent_hosts=1, connector=connect
+        inventory(), Credentials(), max_concurrent_hosts=1, connector=connect,
+        strict_host_keys=False,
     )
     result = await adapter.run_shell(
         "app-01",

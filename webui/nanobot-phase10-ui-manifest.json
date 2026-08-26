@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "upstream": {
+    "name": "nanobot WebUI",
+    "source_root": "D:\\CodexWorkSpace\\nanobot-main\\webui",
+    "lock_method": "sha256"
+  },
+  "components": [
+    {
+      "fleetops_file": "webui/src/globals.css",
+      "fleetops_sha256": "129BB5B969D8846D96FE362664CE5B040D1EDCB0CFF9EEF84FD89F3AFADCEB7B",
+      "nanobot_source": "webui/src/globals.css",
+      "nanobot_sha256": "4728CCAD59D58767D37F9CF6F7ACD7640694FCC51F4079B804E0806459C354A9",
+      "classification": "fleetops-adapter",
+      "adaptation": "Keeps the existing FleetOps brand and local protocol tokens; Phase 10 server surfaces may only use semantic tokens already present here.",
+      "verification": ["webui/e2e/fleetops.spec.ts"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/button.tsx",
+      "fleetops_sha256": "9A3BAFE7C498EEB36FFDA9BCBF10BE28703CD74B5EB9B9E0E3951C745E51C5EA",
+      "nanobot_source": "webui/src/components/ui/button.tsx",
+      "nanobot_sha256": "9A3BAFE7C498EEB36FFDA9BCBF10BE28703CD74B5EB9B9E0E3951C745E51C5EA",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/dialog.tsx",
+      "fleetops_sha256": "CB9F3FEEAE95247026BD8CE1BB3FC562624DA034FCABCE992A638D377424EE3F",
+      "nanobot_source": "webui/src/components/ui/dialog.tsx",
+      "nanobot_sha256": "CB9F3FEEAE95247026BD8CE1BB3FC562624DA034FCABCE992A638D377424EE3F",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/dropdown-menu.tsx",
+      "fleetops_sha256": "322777FCF8C036D77F4AA5F51339DE9DC072ACB4307B58712E846B71D848A3CA",
+      "nanobot_source": "webui/src/components/ui/dropdown-menu.tsx",
+      "nanobot_sha256": "322777FCF8C036D77F4AA5F51339DE9DC072ACB4307B58712E846B71D848A3CA",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/input.tsx",
+      "fleetops_sha256": "113B8AC42B565AA11A16F7C5B49E47E9950CD9FE8A266092A3A848DE1AE0CE6F",
+      "nanobot_source": "webui/src/components/ui/input.tsx",
+      "nanobot_sha256": "113B8AC42B565AA11A16F7C5B49E47E9950CD9FE8A266092A3A848DE1AE0CE6F",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/sheet.tsx",
+      "fleetops_sha256": "D08B99426D52E43ECB3ADD335A7533949AB6667D99904662B5C960BBDF8EE5FF",
+      "nanobot_source": "webui/src/components/ui/sheet.tsx",
+      "nanobot_sha256": "D08B99426D52E43ECB3ADD335A7533949AB6667D99904662B5C960BBDF8EE5FF",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/e2e/fleetops.spec.ts"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/tooltip.tsx",
+      "fleetops_sha256": "6E9BB12F1F9C86DF5DDBE17883D319BDFEE25E10C1B9807D3BFD394559C4DB2F",
+      "nanobot_source": "webui/src/components/ui/tooltip.tsx",
+      "nanobot_sha256": "6E9BB12F1F9C86DF5DDBE17883D319BDFEE25E10C1B9807D3BFD394559C4DB2F",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/separator.tsx",
+      "fleetops_sha256": "687C8B7E2F53672EB3ACA4389916A03BBE2C95441719E6C46E7C5143713FC41D",
+      "nanobot_source": "webui/src/components/ui/separator.tsx",
+      "nanobot_sha256": "687C8B7E2F53672EB3ACA4389916A03BBE2C95441719E6C46E7C5143713FC41D",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/textarea.tsx",
+      "fleetops_sha256": "10554C7091B0C52A507FDAE2EA0D6019937BE76C5C78B327CDA093D524D4DB7C",
+      "nanobot_source": "webui/src/components/ui/textarea.tsx",
+      "nanobot_sha256": "10554C7091B0C52A507FDAE2EA0D6019937BE76C5C78B327CDA093D524D4DB7C",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/alert-dialog.tsx",
+      "fleetops_sha256": "649174BBD4B6D3B85080BF6B92122D138726E796171CEDE9E725D4B4AB3E7C9B",
+      "nanobot_source": "webui/src/components/ui/alert-dialog.tsx",
+      "nanobot_sha256": "649174BBD4B6D3B85080BF6B92122D138726E796171CEDE9E725D4B4AB3E7C9B",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/settings/SettingsView.tsx",
+      "fleetops_sha256": "BDA78F40BC80D1138CE073CA2807476040085A0BD7FC2ACAAF2C6C833B5C3DE4",
+      "nanobot_source": "webui/src/components/settings/SettingsView.tsx",
+      "nanobot_sha256": "AE410050297C2653D3BD620B492A79AEC49BA8159E5A5D5417AA3B350A022750",
+      "classification": "fleetops-adapter",
+      "adaptation": "Keeps the upstream settings navigation and grouping primitives; adds the Servers destination without changing visual tokens.",
+      "verification": ["webui/e2e/fleetops.spec.ts"]
+    },
+    {
+      "fleetops_file": "webui/src/components/settings/ServerManagementSettings.tsx",
+      "fleetops_sha256": "CCD2D21CACD3985DA41F36FFD7B1612A566865465E1C2529D40BC47FDD9CD2CF",
+      "nanobot_source": "webui/src/components/thread/WorkspaceControls.tsx",
+      "nanobot_sha256": "9D7ACE92BD02898760EDC1F9A717212A9BFCA18D0164E36C3A8122FC2E0D6F67",
+      "classification": "fleetops-adapter",
+      "adaptation": "Uses the upstream workspace-control layout pattern with FleetOps SettingsGroup, Dialog, Button, and input primitives; active projects are presented as a compact card grid before configuring server and group sources.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx", "webui/e2e/fleetops.spec.ts"]
+    },
+    {
+      "fleetops_file": "webui/src/components/thread/FleetOpsSessionInfoPopover.tsx",
+      "fleetops_sha256": "79CF61512CBDE2CFCC09FBFD4863FD6E8363F006A673A668DAB4EBC8A114268A",
+      "nanobot_source": "webui/src/components/thread/SessionInfoPopover.tsx",
+      "nanobot_sha256": "BC6BB415E30B3F6299E04D36052FC8AD553BD248FC71CCB4BAEF6CD826990CD6",
+      "classification": "fleetops-adapter",
+      "adaptation": "FleetOps retains its governed Session facts; Batch 10.1B adds server authorization and reachability rows using the upstream popover structure.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx"]
+    },
+    {
+      "fleetops_file": "webui/src/components/thread/ThreadHeader.tsx",
+      "fleetops_sha256": "BD07AA215BD360149F695371DC0F51FBC2983695C313E2AF96D3B6713679E587",
+      "nanobot_source": "webui/src/components/thread/ThreadHeader.tsx",
+      "nanobot_sha256": "24C676C615D4CAF7C4489F53ACAE032829828DE7EC936165E921595856F415F0",
+      "classification": "fleetops-adapter",
+      "adaptation": "FleetOps thread controls retain local protocol actions; Phase 10 only adds the server scope and Session detail facts.",
+      "verification": ["webui/e2e/fleetops.spec.ts"]
+    },
+    {
+      "fleetops_file": "webui/src/components/settings/FleetOpsSettingsView.tsx",
+      "fleetops_sha256": "40682518CD8C8EA20DA56BE585D3DC72A4349A4B073A63E6DCE71647DE9440C0",
+      "nanobot_source": "webui/src/components/settings/SettingsView.tsx",
+      "nanobot_sha256": "AE410050297C2653D3BD620B492A79AEC49BA8159E5A5D5417AA3B350A022750",
+      "classification": "fleetops-adapter",
+      "adaptation": "Routes the upstream-style settings shell to the FleetOps server-management work surface while retaining the existing application-only facts.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx", "webui/e2e/fleetops.spec.ts"]
+    },
+    {
+      "fleetops_file": "webui/src/FleetOpsApp.tsx",
+      "fleetops_sha256": "71C79ED15463D70CFCD8F75C7BA6ED610A2C616275F97F5F00AFE186D87F9FB6",
+      "nanobot_source": "webui/src/components/thread/WorkspaceControls.tsx",
+      "nanobot_sha256": "9D7ACE92BD02898760EDC1F9A717212A9BFCA18D0164E36C3A8122FC2E0D6F67",
+      "classification": "fleetops-adapter",
+      "adaptation": "Adapts the upstream workspace-control interaction to a project-governed server-scope picker; project scope supplies stable candidates while a Session stores only its enabled subset.",
+      "verification": ["webui/src/tests/fleetops-app.test.tsx", "webui/e2e/fleetops.spec.ts"]
+    }
+  ]
+}

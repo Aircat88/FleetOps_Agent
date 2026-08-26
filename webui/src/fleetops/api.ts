@@ -11,6 +11,11 @@ import type {
   MemoryRecord,
   MemoryCandidate,
   MemoryProjectSettings,
+  ManagedHost,
+  HostConnectionTestResult,
+  ServerGroup,
+  ServerGroupDetail,
+  ServerScopeSnapshot,
 } from "./types";
 
 export class FleetOpsApi {
@@ -82,6 +87,82 @@ export class FleetOpsApi {
 
   settings(): Promise<SettingsSnapshot> {
     return this.get("/api/settings");
+  }
+
+  async managedHosts(): Promise<ManagedHost[]> {
+    const value = await this.get<{ hosts: ManagedHost[] }>("/api/managed-hosts");
+    return value.hosts;
+  }
+
+  createManagedHost(body: Record<string, unknown>): Promise<ManagedHost> {
+    return this.get("/api/managed-hosts", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  updateManagedHost(machineId: string, body: Record<string, unknown>): Promise<ManagedHost> {
+    return this.get(`/api/managed-hosts/${encodeURIComponent(machineId)}`, {
+      method: "PATCH", body: JSON.stringify(body),
+    });
+  }
+
+  testManagedHost(machineId: string): Promise<HostConnectionTestResult> {
+    return this.get(`/api/managed-hosts/${encodeURIComponent(machineId)}/test`, { method: "POST", body: JSON.stringify({}) });
+  }
+
+  trustManagedHost(machineId: string, expectedRevision: number, fingerprint: { algorithm: string; fingerprint: string }): Promise<ManagedHost> {
+    return this.get(`/api/managed-hosts/${encodeURIComponent(machineId)}/trust`, {
+      method: "POST", body: JSON.stringify({ expected_revision: expectedRevision, fingerprint }),
+    });
+  }
+
+  archiveManagedHost(machineId: string, expectedRevision: number, archived: boolean): Promise<ManagedHost> {
+    return this.get(`/api/managed-hosts/${encodeURIComponent(machineId)}`, {
+      method: "PATCH", body: JSON.stringify({ expected_revision: expectedRevision, archived }),
+    });
+  }
+
+  disconnectManagedHost(machineId: string, expectedRevision: number): Promise<{ disconnected: boolean }> {
+    return this.get(`/api/managed-hosts/${encodeURIComponent(machineId)}/disconnect`, {
+      method: "POST", body: JSON.stringify({ expected_revision: expectedRevision }),
+    });
+  }
+
+  async serverGroups(): Promise<ServerGroup[]> {
+    const value = await this.get<{ groups: ServerGroup[] }>("/api/server-groups");
+    return value.groups;
+  }
+
+  serverGroup(groupId: string): Promise<ServerGroupDetail> {
+    return this.get(`/api/server-groups/${encodeURIComponent(groupId)}`);
+  }
+
+  createServerGroup(displayName: string, machineIds: string[]): Promise<ServerGroup> {
+    return this.get("/api/server-groups", { method: "POST", body: JSON.stringify({ display_name: displayName, machine_ids: machineIds }) });
+  }
+
+  updateServerGroup(groupId: string, expectedRevision: number, displayName: string, machineIds: string[]): Promise<ServerGroup> {
+    return this.get(`/api/server-groups/${encodeURIComponent(groupId)}`, {
+      method: "PATCH", body: JSON.stringify({ expected_revision: expectedRevision, display_name: displayName, machine_ids: machineIds }),
+    });
+  }
+
+  projectServerScope(projectId: string): Promise<ServerScopeSnapshot> {
+    return this.get(`/api/projects/${encodeURIComponent(projectId)}/server-scope`);
+  }
+
+  updateProjectServerScope(projectId: string, expectedRevision: number, sources: Array<{ kind: "host" | "group"; source_id: string; source_revision: number }>): Promise<ServerScopeSnapshot> {
+    return this.get(`/api/projects/${encodeURIComponent(projectId)}/server-scope`, {
+      method: "PUT", body: JSON.stringify({ expected_revision: expectedRevision, sources }),
+    });
+  }
+
+  sessionServerScope(sessionId: string): Promise<ServerScopeSnapshot> {
+    return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/server-scope`);
+  }
+
+  updateSessionServerScope(sessionId: string, expectedRevision: number, enabledMachineIds: string[]): Promise<{ scope: ServerScopeSnapshot; session: FleetOpsSession }> {
+    return this.get(`/api/sessions/${encodeURIComponent(sessionId)}/server-scope`, {
+      method: "PUT", body: JSON.stringify({ expected_revision: expectedRevision, enabled_machine_ids: enabledMachineIds }),
+    });
   }
 
   async memories(projectId: string, sessionId?: string): Promise<MemoryRecord[]> {

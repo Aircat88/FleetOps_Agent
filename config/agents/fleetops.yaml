@@ -3,11 +3,12 @@ agent_id: fleetops
 tools:
   - update_task_record
   - fleetops_request_user_input
-  - fleetops_get_environment_context
   - linux_execute_readonly_commands
   - calculator_calculate_expression
-  - linux_execute_controlled_commands
   - local_execute_command
+  - local_execute_readonly_commands
+  - run_verification
+  - lsp_query
   - read_file
   - read_skill
   - list_files
@@ -15,6 +16,5 @@ tools:
   - create_file
   - edit_file
   - apply_patch
-  - sftp_upload
-  - sftp_download
   - web_fetch
+  - web_search

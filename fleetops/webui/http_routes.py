@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import time
 from typing import Any
 
 from starlette.requests import Request
@@ -18,6 +19,20 @@ from fleetops.webui.projections import session_display_payload, thread_payload
 from fleetops.plugins.memory.module import MEMORY_SERVICE
 from fleetops.application.services.memory_service import MemoryServiceError
 from fleetops.domain.memory import MemoryCandidateStatus, MemoryScope
+from fleetops.application.managed_host_contracts import (
+    HostGroupCreateRequest,
+    HostGroupUpdateRequest,
+    HostKeyTrustRequest,
+    HostReachability,
+    ManagedHostCreateRequest,
+    ManagedHostUpdateRequest,
+    Phase10ApiErrorCode,
+    ProjectServerScopeUpdateRequest,
+    SessionServerScopeUpdateRequest,
+)
+from fleetops.application.services.managed_host_service import ManagedHostServiceError
+from fleetops.application.ports.remote_access import RemoteAccessError
+from pydantic import ValidationError
 
 
 WEBUI_CAPABILITIES = {
@@ -29,7 +44,7 @@ WEBUI_CAPABILITIES = {
     "slash_commands": True,
     "guidance_queue": False,
     "workspace": True,
-    "machine_scope": True,
+    "server_scope": True,
     "approval": True,
     "user_input": True,
 }
@@ -67,6 +82,25 @@ def _skill_error(exc: SkillServiceError) -> JSONResponse:
 def _memory_error(exc: MemoryServiceError) -> JSONResponse:
     status = 404 if exc.code in {"memory_not_found"} else 409 if exc.code in {"memory_revision_conflict", "memory_candidate_resolved"} else 403 if exc.code in {"memory_disabled", "memory_scope_denied"} else 503
     return _json({"error": {"code": exc.code, "message": exc.safe_message}}, status)
+
+
+def _managed_host_error(exc: ManagedHostServiceError) -> JSONResponse:
+    status = 404 if exc.code is Phase10ApiErrorCode.HOST_NOT_FOUND else 409
+    if exc.code in {
+        Phase10ApiErrorCode.HOST_KEY_UNTRUSTED,
+        Phase10ApiErrorCode.HOST_KEY_MISMATCH,
+        Phase10ApiErrorCode.PROJECT_SCOPE_DENIED,
+        Phase10ApiErrorCode.SESSION_SCOPE_DENIED,
+    }:
+        status = 403
+    return _json({"error": {"code": exc.code.value, "message": exc.safe_message}}, status)
+
+
+def _managed_hosts(request: Request):
+    service = request.app.state.gateway.application.managed_hosts
+    if service is None:
+        return None
+    return service
 
 
 def _memory_service(request: Request):
@@ -708,14 +742,189 @@ async def workspaces(request: Request) -> JSONResponse:
     return _json(
         {
             "default_workspace_root": str(gateway.application.default_workspace_root),
-            "machines": list(gateway.application.sessions.list_machines()),
             "controls": {
                 "workspace": True,
-                "machine_scope": True,
+                "server_scope": True,
                 "mode": True,
             },
         }
     )
+
+
+async def managed_hosts(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _managed_hosts(request)
+    if service is None:
+        return _json({"error": {"code": "unavailable", "message": "Managed servers are unavailable"}}, 503)
+    try:
+        if request.method == "GET":
+            return _json({"hosts": [item.model_dump(mode="json") for item in await service.list_hosts()]})
+        result = await service.create_host(ManagedHostCreateRequest.model_validate(await request.json()))
+        return _json(result.model_dump(mode="json"), 201)
+    except ManagedHostServiceError as exc:
+        return _managed_host_error(exc)
+    except (ValidationError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid managed server request"}}, 422)
+
+
+async def managed_host_mutation(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _managed_hosts(request)
+    if service is None:
+        return _json({"error": {"code": "unavailable", "message": "Managed servers are unavailable"}}, 503)
+    machine_id = request.path_params["machine_id"]
+    try:
+        body = await request.json()
+        if request.url.path.endswith("/trust"):
+            result = await service.trust_host_key(machine_id, HostKeyTrustRequest.model_validate(body))
+        elif request.url.path.endswith("/test"):
+            started = time.monotonic()
+            try:
+                observed = await request.app.state.gateway.application.remote.probe(
+                    await service.probe_spec(machine_id)
+                )
+            except RemoteAccessError as exc:
+                code = (
+                    Phase10ApiErrorCode.AUTHENTICATION_FAILED
+                    if exc.code == "ssh_authentication_failed"
+                    else Phase10ApiErrorCode.CONNECTION_TIMEOUT
+                    if exc.code == "remote_timeout"
+                    else Phase10ApiErrorCode.TRANSPORT_FAILED
+                )
+                result = await service.record_connection_test(
+                    machine_id, reachability=HostReachability.UNREACHABLE,
+                    observed_key=None, latency_ms=None, safe_error_code=code,
+                )
+            else:
+                result = await service.record_connection_test(
+                    machine_id, reachability=HostReachability.REACHABLE,
+                    observed_key=observed,
+                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+                )
+        elif request.url.path.endswith("/disconnect"):
+            host = await service.host(machine_id)
+            expected = int(body.get("expected_revision", 0))
+            if host.revision != expected:
+                raise ManagedHostServiceError(
+                    Phase10ApiErrorCode.STALE_REVISION, "Managed server revision is stale"
+                )
+            await request.app.state.gateway.application.remote.disconnect(machine_id)
+            return _json({"disconnected": True, "machine_id": machine_id})
+        else:
+            if "archived" in body:
+                if set(body) != {"expected_revision", "archived"}:
+                    raise ValueError("archive request cannot contain server configuration")
+                result = await service.set_archived(
+                    machine_id, expected_revision=int(body.get("expected_revision", 0)),
+                    archived=bool(body.get("archived", True)),
+                )
+            else:
+                result = await service.update_host(
+                    machine_id, ManagedHostUpdateRequest.model_validate(body)
+                )
+            await request.app.state.gateway.application.remote.disconnect(machine_id)
+    except ManagedHostServiceError as exc:
+        return _managed_host_error(exc)
+    except (ValidationError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid managed server request"}}, 422)
+    return _json(result.model_dump(mode="json"))
+
+
+async def server_groups(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _managed_hosts(request)
+    if service is None:
+        return _json({"error": {"code": "unavailable", "message": "Managed servers are unavailable"}}, 503)
+    try:
+        if request.method == "GET":
+            group_id = request.path_params.get("group_id")
+            if group_id:
+                payload = (await service.group_summary(group_id)).model_dump(mode="json")
+                payload["machine_ids"] = list(await service.group_members(group_id))
+                return _json(payload)
+            return _json({"groups": [item.model_dump(mode="json") for item in await service.list_groups()]})
+        body = await request.json()
+        group_id = request.path_params.get("group_id")
+        result = (
+            await service.update_group(group_id, HostGroupUpdateRequest.model_validate(body))
+            if group_id else await service.create_group(HostGroupCreateRequest.model_validate(body))
+        )
+        return _json(result.model_dump(mode="json"), 201 if request.method == "POST" else 200)
+    except ManagedHostServiceError as exc:
+        return _managed_host_error(exc)
+    except (ValidationError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid server group request"}}, 422)
+
+
+async def project_server_scope(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _managed_hosts(request)
+    gateway = request.app.state.gateway
+    if service is None:
+        return _json({"error": {"code": "unavailable", "message": "Managed servers are unavailable"}}, 503)
+    project_id = request.path_params["project_id"]
+    project = await gateway.application.session_store.get_project(project_id)
+    if project is None or project.actor_id != gateway.actor_id:
+        return _json({"error": {"code": "project_not_found", "message": "Project was not found"}}, 404)
+    if request.method == "GET":
+        return _json(await _project_scope_payload(service, project_id))
+    try:
+        result = await service.update_project_scope(
+            project_id, ProjectServerScopeUpdateRequest.model_validate(await request.json())
+        )
+        return _json(await _project_scope_payload(service, project_id, snapshot=result))
+    except ManagedHostServiceError as exc:
+        return _managed_host_error(exc)
+    except (ValidationError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid project server scope"}}, 422)
+
+
+async def session_server_scope(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _managed_hosts(request)
+    gateway = request.app.state.gateway
+    if service is None:
+        return _json({"error": {"code": "unavailable", "message": "Managed servers are unavailable"}}, 503)
+    session_id = request.path_params["session_id"]
+    try:
+        metadata = await gateway.application.sessions.get_session(
+            session_id=session_id, actor_id=gateway.actor_id
+        )
+        if request.method == "GET":
+            return _json((await service.session_scope(session_id)).model_dump(mode="json"))
+        desired = SessionServerScopeUpdateRequest.model_validate(await request.json())
+        if desired.expected_revision != metadata.scope_revision:
+            raise ManagedHostServiceError(
+                Phase10ApiErrorCode.STALE_REVISION, "Session server scope revision is stale"
+            )
+        updated = await gateway.application.sessions.set_server_scope(
+            session_id=session_id, machine_ids=desired.enabled_machine_ids,
+            actor_id=gateway.actor_id, expected_revision=metadata.revision,
+        )
+        scope = await service.session_scope(session_id)
+        return _json({"scope": scope.model_dump(mode="json"), "session": updated.model_dump(mode="json")})
+    except SessionServiceError as exc:
+        return _service_error(exc)
+    except ManagedHostServiceError as exc:
+        return _managed_host_error(exc)
+    except (ValidationError, TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid session server scope"}}, 422)
+
+
+async def _project_scope_payload(service, project_id: str, *, snapshot=None) -> dict[str, object]:
+    value = snapshot or await service.project_scope(project_id)
+    payload = value.model_dump(mode="json")
+    sources = await service.project_scope_sources(project_id)
+    payload["sources"] = [
+        {"kind": kind, "source_id": source_id, "source_revision": source_revision}
+        for kind, source_id, source_revision in sources
+    ]
+    return payload
 
 
 async def projects(request: Request) -> JSONResponse:
@@ -862,6 +1071,11 @@ async def session_info(request: Request) -> JSONResponse:
     except SessionServiceError as exc:
         return _service_error(exc)
     latest = runs[-1] if runs else None
+    managed_hosts = gateway.application.managed_hosts
+    server_scope = (
+        (await managed_hosts.session_scope(session_id)).model_dump(mode="json")
+        if managed_hosts is not None else None
+    )
     return _json({
         "session": session_display_payload(result),
         "storage": asdict(storage),
@@ -878,6 +1092,7 @@ async def session_info(request: Request) -> JSONResponse:
             if latest else None
         ),
         "pending_interaction_count": sum(item.status.value == "pending" for item in interactions),
+        "server_scope": server_scope,
     })
 
 

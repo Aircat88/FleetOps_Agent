@@ -34,6 +34,8 @@ class SessionErrorCode(StrEnum):
     SELECTED_SKILL_LIMIT_EXCEEDED = "selected_skill_limit_exceeded"
     PROJECT_NOT_FOUND = "project_not_found"
     PROJECT_ARCHIVED = "project_archived"
+    SERVER_SCOPE_DENIED = "session_server_scope_denied"
+    HISTORICAL = "session_historical_read_only"
 
 
 _SAFE_ERROR_MESSAGES = {
@@ -59,6 +61,8 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.SELECTED_SKILL_LIMIT_EXCEEDED: "At most five Skills can be selected per message",
     SessionErrorCode.PROJECT_NOT_FOUND: "Project was not found",
     SessionErrorCode.PROJECT_ARCHIVED: "Archived projects cannot run new work",
+    SessionErrorCode.SERVER_SCOPE_DENIED: "The requested servers are not available to this Session",
+    SessionErrorCode.HISTORICAL: "This legacy Session is read-only after the Phase 10 upgrade",
 }
 
 
@@ -149,7 +153,6 @@ class SessionMetadata(BaseModel):
     phase: str = "discussion"
     mode: str = "approval_required"
     workspace_root: str | None = None
-    machine_scope: tuple[str, ...] = ()
     scope_revision: int = Field(default=1, ge=1)
     disabled_plugin_ids: tuple[str, ...] = ()
 

@@ -9,6 +9,7 @@ export type SettingsSectionKey =
   | "overview"
   | "appearance"
   | "models"
+  | "servers"
   | "image"
   | "voice"
   | "browser"
@@ -22,7 +23,7 @@ export type SettingsSectionKey =
 
 const SECTIONS: Array<[SettingsSectionKey, string]> = [
   ["overview", "Overview"], ["appearance", "Appearance"], ["models", "Models"],
-  ["skills", "Skills"], ["memory", "Memory"], ["runtime", "System"], ["advanced", "Security"],
+  ["servers", "Servers"], ["skills", "Skills"], ["memory", "Memory"], ["runtime", "System"], ["advanced", "Security"],
 ];
 
 export function SettingsSidebar({

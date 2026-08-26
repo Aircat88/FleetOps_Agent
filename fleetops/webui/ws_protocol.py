@@ -15,7 +15,6 @@ class NewChatFrame(_Frame):
     type: Literal["new_chat"]
     project_id: str = Field(min_length=1, max_length=256)
     mode: Literal["approval_required", "full_auto"] = "approval_required"
-    machine_scope: tuple[str, ...] = Field(default=(), max_length=100)
     model_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
@@ -68,7 +67,6 @@ class SessionControlsFrame(_Frame):
     type: Literal["set_session_controls"]
     session_id: str = Field(min_length=1, max_length=256)
     revision: int = Field(ge=1)
-    machine_scope: tuple[str, ...] | None = Field(default=None, max_length=100)
     mode: Literal["approval_required", "full_auto"] | None = None
 
 

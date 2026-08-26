@@ -63,8 +63,9 @@ export function FleetOpsSessionInfoPopover({
             <Fact label="Artifact" value={`${info.storage.artifact_count ?? 0} / ${formatBytes(info.storage.artifact_bytes ?? 0)}`} />
             <Fact label="待处理交互" value={info.pending_interaction_count} />
             <Fact label="Workspace" value={info.session.workspace_root} wide />
-            <Fact label="机器范围" value={info.session.machine_scope.join(", ") || "本机"} wide />
+            <Fact label="服务器范围" value={`${info.server_scope?.machine_ids.length ?? 0} 台已授权服务器`} wide />
           </div>
+          {info.server_scope?.machines.length ? <section className="border-t border-border/45 pt-3"><p className="mb-2 text-xs font-medium text-muted-foreground">授权服务器</p><div className="space-y-1.5 text-xs">{info.server_scope.machines.map((machine) => <div key={machine.machine_id} className="flex items-center justify-between gap-2"><span className="truncate">{machine.display_name}</span><span className="shrink-0 text-muted-foreground">{machine.host_key_status === "trusted" ? "已信任" : "待确认"} · {machine.reachability}</span></div>)}</div></section> : null}
           {runSkills ? <section className="border-t border-border/45 pt-3">
             <p className="mb-2 text-xs font-medium text-muted-foreground">本次 Run 的 Skills</p>
             {runSkills.visible.length ? <div className="space-y-1.5 text-xs">

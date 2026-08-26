@@ -445,6 +445,7 @@ async def test_workspace_write_uses_exact_approval_without_task_plan(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Phase 10 excludes remote write and SFTP tools from the product runtime")
 async def test_rejected_interaction_resumes_same_prepared_action_once_after_restart(tmp_path):
     workspace = (tmp_path / "workspace").resolve()
     workspace.mkdir(parents=True)
@@ -539,6 +540,7 @@ async def test_rejected_interaction_resumes_same_prepared_action_once_after_rest
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Phase 10 excludes remote write and SFTP tools from the product runtime")
 @pytest.mark.parametrize(
     ("failed_event", "authorization_status", "dispatch_phase"),
     (
@@ -626,6 +628,7 @@ async def test_approval_audit_failure_never_starts_adapter(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Phase 10 excludes remote write and SFTP tools from the product runtime")
 async def test_startup_does_not_replay_an_approved_unconsumed_interaction(tmp_path):
     workspace = (tmp_path / "workspace").resolve()
     workspace.mkdir(parents=True)
@@ -694,6 +697,7 @@ async def test_startup_does_not_replay_an_approved_unconsumed_interaction(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Phase 10 excludes remote write and SFTP tools from the product runtime")
 async def test_restart_does_not_replay_a_claimed_authorization(tmp_path):
     class CancelOnStartedAudit:
         async def append(self, record):

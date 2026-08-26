@@ -1,4 +1,6 @@
-param()
+param(
+    [string]$SshPassword
+)
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -25,6 +27,8 @@ if (-not (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) {
 if (-not (Get-Command ssh -ErrorAction SilentlyContinue)) {
     throw "Windows OpenSSH Client is required (ssh was not found)."
 }
+
+$PasswordMode = -not [string]::IsNullOrWhiteSpace($SshPassword)
 
 New-Item -ItemType Directory -Force -Path $KeyDir | Out-Null
 if (-not (Test-Path -LiteralPath $PrivateKey)) {
@@ -74,9 +78,20 @@ foreach ($Service in $Services) {
         }
         Start-Sleep -Seconds 1
     }
-    if (-not $Healthy) {
+if (-not $Healthy) {
         & docker compose -f $ComposeFile logs --no-color $Service.Name
         throw "$($Service.Name) did not become healthy within 60 seconds."
+    }
+}
+
+if ($PasswordMode) {
+    Write-Host "Configuring local password SSH without persisting the password in Compose..."
+    $ConfigurePassword = 'IFS= read -r password; password=$(printf "%s" "$password" | tr -d "\015"); printf "fleetops:%s\n" "$password" | chpasswd; sed -i "s/^PasswordAuthentication .*/PasswordAuthentication yes/" /etc/ssh/sshd_config; sed -i "/^AuthenticationMethods /d" /etc/ssh/sshd_config; pkill -HUP sshd'
+    foreach ($Service in $Services) {
+        $SshPassword | & docker compose -f $ComposeFile exec -T $Service.Name sh -c $ConfigurePassword
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not configure password SSH for $($Service.Name)."
+        }
     }
 }
 
@@ -98,11 +113,16 @@ foreach ($Service in $Services) {
     [System.Text.UTF8Encoding]::new($false)
 )
 
-Write-Host "Verifying strict host-key SSH access..."
-foreach ($Service in $Services) {
-    & ssh -F NUL -i $PrivateKey -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KnownHosts" -p $Service.Port fleetops@127.0.0.1 "cat /etc/fleetops-demo/service.conf"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Strict SSH verification failed for $($Service.Name)."
+if ($PasswordMode) {
+    Write-Host "Password SSH was enabled for the local demo. Verify it through FleetOps before use."
+}
+else {
+    Write-Host "Verifying strict host-key SSH access..."
+    foreach ($Service in $Services) {
+        & ssh -F NUL -i $PrivateKey -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KnownHosts" -p $Service.Port fleetops@127.0.0.1 "cat /etc/fleetops-demo/service.conf"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Strict SSH verification failed for $($Service.Name)."
+        }
     }
 }
 

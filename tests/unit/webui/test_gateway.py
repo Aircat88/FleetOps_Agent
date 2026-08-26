@@ -263,9 +263,9 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
             "fork": False,
             "slash_commands": True,
             "guidance_queue": False,
-            "workspace": True,
-            "machine_scope": True,
-            "approval": True,
+                "workspace": True,
+                "server_scope": True,
+                "approval": True,
             "user_input": True,
         }
         headers = {"Authorization": f"Bearer {bootstrap['token']}"}

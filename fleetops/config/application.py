@@ -21,7 +21,6 @@ class EnvironmentProfile(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     environment_id: str = Field(min_length=1)
-    inventory_path: Path
     policy_path: Path
     workspace_root: Path
 
@@ -34,7 +33,6 @@ class FleetOpsSettings(BaseSettings):
         extra="ignore",
     )
 
-    inventory_path: Path = Path("infra/demo/inventory/demo.yaml")
     agent_config_path: Path = Path("config/agents/fleetops.yaml")
     plugin_config_path: Path = Path("config/plugins/fleetops.yaml")
     policy_path: Path = Path("config/policies/demo.yaml")
@@ -45,8 +43,7 @@ class FleetOpsSettings(BaseSettings):
     session_db_path: Path | None = None
     artifact_root: Path | None = None
     attachment_root: Path | None = None
-    machine_config_path: Path | None = None
-    credential_store_path: Path | None = None
+    secure_credential_root: Path | None = None
     audit_path: Path | None = None
     trace_path: Path | None = None
     trace_enabled: bool = True
@@ -64,8 +61,7 @@ class FleetOpsSettings(BaseSettings):
         self.session_db_path = self.session_db_path or root / "sessions.sqlite3"
         self.artifact_root = self.artifact_root or root / "artifacts"
         self.attachment_root = self.attachment_root or root / "attachments"
-        self.machine_config_path = self.machine_config_path or root / "machines.yaml"
-        self.credential_store_path = self.credential_store_path or root / "credentials.json"
+        self.secure_credential_root = self.secure_credential_root or root / "credentials"
         self.audit_path = self.audit_path or root / "audit" / "audit.jsonl"
         self.trace_path = self.trace_path or root / "trace" / "runtime.jsonl"
         self.skills_root = self.skills_root or root / "skills"

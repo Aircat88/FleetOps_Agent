@@ -31,6 +31,7 @@ from fleetops.application.ports.policy import (
 )
 from fleetops.application.services.inventory_service import InventoryService
 from fleetops.application.services.local_execution import normalize_local_execution
+from fleetops.application.services.verification_catalog import VerificationCatalog, VerificationCatalogError
 
 
 _EXECUTABLE_PATTERN = re.compile(
@@ -91,12 +92,14 @@ class FleetOpsPermissionRequestFactory:
         inventory: InventoryService | None = None,
         local_command_parser: LocalCommandParserPort | None = None,
         local_execution_settings: LocalExecutionSettingsSnapshot | None = None,
+        verification_catalog: VerificationCatalog | None = None,
     ) -> None:
         self._parser = parser
         self._policy_version = policy_version
         self._inventory = inventory
         self._local_command_parser = local_command_parser
         self._local_execution_settings = local_execution_settings
+        self._verification_catalog = verification_catalog
 
     def build(
         self,
@@ -129,6 +132,20 @@ class FleetOpsPermissionRequestFactory:
             )
         elif protocol is CapabilityProtocol.LOCAL_SHELL:
             command_text = str(getattr(validated_input, "command_text", ""))
+            working_directory = getattr(validated_input, "working_directory", None)
+            if tool_name == "run_verification":
+                if self._verification_catalog is None:
+                    raise CapabilityAnalysisError("verification_unavailable", "Verification catalog is not configured")
+                try:
+                    declaration = self._verification_catalog.resolve(
+                        workspace_root,
+                        command_id=str(getattr(validated_input, "command_id", "")),
+                        kind=str(getattr(validated_input, "kind", "")),
+                    )
+                except VerificationCatalogError as exc:
+                    raise CapabilityAnalysisError(exc.code, exc.safe_message) from exc
+                command_text = declaration.command
+                working_directory = declaration.working_directory
             process_id = getattr(validated_input, "process_id", None)
             action = getattr(validated_input, "action", None) or (
                 "observe" if process_id is not None else "start"
@@ -142,7 +159,7 @@ class FleetOpsPermissionRequestFactory:
                 local_execution = normalize_local_execution(
                     action=action,
                     command_text=command_text,
-                    working_directory=getattr(validated_input, "working_directory", None),
+                    working_directory=working_directory,
                     shell_dialect=str(getattr(validated_input, "shell_dialect", "powershell")),
                     process_id=process_id,
                     workspace_root=workspace_root,

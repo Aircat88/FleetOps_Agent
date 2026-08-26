@@ -34,6 +34,7 @@ class SessionStatus(StrEnum):
     CLOSED = "closed"
     EXPIRED = "expired"
     FAILED = "failed"
+    HISTORICAL = "historical"
 
 
 class SessionPhase(StrEnum):

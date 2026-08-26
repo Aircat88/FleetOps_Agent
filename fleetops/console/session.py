@@ -84,7 +84,7 @@ class OperatorSession:
         self._revision: int | None = None
         self._pending_interaction: InteractionRequest | None = None
         self._mode = SessionMode.APPROVAL_REQUIRED
-        self._machine_scope: tuple[str, ...] = ()
+        self._server_scope: tuple[str, ...] = ()
         self._cleanup_confirmation = False
         self._turn_queue = TurnQueue()
         self._active_turn = False
@@ -469,7 +469,6 @@ class OperatorSession:
                 actor_id=self._actor_id,
                 project_id=project.project_id,
                 mode=self._mode,
-                machine_scope=self._machine_scope,
             )
         else:
             assert self._revision is not None
@@ -665,8 +664,8 @@ class OperatorSession:
     async def _handle_scope(self, user_input: str) -> None:
         parts = user_input.split(maxsplit=1)
         if len(parts) == 1:
-            value = ", ".join(self._machine_scope) or "empty"
-            self._io.dispatch(CommandSucceeded(f"Current machine scope: {value}"))
+            value = ", ".join(self._server_scope) or "empty"
+            self._io.dispatch(CommandSucceeded(f"Current server scope: {value}"))
             return
         raw = parts[1].strip()
         requested = () if raw.lower() == "clear" else tuple(
@@ -685,7 +684,7 @@ class OperatorSession:
         normalized = tuple(sorted(set(requested)))
         if self._session_id is not None:
             assert self._revision is not None
-            metadata = await self._application.sessions.set_machine_scope(
+            metadata = await self._application.sessions.set_server_scope(
                 session_id=self._session_id,
                 machine_ids=normalized,
                 actor_id=self._actor_id,
@@ -693,9 +692,9 @@ class OperatorSession:
             )
             self._revision = metadata.revision
             self._pending_interaction = None
-        self._machine_scope = normalized
+        self._server_scope = normalized
         value = ", ".join(normalized) or "empty"
-        self._io.dispatch(CommandSucceeded(f"Machine scope set to: {value}"))
+        self._io.dispatch(CommandSucceeded(f"Server scope set to: {value}"))
 
     def _show_history(self) -> None:
         visible = tuple(
@@ -755,7 +754,7 @@ class OperatorSession:
         self._project_id = metadata.project_id
         self._revision = metadata.revision
         self._workspace_root = metadata.workspace_root or ""
-        self._machine_scope = metadata.machine_scope
+        self._server_scope = ()
         self._mode = SessionMode(metadata.mode)
         self._model_id = metadata.model_id
         self._pending_interaction = resumed.interaction_request

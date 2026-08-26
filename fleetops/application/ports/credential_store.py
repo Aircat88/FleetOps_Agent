@@ -18,9 +18,13 @@ class CredentialKind(StrEnum):
 class ResolvedCredential:
     kind: CredentialKind
     _secret: str
+    _passphrase: str | None = None
 
     def reveal(self) -> str:
         return self._secret
+
+    def passphrase(self) -> str | None:
+        return self._passphrase
 
     def __repr__(self) -> str:
         return f"ResolvedCredential(kind={self.kind.value!r}, secret='[REDACTED]')"
@@ -32,6 +36,5 @@ class ResolvedCredential:
 class CredentialStore(Protocol):
     async def resolve(self, reference: CredentialRef) -> ResolvedCredential: ...
     async def put(
-        self, ref: str, kind: CredentialKind, secret: str
+        self, ref: str, kind: CredentialKind, secret: str, *, passphrase: str | None = None
     ) -> CredentialRef: ...
-

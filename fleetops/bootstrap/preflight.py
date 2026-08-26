@@ -14,7 +14,6 @@ from fleetops.config.application import FleetOpsSettings
 from fleetops.config.llm import LLMSettings
 from fleetops.config.policy import load_deny_patterns, load_policy_config
 from fleetops.config.plugins import load_plugin_settings
-from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,15 +72,10 @@ def run_preflight(environment_id: str) -> PreflightReport:
 
     try:
         app = FleetOpsSettings()
-        inventory = YamlInventoryRepository(app.inventory_path).load()
         policy = load_policy_config(app.policy_path)
         load_agent_tool_config(app.agent_config_path)
         load_plugin_settings(app.plugin_config_path)
         load_deny_patterns(app.deny_patterns_path)
-        if inventory.environment.id != environment_id:
-            raise ValueError(
-                f"Inventory environment is {inventory.environment.id}, expected {environment_id}"
-            )
         if policy.environment_id != environment_id:
             raise ValueError(
                 f"Policy environment is {policy.environment_id}, expected {environment_id}"
@@ -90,7 +84,7 @@ def run_preflight(environment_id: str) -> PreflightReport:
             PreflightCheck(
                 "product.configuration",
                 "ok",
-                f"inventory/policy/tools agree on environment={environment_id}",
+                f"managed-server/policy/tools agree on environment={environment_id}",
             )
         )
     except Exception as exc:
@@ -110,8 +104,8 @@ def run_preflight(environment_id: str) -> PreflightReport:
         PreflightCheck(
             "ssh.host_identity",
             "warning",
-            "unverified; SSH server host keys are not authenticated in Phase 5.5.1",
-            "Do not use remote production targets until Phase 5.5.2 host-key verification is enabled.",
+            "managed hosts must be explicitly fingerprint-trusted before remote execution",
+            "Register and trust each test server in Settings before using remote diagnostics.",
         )
     )
     return PreflightReport(

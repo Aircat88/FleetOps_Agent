@@ -17,9 +17,9 @@ from fleetops.agents.fleetops.session_service import (
 )
 from fleetops.agents.fleetops.permission import FleetOpsSessionToolAuthorizer
 from fleetops.agents.fleetops.workflow import WORKFLOW_ID, WORKFLOW_VERSION
-from fleetops.application.services.inventory_service import (
-    InventoryService,
-    InventoryTargetResolver,
+from fleetops.application.services.managed_host_service import (
+    ManagedHostService,
+    ManagedHostTargetResolver,
 )
 from fleetops.agents.fleetops.session_expiry import SessionExpiryCoordinator
 from fleetops.application.ports.local_execution import LocalExecutionSettingsSnapshot
@@ -29,6 +29,9 @@ from fleetops.application.services.policy_service import FleetOpsPolicy
 from fleetops.application.services.run_audit import RunAuditService
 from fleetops.application.services.skill_service import SkillService
 from fleetops.application.services.local_process_service import LocalExecutionService
+from fleetops.application.services.verification_catalog import VerificationCatalog
+from fleetops.application.ports.search import SearchPort
+from fleetops.application.ports.lsp import LspPort
 from fleetops.bootstrap.runtime import (
     BootstrapConfigurationError,
     RuntimeBundle,
@@ -38,11 +41,12 @@ from fleetops.bootstrap.runtime import (
 from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.application import EnvironmentProfile, FleetOpsSettings
 from fleetops.config.application import SkillSettings
+from fleetops.config.search import SearchSettings
+from fleetops.config.lsp import LspSettings
 from fleetops.config.policy import load_deny_patterns, load_policy_config
 from fleetops.config.context import ContextSettings
 from fleetops.config.runtime import RuntimeSettings
 from fleetops.infrastructure.audit.jsonl import JsonlAuditPort
-from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
 from fleetops.infrastructure.observability.event_sinks import (
     BestEffortEventSink,
     DiscardEventSink,
@@ -53,11 +57,13 @@ from fleetops.infrastructure.attachments.service import AttachmentService
 from fleetops.infrastructure.attachments.resolver import AttachmentResolver
 from fleetops.llm.adapters.openai_compatible import OpenAICompatibleAdapter
 from fleetops.infrastructure.remote.asyncssh_adapter import AsyncSSHRemoteAccess
-from fleetops.infrastructure.credentials.file_store import FileCredentialStore
+from fleetops.infrastructure.credentials.windows_secure_store import WindowsSecureCredentialStore
 from fleetops.infrastructure.workspace.local_workspace import LocalWorkspace
 from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
 from fleetops.infrastructure.session.memory_review_source import SessionMemoryReviewSource
 from fleetops.infrastructure.web.httpx_adapter import HttpxWebAdapter
+from fleetops.infrastructure.search.brave_adapter import BraveSearchAdapter, DisabledSearchAdapter
+from fleetops.infrastructure.lsp.manager import LspManager
 from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
 from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
 from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProjector
@@ -75,6 +81,12 @@ from fleetops.plugins.audit import AuditPluginLifecycleObserver
 from fleetops.config.plugins import load_plugin_settings
 from fleetops.application.services.project_service import ProjectService
 from fleetops.domain.project import ProjectAccessContext
+from fleetops.application.managed_host_contracts import (
+    HostReachability,
+    Phase10ApiErrorCode,
+    ServerScopeSnapshot,
+)
+from fleetops.domain.remote_scope import RemoteScopeContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +95,7 @@ class FleetOpsApplication:
     runtime: RuntimeBundle
     agent: FleetOpsAgent
     sessions: FleetOpsSessionService
-    inventory: InventoryService
+    inventory: object | None
     remote: AsyncSSHRemoteAccess
     artifacts: FileArtifactStore
     session_store: SQLiteSessionStore
@@ -95,6 +107,9 @@ class FleetOpsApplication:
     session_expiry: SessionExpiryCoordinator
     skills: SkillService
     default_workspace_root: Path
+    managed_hosts: ManagedHostService | None = None
+    search: SearchPort | None = None
+    lsp: LspPort | None = None
     model_profiles: tuple[LLMProfile, ...] = ()
     attachments: AttachmentService | None = None
     plugin_registry: PluginRegistry | None = None
@@ -143,6 +158,10 @@ class FleetOpsApplication:
         finally:
             await self.remote.close()
             await self.web.close()
+            if self.search is not None:
+                await self.search.close()
+            if self.lsp is not None:
+                await self.lsp.close()
         if remaining_audit_issues:
             raise RuntimeError(
                 "Local process audit finalization remains unhealthy after shutdown retry"
@@ -168,22 +187,17 @@ def build_fleetops_application(
     runtime_config = runtime_settings or RuntimeSettings()
     context_config = context_settings or ContextSettings()
     app_config = application_settings or FleetOpsSettings()
-    inventory_record = YamlInventoryRepository(app_config.inventory_path).load()
     policy_config = load_policy_config(app_config.policy_path)
-    requested_environment = environment_id or inventory_record.environment.id
+    requested_environment = environment_id or policy_config.environment_id
     profile = EnvironmentProfile(
         environment_id=requested_environment,
-        inventory_path=app_config.inventory_path.resolve(),
         policy_path=app_config.policy_path.resolve(),
         workspace_root=app_config.workspace_root.resolve(),
     )
-    if profile.environment_id != inventory_record.environment.id:
-        raise ValueError("Requested environment does not match Inventory")
     if policy_config.environment_id != profile.environment_id:
-        raise ValueError("Policy environment does not match EnvironmentProfile")
+        raise ValueError("Requested environment does not match policy configuration")
     default_workspace_root = profile.workspace_root
     default_workspace_root.mkdir(parents=True, exist_ok=True)
-    inventory = InventoryService(inventory_record)
     session_store = SQLiteSessionStore(app_config.session_db_path)
     skills = SkillService(
         session_store,
@@ -204,14 +218,28 @@ def build_fleetops_application(
     for client in (llm, *(llm_clients or {}).values()):
         if isinstance(client, OpenAICompatibleAdapter):
             client.configure_attachment_resolver(attachment_resolver)
-    credentials = FileCredentialStore(app_config.credential_store_path)
+    credentials = WindowsSecureCredentialStore(app_config.secure_credential_root)
+    managed_hosts = ManagedHostService(session_store, credentials)
+    search_settings = SearchSettings()
+    search: SearchPort = (
+        BraveSearchAdapter(search_settings, credentials)
+        if search_settings.provider == "brave" else DisabledSearchAdapter()
+    )
+    lsp_settings = LspSettings()
+    lsp: LspPort = LspManager(lsp_settings)
+    verification_catalog = VerificationCatalog()
     workspace = LocalWorkspace(default_workspace_root)
     web = HttpxWebAdapter()
     audit = JsonlAuditPort(app_config.audit_path)
     remote = AsyncSSHRemoteAccess(
-        inventory,
+        managed_hosts,
         credentials,
         max_concurrent_hosts=runtime_config.max_concurrent_hosts,
+        on_host_key_mismatch=lambda machine_id, observed: managed_hosts.record_connection_test(
+            machine_id, reachability=HostReachability.REACHABLE,
+            observed_key=observed, latency_ms=None,
+            safe_error_code=Phase10ApiErrorCode.HOST_KEY_MISMATCH,
+        ),
     )
     deny_patterns = load_deny_patterns(app_config.deny_patterns_path)
     remote_deny = DenyPatternMatcher.from_config(deny_patterns, target="remote")
@@ -230,7 +258,7 @@ def build_fleetops_application(
         local_driver, local_execution_settings, audit
     )
     policy = FleetOpsPolicy(
-        inventory.environment_id,
+        profile.environment_id,
         version=policy_config.version,
         allowed_actor_ids=policy_config.allowed_actor_ids,
         rules=policy_config.command_rules(),
@@ -238,11 +266,11 @@ def build_fleetops_application(
         local_deny_matcher=local_deny,
     )
     controlled_execution = ControlledExecutionService(
-        remote, audit, inventory.inventory.machines[0].working_directory
+        remote, audit, "/"
     )
     agent_config = load_agent_tool_config(app_config.agent_config_path)
     tool_deps = ToolDependencies(
-        inventory=inventory,
+        inventory=None,
         remote_access=remote,
         controlled_execution=controlled_execution,
         local_execution=local_execution,
@@ -250,6 +278,10 @@ def build_fleetops_application(
         workspace=workspace,
         artifacts=artifacts,
         web=web,
+        search=search,
+        verification_catalog=verification_catalog,
+        lsp=lsp,
+        lsp_max_source_bytes=lsp_settings.max_source_bytes,
         task_records=session_store,
         skills=skills,
     )
@@ -291,16 +323,19 @@ def build_fleetops_application(
         runtime_config,
         registry,
         policy,
-        InventoryTargetResolver(inventory),
+        ManagedHostTargetResolver(managed_hosts),
         audit,
         artifacts,
         redactor,
-        environment_id=inventory.environment_id,
-        inventory=inventory,
+        environment_id=profile.environment_id,
+        inventory=None,
         local_command_parser=local_parser,
         local_execution_settings=local_execution_settings,
+        verification_catalog=verification_catalog,
         max_inline_output_bytes=context_config.max_packet_bytes,
-        session_authorizer=FleetOpsSessionToolAuthorizer(session_store),
+        session_authorizer=FleetOpsSessionToolAuthorizer(
+            session_store, managed_hosts=managed_hosts
+        ),
         tool_call_transitions=session_store,
         persistence=session_store,
         llm_clients=llm_clients,
@@ -386,6 +421,7 @@ def build_fleetops_application(
             session_id=session_id,
             session_revision=session_revision,
             project_access=project_access,
+            remote_scope=_remote_scope_from_snapshot(spec.server_scope_snapshot),
         )
 
     active_runs = ActiveRunRegistry()
@@ -396,7 +432,8 @@ def build_fleetops_application(
         context_factory=context_factory,
         default_workspace_root=default_workspace_root,
         artifacts=artifacts,
-        inventory=inventory,
+        inventory=None,
+        managed_hosts=managed_hosts,
         active_runs=active_runs,
         attachment_resolver=attachment_resolver,
         model_ids=runtime.model_ids,
@@ -421,12 +458,15 @@ def build_fleetops_application(
         runtime=runtime,
         agent=agent,
         sessions=sessions,
-        inventory=inventory,
+        inventory=None,
+        managed_hosts=managed_hosts,
         remote=remote,
         artifacts=artifacts,
         attachments=attachments,
         session_store=session_store,
         web=web,
+        search=search,
+        lsp=lsp,
         audit=audit,
         event_sink=event_sink,
         local_execution=local_execution,
@@ -458,6 +498,18 @@ def new_fleetops_context(
         spec,
         application.event_sink,
         run_id=run_id,
+    )
+
+
+def _remote_scope_from_snapshot(value: dict[str, object] | None) -> RemoteScopeContext | None:
+    if value is None:
+        return None
+    snapshot = ServerScopeSnapshot.model_validate(value)
+    return RemoteScopeContext(
+        revision=snapshot.revision,
+        source_project_scope_revision=snapshot.source_project_scope_revision,
+        machine_ids=snapshot.machine_ids,
+        machines=tuple(item.model_dump(mode="json") for item in snapshot.machines),
     )
 
 

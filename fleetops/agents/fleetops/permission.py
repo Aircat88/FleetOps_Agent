@@ -5,9 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-from fleetops.agents.fleetops.session_store import SessionMode, SessionStore
+from fleetops.agents.fleetops.session_store import (
+    SessionMode,
+    SessionStatus,
+    SessionStore,
+)
 from fleetops.tools.core.types import (
     SessionAuthorizationDecision,
     ToolDefinition,
@@ -15,8 +19,11 @@ from fleetops.tools.core.types import (
 
 
 class FleetOpsSessionToolAuthorizer:
-    def __init__(self, store: SessionStore) -> None:
+    def __init__(
+        self, store: SessionStore, *, managed_hosts: "SessionScopeAuthorizer | None" = None
+    ) -> None:
         self._store = store
+        self._managed_hosts = managed_hosts
 
     async def authorize(
         self,
@@ -32,18 +39,26 @@ class FleetOpsSessionToolAuthorizer:
         effect_class: str | None = None,
         tool_binding_hash: str | None = None,
     ) -> SessionAuthorizationDecision:
+        session = await self._store.get_session(session_id) if session_id is not None else None
+        if session is not None and session.status is SessionStatus.HISTORICAL:
+            return SessionAuthorizationDecision.DENY
+        if target_ids:
+            if session_id is None or session is None:
+                return SessionAuthorizationDecision.DENY
+            if self._managed_hosts is not None:
+                if not await self._managed_hosts.is_session_target_allowed(session_id, target_ids):
+                    return SessionAuthorizationDecision.DENY
+            elif not set(target_ids).issubset(session.machine_scope):
+                return SessionAuthorizationDecision.DENY
         if definition.read_only:
             return SessionAuthorizationDecision.ALLOW
         if session_id is None or workspace_root is None:
             return SessionAuthorizationDecision.DENY
-        session = await self._store.get_session(session_id)
         if (
             session is None
             or session.actor_id != actor_id
             or Path(session.workspace_root) != Path(workspace_root)
         ):
-            return SessionAuthorizationDecision.DENY
-        if target_ids and not set(target_ids).issubset(session.machine_scope):
             return SessionAuthorizationDecision.DENY
         if not _workspace_paths_are_relative(arguments):
             return SessionAuthorizationDecision.DENY
@@ -103,6 +118,12 @@ class FleetOpsSessionToolAuthorizer:
             ):
                 return grant.grant_id
         return None
+
+
+class SessionScopeAuthorizer(Protocol):
+    async def is_session_target_allowed(
+        self, session_id: str, target_ids: tuple[str, ...]
+    ) -> bool: ...
 
 
 def _workspace_paths_are_relative(arguments: Mapping[str, Any]) -> bool:

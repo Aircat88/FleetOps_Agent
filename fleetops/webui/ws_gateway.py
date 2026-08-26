@@ -108,7 +108,6 @@ class WebUIGateway:
                             actor_id=self.actor_id,
                             project_id=frame.project_id,
                             mode=SessionMode(frame.mode),
-                            machine_scope=frame.machine_scope,
                             model_id=frame.model_id,
                         )
                         await attach(metadata.session_id)
@@ -404,14 +403,6 @@ class WebUIGateway:
         if metadata.revision != revision:
             from fleetops.agents.fleetops.session_schemas import SessionErrorCode
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
-        if frame.machine_scope is not None:
-            metadata = await self.application.sessions.set_machine_scope(
-                session_id=frame.session_id,
-                machine_ids=frame.machine_scope,
-                actor_id=self.actor_id,
-                expected_revision=revision,
-            )
-            revision = metadata.revision
         if frame.mode is not None:
             metadata = await self.application.sessions.set_mode(
                 session_id=frame.session_id,

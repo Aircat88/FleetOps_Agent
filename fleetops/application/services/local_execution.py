@@ -90,6 +90,12 @@ _LOW_RISK_COMMANDS = {
     "write-host",
     "write-output",
 }
+_STRUCTURED_READ_COMMANDS = {
+    "get-childitem", "get-content", "get-item", "get-command", "get-process",
+    "get-service", "select-string", "test-path", "rg",
+}
+_READONLY_GIT_SUBCOMMANDS = {"status", "diff", "log", "show"}
+_VERSION_COMMANDS = {"node", "npm", "npx", "py", "python", "tsc"}
 _PATH_SWITCHES = {
     "-destination",
     "-file",
@@ -133,7 +139,10 @@ def analyze_local_command(
         executable = _basename(values[0]).lower()
         arguments = values[1:]
 
-        if executable in _SERVICE_COMMANDS:
+        if executable in _STRUCTURED_READ_COMMANDS:
+            _record(effects, evidence, LocalEffect.WORKSPACE_READ, command_index, "structured_read_command")
+            paths.extend(_powershell_paths(arguments, canonical_cwd, command_index))
+        elif executable in _SERVICE_COMMANDS:
             _record(effects, evidence, LocalEffect.SERVICE, command_index, "service_command")
         elif executable in _ACCOUNT_COMMANDS:
             _record(effects, evidence, LocalEffect.ACCOUNT, command_index, "account_command")
@@ -199,8 +208,13 @@ def analyze_local_command(
                 paths.extend(_generic_paths(arguments, canonical_cwd, command_index))
         elif executable in {"dotnet", "cargo"} and arguments and arguments[0].lower() in {"build", "test"}:
             _record(effects, evidence, LocalEffect.WORKSPACE_WRITE, command_index, "build_command")
-        elif executable == "git" and arguments and arguments[0].lower() in {"status", "diff"}:
+        elif executable == "git" and arguments and arguments[0].lower() in _READONLY_GIT_SUBCOMMANDS:
             _record(effects, evidence, LocalEffect.WORKSPACE_READ, command_index, "git_read")
+        elif executable in _VERSION_COMMANDS and arguments and all(
+            item.lower() in {"--version", "-v", "version", "--help", "help", "list", "ls", "--depth=0"}
+            for item in arguments
+        ):
+            _record(effects, evidence, LocalEffect.WORKSPACE_READ, command_index, "tool_version_or_list")
         elif executable in _LOW_RISK_COMMANDS:
             _record(effects, evidence, LocalEffect.WORKSPACE_READ, command_index, "low_risk_local_command")
         else:

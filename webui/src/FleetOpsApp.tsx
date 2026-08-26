@@ -25,7 +25,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { FleetOpsProject, FleetOpsSession, WorkspaceSnapshot } from "@/fleetops/types";
+import type { FleetOpsProject, FleetOpsSession, ServerScopeSnapshot } from "@/fleetops/types";
 import { useFleetOps, type ConnectionState } from "@/fleetops/useFleetOps";
 import { useSkills } from "@/hooks/useSkills";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
@@ -382,6 +382,8 @@ function FleetOpsThread({
   const projectSelection = activeProject
     ? { kind: "existing" as const, projectId: activeProject.project_id }
     : fleet.draftProjectSelection;
+  const scopeProjectId = activeProject?.project_id
+    ?? (projectSelection?.kind === "existing" ? projectSelection.projectId : null);
   const connected = fleet.connection === "connected";
   const slashCommands = fleet.commands;
   const modelProfiles = fleet.bootstrap?.model_profiles ?? [];
@@ -398,6 +400,7 @@ function FleetOpsThread({
     ?? fleet.bootstrap?.current_model
     ?? null;
   const expiredSession = fleet.activeSession?.status === "expired";
+  const historicalSession = fleet.activeSession?.status === "historical";
   const composer = (
     <div className="mx-auto w-full max-w-[49.5rem]">
       {fleet.error ? (
@@ -435,7 +438,8 @@ function FleetOpsThread({
         }}
         onStop={fleet.cancel}
         onCompact={fleet.compact}
-        disabled={!connected || Boolean(fleet.interaction) || fleet.creatingSession}
+        disabled={!connected || Boolean(fleet.interaction) || fleet.creatingSession || historicalSession}
+        placeholder={historicalSession ? "此历史会话仅可查看" : undefined}
         isStreaming={fleet.running}
         modelLabel={selectedModel?.label ?? fleet.activeSession?.model_id ?? null}
         modelProvider={selectedModel?.provider_id ?? null}
@@ -450,14 +454,14 @@ function FleetOpsThread({
         }))}
         selectedModelId={selectedModelId}
         onModelSelect={(modelId) => { fleet.selectModel(modelId); }}
-        modelSelectionDisabled={fleet.running || Boolean(fleet.interaction)}
+        modelSelectionDisabled={fleet.running || Boolean(fleet.interaction) || historicalSession}
         allowRemoteProviderLogo={false}
         slashCommands={slashCommands}
         skills={skills}
         runStartedAt={fleet.runStartedAt}
         projectSelection={projectSelection}
         projects={fleet.projects}
-        projectSelectionDisabled={expiredSession || fleet.creatingSession}
+        projectSelectionDisabled={expiredSession || historicalSession || fleet.creatingSession}
         projectError={fleet.error}
         onProjectSelectionChange={(selection) => {
           if (!fleet.activeSession) {
@@ -474,11 +478,15 @@ function FleetOpsThread({
         guidanceQueueEnabled={fleet.capabilities.guidance_queue}
         pendingQueueKey={fleet.capabilities.guidance_queue ? fleet.activeSession?.session_id ?? null : null}
       />
-      {fleet.capabilities.machine_scope && fleet.activeSession && fleet.workspaces?.machines.length ? (
-        <FleetOpsMachineScope
+      {fleet.capabilities.server_scope && scopeProjectId && !historicalSession ? (
+        <FleetOpsServerScope
+          projectId={scopeProjectId}
           session={fleet.activeSession}
-          workspaces={fleet.workspaces}
-          onChange={(machine_scope) => fleet.setScope({ machine_scope })}
+          api={fleet.api}
+          disabled={fleet.running || Boolean(fleet.interaction)}
+          onUpdated={fleet.activeSession
+            ? () => void fleet.refreshThread(fleet.activeSession!.session_id)
+            : undefined}
         />
       ) : null}
     </div>
@@ -508,45 +516,85 @@ function FleetOpsThread({
   );
 }
 
-function FleetOpsMachineScope({
+function FleetOpsServerScope({
+  projectId,
   session,
-  workspaces,
-  onChange,
+  api,
+  disabled,
+  onUpdated,
 }: {
-  session: FleetOpsSession;
-  workspaces: WorkspaceSnapshot;
-  onChange: (scope: string[]) => void;
+  projectId: string;
+  session: FleetOpsSession | null;
+  api: import("@/fleetops/api").FleetOpsApi;
+  disabled: boolean;
+  onUpdated?: () => void;
 }) {
+  const [projectScope, setProjectScope] = useState<ServerScopeSnapshot | null>(null);
+  const [sessionScope, setSessionScope] = useState<ServerScopeSnapshot | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    setProjectScope(null);
+    setSessionScope(null);
+    setError(null);
+    void api.projectServerScope(projectId).then((value) => {
+      if (active) setProjectScope(value);
+    }).catch((reason) => {
+      if (active) setError(reason instanceof Error ? reason.message : "无法读取项目服务器范围");
+    });
+    if (session) {
+      void api.sessionServerScope(session.session_id).then((value) => {
+        if (active) setSessionScope(value);
+      }).catch((reason) => {
+        if (active) setError(reason instanceof Error ? reason.message : "无法读取会话服务器范围");
+      });
+    }
+    return () => { active = false; };
+  }, [api, projectId, session?.session_id]);
+  const change = (machineId: string, checked: boolean) => {
+    if (!session || !sessionScope) return;
+    const enabled = checked
+      ? [...sessionScope.machine_ids, machineId]
+      : sessionScope.machine_ids.filter((item) => item !== machineId);
+    void api.updateSessionServerScope(session.session_id, sessionScope.revision, enabled).then((result) => {
+      setSessionScope(result.scope); setError(null); onUpdated?.();
+    }).catch((reason) => setError(reason instanceof Error ? reason.message : "会话服务器范围未更新"));
+  };
+  const enabledMachineIds = session
+    ? sessionScope?.machine_ids ?? []
+    : projectScope?.machine_ids ?? [];
+  // Project scope is the stable candidate list. Session scope only records which candidates are enabled.
+  const candidates = projectScope?.machines ?? sessionScope?.machines ?? [];
+  const loading = !projectScope || Boolean(session && !sessionScope);
+  const canChange = Boolean(session && sessionScope && !disabled);
   return (
-    <div className="flex justify-end px-2 pt-1">
+    <div className="flex flex-col items-end gap-1 px-2 pt-1">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="sm" className="h-8 gap-2 rounded-full text-xs text-muted-foreground">
+          <Button type="button" variant="ghost" size="sm" className="h-8 gap-2 rounded-full text-xs text-muted-foreground" disabled={disabled || loading}>
             <MonitorCog className="h-3.5 w-3.5" />
-            {session.machine_scope.length ? `${session.machine_scope.length} 台机器` : "本机范围"}
+            {loading ? "读取服务器范围" : session ? `${enabledMachineIds.length} 台服务器` : `${enabledMachineIds.length} 台可见服务器`}
             <ChevronDown className="h-3 w-3" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuLabel>机器范围</DropdownMenuLabel>
-          {workspaces.machines.map((machine) => {
-            const id = String(machine.id ?? machine.machine_id ?? "");
-            if (!id) return null;
-            const checked = session.machine_scope.includes(id);
+          <DropdownMenuLabel>{session ? "本会话服务器范围" : "项目可见服务器"}</DropdownMenuLabel>
+          {candidates.length ? candidates.map((machine) => {
+            const checked = enabledMachineIds.includes(machine.machine_id);
             return (
               <DropdownMenuCheckboxItem
-                key={id}
+                key={machine.machine_id}
                 checked={checked}
-                onCheckedChange={(next) => onChange(next
-                  ? [...session.machine_scope, id]
-                  : session.machine_scope.filter((item) => item !== id))}
+                disabled={!canChange}
+                onCheckedChange={(next) => change(machine.machine_id, next)}
               >
-                {String(machine.name ?? id)}
+                {machine.display_name}{machine.host_key_status === "trusted" ? "" : "（身份待确认）"}
               </DropdownMenuCheckboxItem>
             );
-          })}
+          }) : <DropdownMenuLabel className="py-3 text-xs font-normal text-muted-foreground">当前项目尚未配置可见服务器</DropdownMenuLabel>}
         </DropdownMenuContent>
       </DropdownMenu>
+      {error ? <span role="alert" className="max-w-xs text-right text-xs text-destructive">{error}</span> : null}
     </div>
   );
 }

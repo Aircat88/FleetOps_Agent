@@ -18,6 +18,14 @@ and adds FleetOps managed-attachment lifecycle and source labels.
 
 MIT License — Copyright (c) nanobot-ai contributors.
 
+## nanobot Phase 10 visual baseline
+
+Phase 10 server-management surfaces reuse the frozen nanobot WebUI primitives
+and interaction patterns. `webui/nanobot-phase10-ui-manifest.json` records the
+upstream paths, SHA-256 locks, FleetOps adaptation points, and the required
+visual or interaction regression tests. It does not import nanobot business
+APIs or backend services.
+
 ## Pillow (optional)
 
 `image_derivative.py` uses Pillow only when a provider explicitly requests an

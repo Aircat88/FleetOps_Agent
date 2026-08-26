@@ -1,20 +1,45 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FleetOpsSession } from "@/fleetops/types";
 
 const actions = {
-  newChat: vi.fn(), attach: vi.fn(), submit: vi.fn(), cancel: vi.fn(),
+  newChat: vi.fn(), attach: vi.fn(), submit: vi.fn(), cancel: vi.fn(), refreshThread: vi.fn(),
   reply: vi.fn(), setScope: vi.fn(), loadOlder: vi.fn(), closeSession: vi.fn(), clearError: vi.fn(),
   selectModel: vi.fn(), setDraftProject: vi.fn(), loadSessionInfo: vi.fn(),
   loadRunSkills: vi.fn(),
   renameProject: vi.fn(), setProjectArchived: vi.fn(), deleteProject: vi.fn(),
 };
 
+const serverScope = {
+  revision: 1, source_project_scope_revision: 1, machine_ids: [], machines: [],
+};
+const projectScope = {
+  revision: 1, source_project_scope_revision: null, machine_ids: ["srv-node-a"],
+  machines: [{
+    machine_id: "srv-node-a", display_name: "Node A", role: "application",
+    labels: [], group_names: [], host_key_status: "trusted", reachability: "reachable",
+  }],
+};
+const fleetopsApi = {
+  projectServerScope: vi.fn().mockResolvedValue(projectScope),
+  sessionServerScope: vi.fn().mockResolvedValue(serverScope),
+  updateSessionServerScope: vi.fn().mockImplementation(async (_sessionId: string, _revision: number, enabledMachineIds: string[]) => {
+    const nextScope = {
+      ...serverScope,
+      revision: serverScope.revision + 1,
+      machine_ids: [...enabledMachineIds],
+      machines: projectScope.machines.filter((machine) => enabledMachineIds.includes(machine.machine_id)),
+    };
+    Object.assign(serverScope, nextScope);
+    return { scope: nextScope, session: null };
+  }),
+};
+
 const activeSession = {
   session_id: "session-one", project_id: "p-workspace", environment_id: "demo", model_id: "fake-model",
   status: "open", phase: "idle", mode: "approval_required", revision: 2,
-  workspace_root: "D:/workspace", machine_scope: [], scope_revision: 1,
+  workspace_root: "D:/workspace", scope_revision: 1,
   created_at: "2026-08-20T12:00:00Z", updated_at: "2026-08-20T12:00:00Z",
   title: "Inspect service", preview: "Inspect the order service",
   usage: {
@@ -28,7 +53,7 @@ const activeSession = {
 const capabilities = {
   attachments: false, model_selection: true, voice_transcription: false,
   file_preview: false, fork: false, slash_commands: true, guidance_queue: false,
-  workspace: true, machine_scope: true, approval: true, user_input: true,
+  workspace: true, server_scope: true, approval: true, user_input: true,
 };
 
 vi.mock("@/fleetops/useFleetOps", () => ({
@@ -70,8 +95,8 @@ vi.mock("@/fleetops/useFleetOps", () => ({
     hasMoreBefore: false, beforeCursor: null, loadingOlder: false, error: null,
     draftProjectSelection: null, creatingSession: false,
     workspaces: {
-      default_workspace_root: "D:/workspace", machines: [],
-      controls: { workspace: true, machine_scope: true, mode: true },
+      default_workspace_root: "D:/workspace",
+      controls: { workspace: true, server_scope: true, mode: true },
     },
     settings: {
       environment_id: "demo", model_id: "fake-model", policy_version: "v1",
@@ -79,6 +104,7 @@ vi.mock("@/fleetops/useFleetOps", () => ({
       local_only: true, ssh_host_key_verified: false,
       provider_id: "provider-a", provider_label: "Provider A", model_profiles: [],
     },
+    api: fleetopsApi,
     ...actions,
   }),
 }));
@@ -88,7 +114,11 @@ import FleetOpsApp from "@/FleetOpsApp";
 describe("FleetOps application surface", () => {
   beforeEach(() => {
     Object.assign(activeSession, { status: "open" });
+    serverScope.revision = 1;
+    serverScope.machine_ids = [];
+    serverScope.machines = [];
     Object.values(actions).forEach((action) => action.mockClear());
+    Object.values(fleetopsApi).forEach((action) => action.mockClear());
     window.history.replaceState(null, "", "/#/chat/session-one");
   });
 
@@ -121,6 +151,22 @@ describe("FleetOps application surface", () => {
       kind: "existing",
       projectId: "p-workspace",
     });
+  });
+
+  it("keeps project-visible servers available after they are unchecked in a session", async () => {
+    render(<FleetOpsApp />);
+
+    const trigger = await screen.findByRole("button", { name: "0 台服务器" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Node A" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "1 台服务器" })).toBeInTheDocument());
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "1 台服务器" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Node A" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "0 台服务器" })).toBeInTheDocument());
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "0 台服务器" }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Node A" })).toBeInTheDocument();
   });
 
   it("defaults a workspace collapsed and reopens it from its project name", () => {

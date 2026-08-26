@@ -93,11 +93,10 @@ def test_websocket_contract_and_event_projection_are_bounded() -> None:
             "type": "set_session_controls",
             "session_id": "s-one",
             "revision": 5,
-            "machine_scope": ["node-a"],
             "mode": "full_auto",
         }
     )
-    assert controls.machine_scope == ("node-a",)
+    assert controls.mode == "full_auto"
     with pytest.raises(ValidationError):
         INBOUND_FRAME_ADAPTER.validate_python(
             {
@@ -105,6 +104,15 @@ def test_websocket_contract_and_event_projection_are_bounded() -> None:
                 "session_id": "s-one",
                 "revision": 5,
                 "workspace_root": "D:/workspace",
+            }
+        )
+    with pytest.raises(ValidationError):
+        INBOUND_FRAME_ADAPTER.validate_python(
+            {
+                "type": "set_session_controls",
+                "session_id": "s-one",
+                "revision": 5,
+                "machine_scope": ["node-a"],
             }
         )
 

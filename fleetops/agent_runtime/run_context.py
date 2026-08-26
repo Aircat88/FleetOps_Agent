@@ -10,6 +10,7 @@ from fleetops.agent_runtime.budgets import BudgetTracker
 from fleetops.agent_runtime.events import EventEmitter, EventSink
 from fleetops.domain.project import ProjectAccessContext
 from fleetops.domain.tool_contract import ToolContractSnapshot
+from fleetops.domain.remote_scope import RemoteScopeContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +27,7 @@ class RunSpec:
     plugin_snapshot: tuple[dict[str, object], ...] = ()
     plugin_instructions: tuple[dict[str, object], ...] = ()
     project_snapshot: dict[str, object] | None = None
+    server_scope_snapshot: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         scalar_values = (
@@ -109,6 +111,7 @@ class RunContext:
     workspace_root: str | None = None
     resource_snapshot: tuple[dict[str, object], ...] = ()
     project_access: ProjectAccessContext | None = None
+    remote_scope: RemoteScopeContext | None = None
     context_contribution_iteration: int = 0
     disabled_plugin_ids: frozenset[str] = frozenset()
 
@@ -127,6 +130,7 @@ class RunContext:
         session_revision: int | None = None,
         workspace_root: str | None = None,
         project_access: ProjectAccessContext | None = None,
+        remote_scope: RemoteScopeContext | None = None,
         disabled_plugin_ids: frozenset[str] = frozenset(),
     ) -> RunContext:
         actual_run_id = run_id or uuid4().hex
@@ -152,6 +156,17 @@ class RunContext:
             if workspace_root is not None and workspace_root != project_access.workspace_root:
                 raise ValueError("workspace root does not match project access")
             workspace_root = project_access.workspace_root
+        if remote_scope is not None:
+            if session_id is None:
+                raise ValueError("remote scope requires a persistent session")
+            snapshot = spec.server_scope_snapshot
+            if not isinstance(snapshot, dict) or any((
+                snapshot.get("revision") != remote_scope.revision,
+                snapshot.get("source_project_scope_revision")
+                != remote_scope.source_project_scope_revision,
+                snapshot.get("machine_ids") != list(remote_scope.machine_ids),
+            )):
+                raise ValueError("remote scope does not match RunSpec")
         return cls(
             run_id=actual_run_id,
             actor_id=actor_id,
@@ -164,5 +179,6 @@ class RunContext:
             session_revision=session_revision,
             workspace_root=workspace_root,
             project_access=project_access,
+            remote_scope=remote_scope,
             disabled_plugin_ids=frozenset(disabled_plugin_ids),
         )

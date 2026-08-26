@@ -1,12 +1,12 @@
 # FleetOps Agent 产品与开发纲领
 
-> 文档状态：Phase 9.1B 记忆模块闭环后的当前产品基线
+> 文档状态：Phase 9.1B 已完成基线；Phase 10 产品决策已冻结、待实施
 >
-> 产品阶段：Phase 9.1B 可插拔记忆模块（已审批闭环）
+> 产品阶段：Phase 10 FleetOps 能力强化（待实施）
 >
-> 当前里程碑：Phase 0～9.1B 已完成；Phase 9.1B 已交付受权长期记忆、候选确认、异步审查、检索与管理面。
+> 当前里程碑：Phase 0～9.1B 已完成；Phase 10 已冻结 Windows 本机单用户、五类 Tool、管理 UI 和直连 Linux 多服务器只读路线。
 >
-> 最近更新：2026-08-25
+> 最近更新：2026-08-26
 
 > 阶段完成注释：Phase 7、Phase 7.1、Phase 7.2、Phase 8.1、Phase 8.1.1、Phase 8.2、Phase 8.3 和 Phase 9.1B 均以“实现、持久化事实、验收测试和运行边界闭合”为完成标准。文档中保留的“未实现/unsupported/基线问题”仅表示产品明确不支持的能力或历史审计证据，不表示当前阶段尚未完成。
 >
@@ -421,7 +421,7 @@ RuntimeEvent 用于 Console、JSONL、SSE、Metrics 和调试；Audit 用于不�
 
 ## 9. 开发路线图与文档索引
 
-Phase 0～9.1B 已完成；当前产品基线已覆盖 WebUI、Skill 能力层、附件导入、附件到模型输入，以及可插拔长期记忆的闭环。Memory 候选创建不等于外部写能力或正式事实写入：它受来源授权和审计约束，正式记录仍须用户确认。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
+Phase 0～9.1B 已完成；当前实现基线已覆盖 WebUI、Skill 能力层、附件导入、附件到模型输入，以及可插拔长期记忆的闭环。Phase 10 的产品决策和实施边界已经冻结，但尚未实现，不能把计划状态写成现有能力。阶段状态以本节为准，数据结构、实施步骤和验收证据只在对应具体设计文档维护。
 
 ### 9.1 新任务阅读规则
 
@@ -449,6 +449,7 @@ Phase 0～9.1B 已完成；当前产品基线已覆盖 WebUI、Skill 能力层�
 | Phase 8.2 附件导入系统（已完成） | [Phase 8.2 附件导入指南](../具体设计文档/Phase%208%20专业能力与知识层/PHASE8_2_ATTACHMENT_IMPORT_SYSTEM_DEVELOPMENT_GUIDE.md) | 桌面/浏览器受管上传、AttachmentRef、MIME/大小/TTL/认领、预览下载、blob 去重和清理 |
 | Phase 8.3 附件上传闭环与模型输入修复（已完成） | [Phase 8.3 闭环指南](../具体设计文档/Phase%208%20专业能力与知识层/PHASE8_3_ATTACHMENT_UPLOAD_CLOSURE_DEVELOPMENT_GUIDE.md) | Resolver、LLM content parts、模型能力、Provider lowering、文本/PDF/Office 准备、原子取消、Electron 路径隔离和真实验证 |
 | Phase 9.1B 可插拔记忆模块（已审批闭环） | [Phase 9.1 记忆与 RAG 指南](../具体设计文档/Phase%209%20记忆与RAG/PHASE9_1_MEMORY_AND_RAG_DISCUSSION_CONSENSUS.md#b213-审批闭环记录2026-08-25) | ContextBudget/恢复、插件扩展点、独立 Memory Store、受权来源、候选确认、Hybrid 召回、Review、索引重建、Memory Center 与活动回放；候选不是外部写授权，正式记录必须用户确认 |
+| Phase 10 FleetOps 能力强化（待实施） | [总体闭环方案](../具体设计文档/Phase%2010%20多服务器运维强化/PHASE10_OVERALL_CLOSED_LOOP_IMPLEMENTATION_PLAN.md)、[10.1 多服务器与管理 UI](../具体设计文档/Phase%2010%20多服务器运维强化/PHASE10_1_MULTI_SERVER_OPERATIONS_INITIAL_PROPOSAL.md)、[10.2 五类 Tool 强化](../具体设计文档/Phase%2010%20多服务器运维强化/PHASE10_2_CLAUDE_CODE_TOOL_PARITY_IMPLEMENTATION_GUIDE.md) | Windows 本机单用户；nanobot 同构 UI 增加服务器管理；直连 Linux SSH 受控只读；文件、Search、PowerShell、Verification、LSP 一次性交付；不含远程写、MCP、多 Agent、浏览器和调度 |
 
 跨阶段文档只存放在首要责任阶段，其他阶段通过章节链接复用，不复制文件。阶段评审记录与其评审对象归档在同一目录。
 
@@ -473,6 +474,7 @@ Phase 0～9.1B 已完成；当前产品基线已覆盖 WebUI、Skill 能力层�
 | Phase 8.2 | 已完成 | 附件受管导入、持久化认领、预览下载、TTL、去重和清理 |
 | Phase 8.3 | 已完成 | 附件 Resolver 到模型输入、Provider lowering、文档准备、原子取消、桌面隔离与验收闭环 |
 | Phase 9.1B | 已审批闭环 | 可插拔长期记忆：来源授权、候选确认、确认记录、Hybrid 召回、Review、索引与产品管理面；候选创建不授予外部写能力，正式记忆仍需用户确认 |
+| Phase 10 | 待实施 | Windows 本机单用户的五类 Tool、服务器管理 UI 和直连 Linux 多服务器只读闭环；完成不自动放行生产服务器或远程写操作 |
 
 ### 9.3 Phase 3 收口记录（2026-07-27）
 
@@ -513,6 +515,12 @@ Phase 7 根据产品决策启动，目标是接入本机单用户浏览器 WebUI
 ### 9.8 Phase 7～8.3 完成记录（2026-08-22）
 
 Phase 7、7.1、7.2 已完成 WebUI、Gateway、治理交互、nanobot 同构界面、浏览器/Electron 交付和自动化验收。Phase 8.1/8.1.1 已完成 Skill ZIP 安全导入、持久化、启用范围、Run 快照、read_skill 和历史 Session 连续性。Phase 8.2 已完成受管附件上传、AttachmentRef、认领、预览、去重、TTL 和清理。Phase 8.3 在此基础上完成附件 Resolver、LLM content parts、闭世界模型能力、Provider lowering、TXT/PDF/Office 准备、原子取消、桌面主进程路径隔离和真实验证。至此阶段数扩展至 **Phase 8.3**，产品主线状态统一为“已完成”。
+
+### 9.9 Phase 10 决策冻结与开工边界（2026-08-26）
+
+Phase 10 已完成开工前产品评审，采用一份总体闭环方案统领 10.1 和 10.2。首发平台是 Windows 本机单用户 Electron + Local Gateway；UI 保持 nanobot 同构主壳并增加服务器、组、项目范围和会话范围；服务器能力只支持密码/私钥认证的直连 Linux SSH 主机和受控只读调查。新 Session 默认原子继承项目全部有效服务器，随后只能在项目上界内调整。
+
+Tool 强化一次性交付文件、工作区/Web Search、PowerShell、Verification 和 Python/TypeScript LSP，但内部按小工作包实现。MCP、多 Agent、Team、Plan/Worktree、浏览器、调度、通知、跨平台 Shell 和远程写均不属于 Phase 10。旧 YAML Inventory、明文凭据、`known_hosts=None` 产品路径和旧 `machine_scope` 采用一次性不兼容迁移，不建立双运行时。Phase 10 可以从桌面生命周期、安全资产和隔离 fixture 开工；生产服务器接入仍需完成后的独立发布评审。
 
 ## 10. Phase 5 完成验收与后续边界
 

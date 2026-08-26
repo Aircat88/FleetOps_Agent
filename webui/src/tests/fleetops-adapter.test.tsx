@@ -50,7 +50,6 @@ function session(overrides: Partial<FleetOpsSession> = {}): FleetOpsSession {
     mode: "approval_required",
     revision: 2,
     workspace_root: "D:/workspace",
-    machine_scope: [],
     scope_revision: 1,
     created_at: NOW,
     updated_at: NOW,
@@ -119,15 +118,14 @@ describe("FleetOps browser adapter", () => {
         capabilities: {
           attachments: false, model_selection: false, voice_transcription: false,
           file_preview: false, fork: false, slash_commands: true, guidance_queue: false,
-          workspace: true, machine_scope: true, approval: true, user_input: true,
+          workspace: true, server_scope: true, approval: true, user_input: true,
         },
       });
       if (path === "/api/sessions") return response({ sessions: [session()] });
       if (path === "/api/projects") return response({ projects: [] });
       if (path === "/api/workspaces") return response({
         default_workspace_root: "D:/workspace",
-        machines: [],
-        controls: { workspace: true, machine_scope: true, mode: true },
+        controls: { workspace: true, server_scope: true, mode: true },
       });
       if (path === "/api/settings") return response({
         environment_id: "demo",

@@ -34,7 +34,7 @@ from fleetops.tools.core.types import (
 TOOL_NAME = "linux_execute_readonly_commands"
 TOOL_DESCRIPTION = (
     "Execute model-generated, read-only diagnostic commands on exact trusted host target "
-    "IDs already obtained from fleetops_get_environment_context. Supply a structured "
+    "IDs present in the current Run's trusted remote-scope context. Supply a structured "
     "commands plan whose commands use argv arrays, never shell strings; commands may differ "
     "by target. The Tool validates every target and command, executes through governed SSH, "
     "and returns exit status, stdout, stderr and duration for the next reasoning step. Shell "
@@ -44,7 +44,7 @@ TOOL_DESCRIPTION = (
     "never wrap commands in sh or bash. Shell operators, interpreters, privilege escalation, "
     "file writes, process or service control, "
     "package management, external network access and secret paths are forbidden. If exact "
-    "target IDs are unknown, call fleetops_get_environment_context first. Wait for this Tool "
+    "target IDs are not present in the trusted scope, do not guess or request arbitrary hosts. Wait for this Tool "
     "result to enter history before deciding whether to investigate further or answer."
 )
 

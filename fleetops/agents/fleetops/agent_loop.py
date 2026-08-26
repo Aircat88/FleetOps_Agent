@@ -535,14 +535,17 @@ class AgentLoop:
                 and __import__("pathlib").Path(state.workspace_root, ".git").exists()
             ),
             "session_mode": session.mode.value if session else "ephemeral",
-            "machine_scope": list(session.machine_scope) if session else [],
-            "scope_revision": session.scope_revision if session else 1,
+            "remote_scope": (
+                context.remote_scope.as_dict() if context.remote_scope else {
+                    "revision": 1, "machine_ids": [], "machines": [],
+                }
+            ),
             "config_revision": session.config_revision if session else 1,
             "current_date": datetime.now().astimezone().date().isoformat(),
             "timezone": str(datetime.now().astimezone().tzinfo),
         }
         return "<trusted_environment>\n" + "\n".join(
-            f"{key}: {json.dumps(value, ensure_ascii=False) if isinstance(value, (list, bool)) else value}"
+            f"{key}: {json.dumps(value, ensure_ascii=False) if isinstance(value, (list, bool, dict)) else value}"
             for key, value in values.items()
         ) + "\n</trusted_environment>"
 
@@ -625,8 +628,10 @@ class AgentLoop:
                 {
                     "mode": session.mode.value,
                     "workspace_root": session.workspace_root,
-                    "machine_scope": list(session.machine_scope),
-                    "scope_revision": session.scope_revision,
+                    "remote_scope": (
+                        context.remote_scope.as_dict()
+                        if context.remote_scope else {"revision": 1, "machine_ids": []}
+                    ),
                     "config_revision": session.config_revision,
                 },
                 ensure_ascii=False, sort_keys=True, separators=(",", ":"),

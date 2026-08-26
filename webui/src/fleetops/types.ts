@@ -1,4 +1,4 @@
-export type SessionStatus = "open" | "running" | "closed" | "expired" | "failed";
+export type SessionStatus = "open" | "running" | "closed" | "expired" | "failed" | "historical";
 
 export interface SessionUsage {
   total_runs: number;
@@ -25,7 +25,6 @@ export interface FleetOpsSession {
   mode: "approval_required" | "full_auto";
   revision: number;
   workspace_root: string;
-  machine_scope: string[];
   scope_revision: number;
   created_at: string;
   updated_at: string;
@@ -147,7 +146,7 @@ export interface FleetOpsCapabilities {
   slash_commands: boolean;
   guidance_queue: boolean;
   workspace: boolean;
-  machine_scope: boolean;
+  server_scope?: boolean;
   approval: boolean;
   user_input: boolean;
 }
@@ -198,8 +197,76 @@ export interface FleetOpsCommand {
 
 export interface WorkspaceSnapshot {
   default_workspace_root: string;
-  machines: Array<{ id?: string; machine_id?: string; name?: string; [key: string]: unknown }>;
-  controls: { workspace: boolean; machine_scope: boolean; mode: boolean };
+  controls: { workspace: boolean; server_scope?: boolean; mode: boolean };
+}
+
+export type HostKeyStatus = "untrusted" | "trusted" | "mismatch";
+export type HostReachability = "unknown" | "checking" | "reachable" | "unreachable";
+
+export interface ManagedHost {
+  machine_id: string;
+  display_name: string;
+  address: string;
+  port: number;
+  username: string;
+  working_directory: string;
+  role: string | null;
+  labels: string[];
+  connect_timeout_seconds: number;
+  command_timeout_seconds: number;
+  status: "active" | "archived";
+  revision: number;
+  credential_configured: boolean;
+  host_key_status: HostKeyStatus;
+  reachability: HostReachability;
+  last_checked_at: string | null;
+  safe_error_code: string | null;
+}
+
+export interface HostKeyFingerprint {
+  algorithm: string;
+  fingerprint: string;
+}
+
+export interface HostConnectionTestResult {
+  machine_id: string;
+  reachability: HostReachability;
+  checked_at: string;
+  latency_ms: number | null;
+  host_key_status: HostKeyStatus;
+  observed_host_key: HostKeyFingerprint | null;
+  safe_error_code: string | null;
+}
+
+export interface ServerGroup {
+  group_id: string;
+  display_name: string;
+  member_count: number;
+  project_reference_count: number;
+  revision: number;
+  updated_at: string;
+}
+
+export interface ServerGroupDetail extends ServerGroup {
+  machine_ids: string[];
+}
+
+export interface RemoteScopeMachine {
+  machine_id: string;
+  display_name: string;
+  role: string | null;
+  labels: string[];
+  group_names: string[];
+  host_key_status: HostKeyStatus;
+  reachability: HostReachability;
+}
+
+export interface ServerScopeSnapshot {
+  revision: number;
+  source_project_scope_revision: number | null;
+  machine_ids: string[];
+  machines: RemoteScopeMachine[];
+  sources?: Array<{ kind: "host" | "group"; source_id: string; source_revision: number }>;
 }
 
 export interface SettingsSnapshot {
@@ -234,6 +301,7 @@ export interface SessionInfoSnapshot {
     tool_calls: number;
   } | null;
   pending_interaction_count: number;
+  server_scope?: ServerScopeSnapshot | null;
 }
 
 export interface RunSkillsSnapshot {

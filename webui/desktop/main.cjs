@@ -1,17 +1,23 @@
 const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+const childProcess = require("node:child_process");
+const http = require("node:http");
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 
-const developmentUrl = process.env.FLEETOPS_WEBUI_DEV_URL || "http://127.0.0.1:5173";
+const developmentUrl = process.env.FLEETOPS_WEBUI_DEV_URL;
 const userDataDir = process.env.FLEETOPS_ELECTRON_USER_DATA_DIR;
+const environmentId = process.env.FLEETOPS_ENVIRONMENT || "demo";
+const gatewayTimeoutMs = 20_000;
+let gatewayProcess = null;
+let gatewayUrl = null;
 
 if (userDataDir) app.setPath("userData", userDataDir);
 if (process.env.FLEETOPS_DISABLE_HARDWARE_ACCELERATION === "1") {
   app.disableHardwareAcceleration();
 }
 
-function createWindow() {
+function createWindow(url) {
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -27,7 +33,89 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
     },
   });
-  void window.loadURL(developmentUrl);
+  void window.loadURL(url);
+}
+
+function reserveLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close((error) => error ? reject(error) : resolve(port));
+    });
+  });
+}
+
+function gatewayPythonPath() {
+  if (process.env.FLEETOPS_PYTHON_PATH) return process.env.FLEETOPS_PYTHON_PATH;
+  if (app.isPackaged) return path.join(process.resourcesPath, "fleetops-python", "python.exe");
+  return path.resolve(__dirname, "..", "..", ".venv", "Scripts", "python.exe");
+}
+
+function gatewayStaticDir() {
+  if (process.env.FLEETOPS_WEBUI_STATIC_DIR) return process.env.FLEETOPS_WEBUI_STATIC_DIR;
+  if (app.isPackaged) return path.join(process.resourcesPath, "webui");
+  return path.resolve(__dirname, "..", "dist");
+}
+
+async function waitForGateway(url) {
+  const deadline = Date.now() + gatewayTimeoutMs;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${url}/health`, { cache: "no-store" });
+      if (response.ok && (await response.json()).status === "ok") return;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`local_gateway_unhealthy${lastError ? `: ${lastError.message}` : ""}`);
+}
+
+async function startGateway() {
+  const port = await reserveLoopbackPort();
+  const staticDir = gatewayStaticDir();
+  const python = gatewayPythonPath();
+  gatewayUrl = `http://127.0.0.1:${port}`;
+  gatewayProcess = childProcess.spawn(python, [
+    "-m", "fleetops.webui.gateway_main", "--environment", environmentId,
+    "--port", String(port), "--static-dir", staticDir,
+  ], {
+    windowsHide: true,
+    stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, FLEETOPS_APP_DATA_ROOT: path.join(app.getPath("userData"), "fleetops-data") },
+  });
+  let startupError = "";
+  gatewayProcess.stderr.on("data", (chunk) => { startupError = `${startupError}${String(chunk)}`.slice(-4000); });
+  gatewayProcess.once("exit", (code) => {
+    if (!gatewayProcess) return;
+    gatewayProcess = null;
+    if (!app.isQuitting) {
+      dialog.showErrorBox("FleetOps 本机服务已停止", startupError || `Gateway exited with code ${code ?? "unknown"}.`);
+    }
+  });
+  try {
+    await waitForGateway(gatewayUrl);
+  } catch (error) {
+    await stopGateway();
+    throw error;
+  }
+  return gatewayUrl;
+}
+
+async function stopGateway() {
+  const processToStop = gatewayProcess;
+  gatewayProcess = null;
+  if (!processToStop || processToStop.exitCode !== null) return;
+  processToStop.kill("SIGTERM");
+  await Promise.race([
+    new Promise((resolve) => processToStop.once("exit", resolve)),
+    new Promise((resolve) => setTimeout(resolve, 5_000)),
+  ]);
+  if (processToStop.exitCode === null) processToStop.kill("SIGKILL");
 }
 
 ipcMain.handle("fleetops:pick-folder", async (event) => {
@@ -85,13 +173,29 @@ ipcMain.handle("fleetops:pick-attachments", async (event, request = {}) => {
   }));
 });
 
-app.whenReady().then(() => {
-  createWindow();
+app.whenReady().then(async () => {
+  try {
+    const url = developmentUrl && !app.isPackaged ? developmentUrl : await startGateway();
+    createWindow(url);
+  } catch (error) {
+    dialog.showErrorBox("FleetOps 无法启动", error instanceof Error ? error.message : String(error));
+    app.quit();
+    return;
+  }
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0 && (developmentUrl || gatewayUrl)) {
+      createWindow(developmentUrl && !app.isPackaged ? developmentUrl : gatewayUrl);
+    }
   });
 });
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
+});
+
+app.on("before-quit", (event) => {
+  if (app.isQuitting) return;
+  event.preventDefault();
+  app.isQuitting = true;
+  void stopGateway().finally(() => app.quit());
 });

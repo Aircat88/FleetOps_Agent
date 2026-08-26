@@ -26,20 +26,31 @@ class FileCredentialStore:
         record = payload.get("credentials", {}).get(reference.ref)
         if not isinstance(record, dict) or record.get("version") != reference.version:
             raise KeyError("credential reference is missing or stale")
-        return ResolvedCredential(CredentialKind(record["kind"]), str(record["secret"]))
+        return ResolvedCredential(
+            CredentialKind(record["kind"]),
+            str(record["secret"]),
+            str(record["passphrase"]) if record.get("passphrase") else None,
+        )
 
-    async def put(self, ref: str, kind: CredentialKind, secret: str) -> CredentialRef:
+    async def put(
+        self, ref: str, kind: CredentialKind, secret: str, *, passphrase: str | None = None
+    ) -> CredentialRef:
         if not ref.strip() or not secret:
             raise ValueError("credential reference and secret must not be blank")
         async with self._lock:
-            return await asyncio.to_thread(self._put_sync, ref, kind, secret)
+            return await asyncio.to_thread(self._put_sync, ref, kind, secret, passphrase)
 
-    def _put_sync(self, ref: str, kind: CredentialKind, secret: str) -> CredentialRef:
+    def _put_sync(
+        self, ref: str, kind: CredentialKind, secret: str, passphrase: str | None
+    ) -> CredentialRef:
         payload = self._load()
         credentials = payload.setdefault("credentials", {})
         current = credentials.get(ref)
         version = int(current.get("version", 0)) + 1 if isinstance(current, dict) else 1
-        credentials[ref] = {"version": version, "kind": kind.value, "secret": secret}
+        credentials[ref] = {
+            "version": version, "kind": kind.value, "secret": secret,
+            "passphrase": passphrase,
+        }
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_name(f".{self.path.name}.{uuid4().hex}.tmp")
         try:
@@ -63,4 +74,3 @@ class FileCredentialStore:
         if payload.get("schema_version") != 1 or not isinstance(payload.get("credentials"), dict):
             raise ValueError("unsupported credential store schema")
         return payload
-

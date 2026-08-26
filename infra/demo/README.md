@@ -15,8 +15,8 @@ gateway-01 (Nginx :8080)
 
 The FleetOps controller remains on Windows and reaches SSH through loopback
 ports 2221-2224. No SSH or service port is exposed to the LAN. Containers are
-unprivileged, use key-only SSH, share one image, and are each limited to 256 MB,
-0.5 CPU, and 128 processes.
+unprivileged, use key-only SSH by default, share one image, and are each
+limited to 256 MB, 0.5 CPU, and 128 processes.
 
 The SSH identity remains the non-root `fleetops` user. The demo exposes two
 different, real service-management mechanisms so a model must inspect the host
@@ -59,6 +59,16 @@ From PowerShell in the repository root:
 
 ```powershell
 .\scripts\demo-init.ps1
+```
+
+For a local password-authentication exercise, pass the password only at
+initialization time. The initialization script sends it to the running local
+containers through standard input; it is not written to the repository,
+Compose configuration, or container environment. This weakens the demo's
+default key-only posture and must not be used for production hosts:
+
+```powershell
+.\scripts\demo-init.ps1 -SshPassword '<local-demo-password>'
 ```
 
 The script creates demo-only SSH material below `.fleetops/demo`, builds the
