@@ -11,6 +11,10 @@ import type {
   MemoryRecord,
   MemoryCandidate,
   MemoryProjectSettings,
+  KnowledgeDocument,
+  KnowledgeDocumentDetail,
+  KnowledgeHit,
+  KnowledgeImportJob,
   ManagedHost,
   HostConnectionTestResult,
   ServerGroup,
@@ -334,6 +338,45 @@ export class FleetOpsApi {
     const query = new URLSearchParams({ project_id: projectId });
     if (sessionId) query.set("session_id", sessionId);
     return this.get(`/api/memory-activity?${query}`);
+  }
+
+  async knowledgeDocuments(projectId: string, options: { status?: string; type?: string; query?: string; sessionId?: string } = {}): Promise<{ documents: KnowledgeDocument[]; counts: Record<string, number> }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (options.status) query.set("status", options.status);
+    if (options.type) query.set("type", options.type);
+    if (options.query) query.set("q", options.query);
+    if (options.sessionId) query.set("session_id", options.sessionId);
+    return this.get(`/api/knowledge/documents?${query}`);
+  }
+
+  knowledgeDocument(projectId: string, documentId: string, sessionId?: string): Promise<KnowledgeDocumentDetail> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/knowledge/documents/${encodeURIComponent(documentId)}?${query}`);
+  }
+
+  knowledgePreflight(projectId: string, attachmentIds: string[], replaceDocumentId?: string, sessionId?: string): Promise<{ files: Array<{ attachment_id: string; display_name: string; media_type: string; byte_count: number; source_sha256: string; parser_id: string; duplicate_document_id: string | null }> }> {
+    return this.get("/api/knowledge/imports/preflight", { method: "POST", body: JSON.stringify({ project_id: projectId, attachment_ids: attachmentIds, ...(replaceDocumentId ? { replace_document_id: replaceDocumentId } : {}), ...(sessionId ? { session_id: sessionId } : {}) }) });
+  }
+
+  knowledgeImport(projectId: string, attachmentIds: string[], options: { title?: string; replaceDocumentId?: string; sessionId?: string } = {}): Promise<{ jobs: KnowledgeImportJob[] }> {
+    return this.get("/api/knowledge/imports", { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ project_id: projectId, attachment_ids: attachmentIds, ...(options.title ? { title: options.title } : {}), ...(options.replaceDocumentId ? { replace_document_id: options.replaceDocumentId } : {}), ...(options.sessionId ? { session_id: options.sessionId } : {}) }) });
+  }
+
+  knowledgeJob(projectId: string, jobId: string, sessionId?: string): Promise<{ job: KnowledgeImportJob }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/knowledge/import-jobs/${encodeURIComponent(jobId)}?${query}`);
+  }
+
+  knowledgeAction(projectId: string, documentId: string, action: "archive" | "restore" | "rebuild" | "purge", body: Record<string, unknown> = {}, sessionId?: string): Promise<{ job?: KnowledgeImportJob; archived?: boolean; purged?: boolean }> {
+    const query = new URLSearchParams({ project_id: projectId });
+    if (sessionId) query.set("session_id", sessionId);
+    return this.get(`/api/knowledge/documents/${encodeURIComponent(documentId)}/${action}?${query}`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(body) });
+  }
+
+  knowledgeRetrievalTest(projectId: string, query: string, sessionId?: string): Promise<{ results: KnowledgeHit[]; semantic_unavailable: boolean }> {
+    return this.get("/api/knowledge/retrieval-tests", { method: "POST", body: JSON.stringify({ project_id: projectId, query, ...(sessionId ? { session_id: sessionId } : {}) }) });
   }
 
   sessionInfo(sessionId: string): Promise<SessionInfoSnapshot> {

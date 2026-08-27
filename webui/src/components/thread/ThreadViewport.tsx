@@ -20,7 +20,6 @@ import { Button } from "@/components/ui/button";
 import {
   findPromptElement,
   jumpToPrompt,
-  promptTop,
 } from "@/components/thread/promptNavigation";
 import { cn } from "@/lib/utils";
 import type { CliAppInfo, McpPresetInfo, SlashCommand, UIMessage } from "@/lib/types";
@@ -135,6 +134,7 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
   onForkFromMessage,
 }, ref) {
   const { t } = useTranslation();
+  const viewportRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
@@ -143,7 +143,6 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
   const pendingConversationScrollRef = useRef(true);
   const pendingPromptJumpRef = useRef<string | null>(null);
   const scrollFrameIdsRef = useRef<number[]>([]);
-  const programmaticPromptScrollTopRef = useRef<number | null>(null);
   const handledLatestPromptSignalRef = useRef(0);
   const activeTurnPromptRef = useRef<string | null>(null);
   const restoreScrollAfterPrependRef =
@@ -185,10 +184,6 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
     scrollFrameIdsRef.current = [];
   }, []);
 
-  const markProgrammaticPromptScroll = useCallback((top: number) => {
-    programmaticPromptScrollTopRef.current = top;
-  }, []);
-
   const scrollToBottomNow = useCallback((smooth = false) => {
     const el = scrollRef.current;
     const marker = bottomRef.current;
@@ -211,29 +206,6 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
     userReadingHistoryRef.current = false;
     setAtBottom(true);
   }, []);
-
-  const scrollToPromptTopNow = useCallback((promptId: string) => {
-    const el = scrollRef.current;
-    if (!el) return false;
-    const target = findPromptElement(el, promptId);
-    if (!target) return false;
-    const top = Math.max(0, promptTop(el, target) - 16);
-    markProgrammaticPromptScroll(top);
-    try {
-      el.scrollTo?.({ top, behavior: "auto" });
-      el.scrollTop = top;
-    } catch {
-      try {
-        el.scrollTop = top;
-      } catch {
-        // Test DOMs can expose read-only scrollTop; browsers keep this writable.
-      }
-    }
-    const near = el.scrollHeight - top - el.clientHeight < NEAR_BOTTOM_PX;
-    userReadingHistoryRef.current = false;
-    setAtBottom(near);
-    return true;
-  }, [markProgrammaticPromptScroll]);
 
   const scrollToBottom = useCallback(
     (smooth = false, frames = 1, options?: { force?: boolean }) => {
@@ -326,17 +298,19 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
 
   useLayoutEffect(() => {
     const updateKeyboardInset = () => {
-      const scrollEl = scrollRef.current;
-      const next = readSoftKeyboardInsetBottom(scrollEl);
+      const next = readSoftKeyboardInsetBottom(viewportRef.current);
       const active = document.activeElement;
       const composerFocused =
-        hasMessages && isKeyboardEditableElement(active) && Boolean(scrollEl?.contains(active));
+        hasMessages && isKeyboardEditableElement(active) && Boolean(viewportRef.current?.contains(active));
       setKeyboardInsetBottom((current) =>
         Math.abs(current - next) < 1 ? current : next,
       );
-      if (composerFocused) {
+      if (composerFocused && next > 0) {
         userReadingHistoryRef.current = false;
         scrollToBottom(false, KEYBOARD_SCROLL_FRAMES, { force: true });
+      } else if (composerFocused) {
+        userReadingHistoryRef.current = false;
+        scrollToBottom(false, 1, { force: true });
       }
     };
     updateKeyboardInset();
@@ -362,7 +336,7 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
       return;
     }
     if (userReadingHistoryRef.current) return;
-    scrollToBottom(false, 4);
+    scrollToBottom(false, 1);
   }, [keyboardInsetBottom, scrollToBottom]);
 
   useEffect(() => {
@@ -371,19 +345,19 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
 
     const onComposerFocus = () => {
       const active = document.activeElement;
-      if (!hasMessages || !isKeyboardEditableElement(active) || !scrollEl.contains(active)) return;
+      if (!hasMessages || !isKeyboardEditableElement(active) || !viewportRef.current?.contains(active)) return;
       userReadingHistoryRef.current = false;
-      scrollToBottom(false, KEYBOARD_SCROLL_FRAMES, { force: true });
+      scrollToBottom(false, keyboardInsetBottom > 0 ? KEYBOARD_SCROLL_FRAMES : 1, { force: true });
     };
 
     document.addEventListener("focusin", onComposerFocus);
     return () => document.removeEventListener("focusin", onComposerFocus);
-  }, [hasMessages, scrollToBottom]);
+  }, [hasMessages, keyboardInsetBottom, scrollToBottom]);
 
   useEffect(() => {
     if (scrollToBottomSignal <= 0) return;
     userReadingHistoryRef.current = false;
-    scrollToBottom(false, 8);
+    scrollToBottom(false, 1);
   }, [scrollToBottomSignal, scrollToBottom]);
 
   useLayoutEffect(() => {
@@ -392,13 +366,15 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
     if (!latest || latest.role !== "user") return;
     handledLatestPromptSignalRef.current = scrollToLatestUserPromptSignal;
     cancelScheduledBottomScroll();
-    activeTurnPromptRef.current = latest.id;
-    if (!scrollToPromptTopNow(latest.id)) activeTurnPromptRef.current = null;
+    // A new prompt must remain above the dock while the composer moves down.
+    // Pinning it to the viewport top could hide it behind the composer until output arrived.
+    activeTurnPromptRef.current = null;
+    scrollToBottom(false, 1, { force: true });
   }, [
     cancelScheduledBottomScroll,
     messages,
     scrollToLatestUserPromptSignal,
-    scrollToPromptTopNow,
+    scrollToBottom,
   ]);
 
   useLayoutEffect(() => {
@@ -412,19 +388,9 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
   }, [conversationKey]);
 
   useLayoutEffect(() => {
-    const promptId = activeTurnPromptRef.current;
-    if (!promptId || userReadingHistoryRef.current) return;
-    const promptIndex = messages.findIndex((message) => message.id === promptId);
-    if (promptIndex < 0) {
-      activeTurnPromptRef.current = null;
-      return;
-    }
-    const hasAgentOutput = messages
-      .slice(promptIndex + 1)
-      .some((message) => message.role !== "user");
-    if (!hasAgentOutput) return;
-    scrollToBottom(false, isStreaming ? 3 : 1);
-  }, [isStreaming, messages, scrollToBottom]);
+    if (!hasMessages || userReadingHistoryRef.current) return;
+    scrollToBottom(false, 1);
+  }, [hasMessages, isStreaming, messages, scrollToBottom]);
 
   useLayoutEffect(() => {
     const pending = restoreScrollAfterPrependRef.current;
@@ -458,10 +424,10 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
     if (!pendingConversationScrollRef.current) return;
     if (!conversationKey) {
       pendingConversationScrollRef.current = false;
-      scrollToBottom(false, 4);
+      scrollToBottom(false, 1);
       return;
     }
-    scrollToBottom(false, 8);
+    scrollToBottom(false, 1);
     if (!hasMessages) return;
     pendingConversationScrollRef.current = false;
   }, [conversationKey, hasMessages, messages, scrollToBottom]);
@@ -472,10 +438,8 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
 
   useLayoutEffect(() => {
     if (!hasMessages || userReadingHistoryRef.current) return;
-    const promptId = activeTurnPromptRef.current;
-    if (promptId && scrollToPromptTopNow(promptId)) return;
-    scrollToBottom(false, 2);
-  }, [composerDockHeight, hasMessages, scrollToBottom, scrollToPromptTopNow]);
+    scrollToBottom(false, 1);
+  }, [composerDockHeight, hasMessages, scrollToBottom]);
 
   useEffect(() => cancelScheduledBottomScroll, [cancelScheduledBottomScroll]);
 
@@ -494,16 +458,7 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
     const onScroll = (allowHistoryLoad = true) => {
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
       const near = distance < NEAR_BOTTOM_PX;
-      const programmaticPromptTop = programmaticPromptScrollTopRef.current;
-      const programmatic =
-        programmaticPromptTop !== null && Math.abs(el.scrollTop - programmaticPromptTop) < 2;
       setAtBottom(near);
-      if (programmatic) {
-        programmaticPromptScrollTopRef.current = null;
-        if (near) userReadingHistoryRef.current = false;
-        return;
-      }
-      programmaticPromptScrollTopRef.current = null;
       userReadingHistoryRef.current = !near;
       if (!near) activeTurnPromptRef.current = null;
       if (allowHistoryLoad && !near) maybeLoadEarlierFromScroll();
@@ -516,7 +471,7 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
   }, [maybeLoadEarlierFromScroll]);
 
   return (
-    <div className="thread-viewport relative flex min-h-0 flex-1 overflow-hidden">
+    <div ref={viewportRef} className="thread-viewport relative flex min-h-0 flex-1 overflow-hidden">
       <div
         ref={scrollRef}
         className={cn(
@@ -528,8 +483,15 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
         )}
         style={scrollViewportStyle}
       >
-        {hasMessages ? (
-          <div ref={contentRef} className="mx-auto flex min-h-full w-full max-w-[64rem] flex-col">
+        <div
+          ref={contentRef}
+          className={cn(
+            "mx-auto flex min-h-full w-full flex-col",
+            hasMessages ? "max-w-[64rem]" : "max-w-[72rem]",
+          )}
+          style={hasMessages ? { paddingBottom: Math.max(composerDockHeight, 144) + 16 } : undefined}
+        >
+          {hasMessages ? (
             <div
               data-testid="thread-message-region"
               className="flex min-h-0 flex-1 flex-col justify-start px-3 pb-4 pt-4 sm:px-4"
@@ -549,42 +511,33 @@ export const ThreadViewport = forwardRef<ThreadViewportHandle, ThreadViewportPro
                 />
               </div>
             </div>
+          ) : <div className="min-h-full flex-1" />}
+          <div ref={bottomRef} aria-hidden className="h-px" />
+        </div>
+      </div>
 
-            <div
-              ref={composerDockRef}
-              data-testid="thread-composer-dock"
-              className="sticky bottom-0 z-10 bg-background"
-            >
-              <div className="px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-4">
-                <MemoryCandidateStack
-                  candidates={memoryCandidates}
-                  onDecision={onMemoryCandidateDecision}
-                  onUpdate={onMemoryCandidateUpdate}
-                />
-                {composer}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div ref={contentRef} className="mx-auto flex min-h-full w-full max-w-[72rem] flex-col px-3 sm:px-4">
-            <div className="flex w-full flex-1 items-center justify-center py-6 sm:py-12">
-              <div className="relative flex w-full max-w-[58rem] flex-col items-center gap-5 sm:block">
-                <div className="flex justify-center sm:absolute sm:inset-x-0 sm:bottom-[calc(100%+1.5rem)]">
-                  {emptyState}
-                </div>
-                <div className="w-full">
-                  <MemoryCandidateStack
-                    candidates={memoryCandidates}
-                    onDecision={onMemoryCandidateDecision}
-                    onUpdate={onMemoryCandidateUpdate}
-                  />
-                  {composer}
-                </div>
-              </div>
-            </div>
-          </div>
+      <div
+        ref={composerDockRef}
+        data-testid="thread-composer-dock"
+        className={cn(
+          "absolute inset-x-0 z-10 bg-background transition-[bottom,transform] duration-300 ease-out motion-reduce:transition-none",
+          hasMessages ? "bottom-0 translate-y-0" : "bottom-1/2 translate-y-1/2",
         )}
-        <div ref={bottomRef} aria-hidden className="h-px" />
+        style={keyboardInsetBottom > 0 ? { bottom: keyboardInsetBottom } : undefined}
+      >
+        {!hasMessages && emptyState ? (
+          <div className="absolute inset-x-0 bottom-[calc(100%+1.5rem)] flex justify-center px-3 sm:px-4">
+            {emptyState}
+          </div>
+        ) : null}
+        <div className="mx-auto w-full max-w-[58rem] px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-4">
+          <MemoryCandidateStack
+            candidates={memoryCandidates}
+            onDecision={onMemoryCandidateDecision}
+            onUpdate={onMemoryCandidateUpdate}
+          />
+          {composer}
+        </div>
       </div>
 
       <div

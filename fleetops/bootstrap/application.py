@@ -38,7 +38,7 @@ from fleetops.bootstrap.runtime import (
     new_run_context,
 )
 from fleetops.config.agent_tools import load_agent_tool_config
-from fleetops.config.application import EnvironmentProfile, FleetOpsSettings
+from fleetops.config.application import EnvironmentProfile, FleetOpsSettings, KnowledgeEmbeddingSettings
 from fleetops.config.application import SkillSettings
 from fleetops.config.search import SearchSettings
 from fleetops.config.lsp import LspSettings
@@ -77,6 +77,8 @@ from fleetops.plugins.catalog import PluginCatalog
 from fleetops.plugins.registry import PluginRegistry
 from fleetops.plugins.contracts import CoreServiceBinding
 from fleetops.plugins.memory.module import MEMORY_REVIEW_SOURCE, MEMORY_SELECTOR_LLM
+from fleetops.plugins.knowledge.module import KNOWLEDGE_AUDIT, KNOWLEDGE_EMBEDDING_SETTINGS, KNOWLEDGE_SOURCE
+from fleetops.infrastructure.knowledge.source_adapter import ManagedKnowledgeSource
 from fleetops.plugins.audit import AuditPluginLifecycleObserver
 from fleetops.config.plugins import load_plugin_settings
 from fleetops.application.services.project_service import ProjectService
@@ -298,6 +300,16 @@ def build_fleetops_application(
         ), CoreServiceBinding(
             MEMORY_REVIEW_SOURCE, SessionMemoryReviewSource(session_store),
             "fleetops.session.sqlite-review-source", "1.0.0",
+        ), CoreServiceBinding(
+            KNOWLEDGE_SOURCE,
+            ManagedKnowledgeSource(attachments, app_config.app_data_root / "plugins" / "knowledge"),
+            "fleetops.attachments.managed-knowledge-source", "1.0.0",
+        ), CoreServiceBinding(
+            KNOWLEDGE_EMBEDDING_SETTINGS, KnowledgeEmbeddingSettings(),
+            "fleetops.config.knowledge-embedding", "1.0.0",
+        ), CoreServiceBinding(
+            KNOWLEDGE_AUDIT, audit,
+            "fleetops.audit.jsonl", "1.0.0",
         ),),
         lifecycle_observer=AuditPluginLifecycleObserver(audit),
     )

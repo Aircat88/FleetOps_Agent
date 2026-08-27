@@ -222,7 +222,7 @@ describe("ThreadViewport", () => {
     expect(screen.getByTestId("thread-composer-dock")).not.toHaveClass("mt-auto");
   });
 
-  it("anchors the latest user prompt after sending instead of scrolling to the bottom", async () => {
+  it("keeps the latest user prompt above the composer after sending", async () => {
     const threaded: UIMessage[] = [
       { id: "u1", role: "user", content: "old question", createdAt: 1 },
       { id: "a1", role: "assistant", content: "old answer", createdAt: 2 },
@@ -245,12 +245,6 @@ describe("ThreadViewport", () => {
       scrollTop: { configurable: true, writable: true, value: 700 },
       scrollTo: { configurable: true, value: scrollTo },
     });
-    const prompt = container.querySelector<HTMLElement>('[data-user-prompt-id="u2"]');
-    expect(prompt).not.toBeNull();
-    Object.defineProperty(prompt, "offsetTop", {
-      configurable: true,
-      value: 420,
-    });
     scrollTo.mockClear();
 
     await act(async () => {
@@ -265,13 +259,13 @@ describe("ThreadViewport", () => {
     });
 
     expect(scrollTo).toHaveBeenCalledWith({
-      top: 404,
+      top: 700,
       behavior: "auto",
     });
     expect(screen.getByTestId("thread-message-region")).toHaveClass("justify-start");
   });
 
-  it("keeps following active agent output after anchoring the sent prompt", async () => {
+  it("keeps following active agent output after showing the sent prompt", async () => {
     const threaded: UIMessage[] = [
       { id: "u1", role: "user", content: "old question", createdAt: 1 },
       { id: "a1", role: "assistant", content: "old answer", createdAt: 2 },
@@ -300,13 +294,6 @@ describe("ThreadViewport", () => {
       scrollTop: { configurable: true, writable: true, value: 700 },
       scrollTo: { configurable: true, value: scrollTo },
     });
-    const prompt = container.querySelector<HTMLElement>('[data-user-prompt-id="u2"]');
-    expect(prompt).not.toBeNull();
-    Object.defineProperty(prompt, "offsetTop", {
-      configurable: true,
-      value: 420,
-    });
-
     await act(async () => {
       rerender(
         <ThreadViewport
@@ -319,7 +306,7 @@ describe("ThreadViewport", () => {
     });
 
     expect(scrollTo).toHaveBeenCalledWith({
-      top: 404,
+      top: 700,
       behavior: "auto",
     });
 
@@ -380,13 +367,6 @@ describe("ThreadViewport", () => {
       scrollTop: { configurable: true, writable: true, value: 700 },
       scrollTo: { configurable: true, value: scrollTo },
     });
-    const prompt = container.querySelector<HTMLElement>('[data-user-prompt-id="u2"]');
-    expect(prompt).not.toBeNull();
-    Object.defineProperty(prompt, "offsetTop", {
-      configurable: true,
-      value: 420,
-    });
-
     await act(async () => {
       rerender(
         <ThreadViewport
@@ -423,6 +403,36 @@ describe("ThreadViewport", () => {
     });
 
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it("moves one composer dock from the empty center to the bottom", () => {
+    const { rerender } = render(
+      <ThreadViewport
+        messages={emptyMessages}
+        isStreaming={false}
+        composer={<div>composer</div>}
+        emptyState={<p>Start a conversation</p>}
+      />,
+    );
+
+    const dock = screen.getByTestId("thread-composer-dock");
+    expect(dock).toHaveClass("bottom-1/2");
+    expect(dock).toHaveClass("transition-[bottom,transform]");
+    expect(screen.getByText("Start a conversation")).toBeInTheDocument();
+
+    rerender(
+      <ThreadViewport
+        messages={messages}
+        isStreaming={true}
+        composer={<div>composer</div>}
+        emptyState={<p>Start a conversation</p>}
+        scrollToLatestUserPromptSignal={1}
+      />,
+    );
+
+    expect(screen.getByTestId("thread-composer-dock")).toBe(dock);
+    expect(dock).toHaveClass("bottom-0");
+    expect(screen.getByText("hello")).toBeInTheDocument();
   });
 
   it("keeps the scroll-to-bottom button above a growing composer", () => {
@@ -481,7 +491,7 @@ describe("ThreadViewport", () => {
     }
   });
 
-  it("keeps the active prompt visible when the composer grows", async () => {
+  it("keeps the latest prompt above a growing composer", async () => {
     const resizeObserver = stubResizeObserver();
 
     try {
@@ -507,13 +517,6 @@ describe("ThreadViewport", () => {
         scrollTop: { configurable: true, writable: true, value: 700 },
         scrollTo: { configurable: true, value: scrollTo },
       });
-      const prompt = container.querySelector<HTMLElement>('[data-user-prompt-id="u2"]');
-      expect(prompt).not.toBeNull();
-      Object.defineProperty(prompt, "offsetTop", {
-        configurable: true,
-        value: 420,
-      });
-
       await act(async () => {
         rerender(
           <ThreadViewport
@@ -550,10 +553,13 @@ describe("ThreadViewport", () => {
 
       await waitFor(() =>
         expect(scrollTo).toHaveBeenCalledWith({
-          top: 404,
+          top: 700,
           behavior: "auto",
         }),
       );
+      expect(screen.getByTestId("thread-message-region").parentElement).toHaveStyle({
+        paddingBottom: "256px",
+      });
     } finally {
       resizeObserver.restore();
     }
@@ -587,12 +593,14 @@ describe("ThreadViewport", () => {
       });
 
       await waitFor(() => expect(scroller).toHaveStyle({ bottom: "320px" }));
+      expect(screen.getByTestId("thread-composer-dock")).toHaveStyle({ bottom: "320px" });
       expect(screen.queryByRole("button", { name: "Scroll to bottom" })).not.toBeInTheDocument();
 
       act(() => {
         visualViewport.viewport.dispatchEvent(new Event("resize"));
       });
       expect(scroller).toHaveStyle({ bottom: "320px" });
+      expect(screen.getByTestId("thread-composer-dock")).toHaveStyle({ bottom: "320px" });
     } finally {
       visualViewport.restore();
     }

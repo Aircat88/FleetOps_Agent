@@ -1,10 +1,14 @@
-"""Mandatory append-only Tool audit contract."""
+"""Mandatory append-only audit contract."""
 
 from datetime import datetime, timedelta
 from enum import StrEnum
+import re
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+_SAFE_AUDIT_ERROR_CODE = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
 
 
 class AuditEvent(StrEnum):
@@ -224,6 +228,63 @@ class PluginLifecycleAuditRecord(BaseModel):
         return value
 
 
+class KnowledgeAuditRecord(BaseModel):
+    """Sanitized operational evidence for project Knowledge processing."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event: Literal[
+        "knowledge_import_completed",
+        "knowledge_import_degraded",
+        "knowledge_import_failed",
+        "knowledge_projection_completed",
+        "knowledge_projection_failed",
+        "knowledge_search_completed",
+        "knowledge_search_failed",
+    ]
+    occurred_at: datetime
+    project_id: str = Field(min_length=1)
+    status: str = Field(min_length=1, max_length=32)
+    stage: str | None = Field(default=None, max_length=64)
+    job_id: str | None = Field(default=None, max_length=128)
+    document_id: str | None = Field(default=None, max_length=128)
+    version_id: str | None = Field(default=None, max_length=128)
+    generation_id: str | None = Field(default=None, max_length=128)
+    duration_ms: int = Field(ge=0)
+    source_byte_count: int | None = Field(default=None, ge=0)
+    extracted_character_count: int | None = Field(default=None, ge=0)
+    token_count: int | None = Field(default=None, ge=0)
+    chunk_count: int | None = Field(default=None, ge=0)
+    embedding_cache_hits: int | None = Field(default=None, ge=0)
+    embedding_cache_misses: int | None = Field(default=None, ge=0)
+    result_document_ids: tuple[str, ...] = Field(default=(), max_length=5)
+    semantic_unavailable: bool | None = None
+    error_code: str | None = Field(default=None, max_length=128)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_aware_time(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise ValueError("audit timestamp must be UTC aware")
+        return value
+
+    @field_validator("result_document_ids")
+    @classmethod
+    def require_result_document_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not item.strip() for item in value):
+            raise ValueError("knowledge audit result document IDs must not be blank")
+        return value
+
+    @field_validator("error_code", mode="before")
+    @classmethod
+    def sanitize_error_code(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str) and _SAFE_AUDIT_ERROR_CODE.fullmatch(value):
+            return value
+        return "knowledge_processing_failed"
+
+
 class AuditPort(Protocol):
     async def append(
         self,
@@ -233,5 +294,6 @@ class AuditPort(Protocol):
         | SessionLifecycleAuditRecord
         | ControlledExecutionAuditRecord
         | LocalProcessAuditRecord
-        | PluginLifecycleAuditRecord,
+        | PluginLifecycleAuditRecord
+        | KnowledgeAuditRecord,
     ) -> None: ...

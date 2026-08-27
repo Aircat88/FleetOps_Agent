@@ -79,6 +79,11 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
     reason: "A confirmed project decision.",
     sources: [{ source_kind: "session_message", citation: "message-1", available: true }],
   }];
+  const knowledgeDocument: Json = {
+    document_id: "kdoc-release", project_id: DEMO_PROJECT.project_id, title: "发布手册",
+    media_type: "text/markdown", status: "ready", active_version_id: "kver-release",
+    active_version: 1, chunk_count: 101, created_at: NOW, updated_at: NOW,
+  };
   const managedHosts: Json[] = [];
   const nodeA: Json = {
     machine_id: "srv-node-a", display_name: "Node A", role: "application",
@@ -277,6 +282,22 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
   });
   await page.route("**/api/memories**", async (route) => {
     await route.fulfill({ json: { memories } });
+  });
+  await page.route("**/api/knowledge/documents**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/kdoc-release")) {
+      await route.fulfill({ json: {
+        document: knowledgeDocument,
+        versions: [{ version_id: "kver-release", version_no: 1, state: "active", parser_id: "markdown", parser_version: "1", chunk_profile_id: "kcp_512_64", embedding_profile_id: "kep_test", created_at: NOW }],
+        chunks: [{ chunk_id: "kch-release", citation_id: "kc_release_citation_123456", ordinal: 0, location: "发布 / 回滚", text: "发布前必须完成回滚检查。" }],
+        generation: { generation_id: "kgen-release", state: "active", chunk_count: 101, dimension: 1536 },
+      } });
+      return;
+    }
+    await route.fulfill({ json: { documents: [knowledgeDocument], counts: { ready: 1, processing: 0, degraded: 0, failed: 0, archived: 0 }, next_cursor: null } });
+  });
+  await page.route("**/api/knowledge/retrieval-tests", async (route) => {
+    await route.fulfill({ json: { semantic_unavailable: false, results: [{ citation_id: "kc_release_citation_123456", citation: "[知识库：发布手册 v1 · 发布 / 回滚]", title: "发布手册", version: 1, location: "发布 / 回滚", snippet: "发布前必须完成回滚检查。", match_reasons: ["keyword", "semantic"], score: 1 }] } });
   });
   await page.route("**/api/sessions/*/webui-thread*", async (route) => {
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
@@ -608,6 +629,23 @@ test("uses the FleetOps settings shell and mobile sheet", async ({ page }) => {
   await page.getByRole("button", { name: "Toggle sidebar" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await expect(page.getByRole("dialog").getByRole("navigation", { name: "Sidebar navigation" })).toBeVisible();
+});
+
+test("shows project knowledge details and retrieval evidence", async ({ page }) => {
+  await openApp(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Knowledge" }).click();
+  await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible();
+  const documentButton = page.getByRole("button", { name: "发布手册", exact: true }).first();
+  await expect(documentButton).toBeVisible();
+  await expect(page.getByText("101", { exact: true }).first()).toBeVisible();
+
+  await documentButton.click();
+  await expect(page.getByText("发布 / 回滚 · kc_release_citation_123456")).toBeVisible();
+  await page.getByLabel("知识库检索测试").fill("发布前检查");
+  await page.getByRole("button", { name: "执行检索测试" }).click();
+  await expect(page.getByText("[知识库：发布手册 v1 · 发布 / 回滚]")).toBeVisible();
+  await expect(page.getByText("keyword + semantic")).toBeVisible();
 });
 
 test("registers a managed server through the settings work surface", async ({ page }) => {

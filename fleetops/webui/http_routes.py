@@ -17,7 +17,9 @@ from fleetops.infrastructure.attachments.service import AttachmentError
 from fleetops.webui.auth import bearer_token, is_local_origin
 from fleetops.webui.projections import session_display_payload, thread_payload
 from fleetops.plugins.memory.module import MEMORY_SERVICE
+from fleetops.plugins.knowledge.module import KNOWLEDGE_SERVICE
 from fleetops.application.services.memory_service import MemoryServiceError
+from fleetops.application.services.knowledge_service import KnowledgeServiceError
 from fleetops.domain.memory import MemoryCandidateStatus, MemoryScope
 from fleetops.application.managed_host_contracts import (
     HostGroupCreateRequest,
@@ -86,6 +88,11 @@ def _memory_error(exc: MemoryServiceError) -> JSONResponse:
     return _json({"error": {"code": exc.code, "message": exc.safe_message}}, status)
 
 
+def _knowledge_error(exc: KnowledgeServiceError) -> JSONResponse:
+    status = 404 if exc.code == "knowledge_not_found" else 403 if exc.code in {"knowledge_disabled", "knowledge_scope_denied"} else 409 if exc.code in {"knowledge_duplicate", "knowledge_purge_denied", "knowledge_purge_confirmation"} else 422 if exc.code in {"invalid_request", "knowledge_replace_count_invalid", "knowledge_capacity_exceeded", "knowledge_type_unsupported", "knowledge_file_too_large"} else 503
+    return _json({"error": {"code": exc.code, "message": exc.safe_message}}, status)
+
+
 def _managed_host_error(exc: ManagedHostServiceError) -> JSONResponse:
     status = 404 if exc.code is Phase10ApiErrorCode.HOST_NOT_FOUND else 409
     if exc.code in {
@@ -115,6 +122,16 @@ def _memory_service(request: Request):
         return None
 
 
+def _knowledge_service(request: Request):
+    registry = request.app.state.gateway.application.plugin_registry
+    if registry is None:
+        return None
+    try:
+        return registry.require(KNOWLEDGE_SERVICE)
+    except KeyError:
+        return None
+
+
 async def _memory_access(request: Request):
     project_id = str(request.query_params.get("project_id") or "")
     session_id = str(request.query_params.get("session_id") or "webui-memory")
@@ -138,6 +155,21 @@ async def _memory_access_for_project(
         )
     except ProjectServiceError as exc:
         raise MemoryServiceError(exc.code, exc.safe_message) from exc
+
+
+async def _knowledge_access_for_project(request: Request, project_id: str, session_id: str = "webui-knowledge"):
+    if not project_id:
+        raise KnowledgeServiceError("knowledge_scope_denied", "An active project is required.")
+    application = request.app.state.gateway.application
+    if application.projects is None:
+        raise KnowledgeServiceError("knowledge_scope_denied", "An active project is required.")
+    try:
+        return await application.projects.access_context(
+            project_id=project_id, actor_id=request.app.state.gateway.actor_id,
+            session_id=session_id, environment_id=request.app.state.gateway.environment_id,
+        )
+    except ProjectServiceError as exc:
+        raise KnowledgeServiceError(exc.code, exc.safe_message) from exc
 
 
 async def _memory_access_for_candidate(request: Request, service, candidate_id: str):
@@ -588,6 +620,193 @@ async def memory_activity(request: Request) -> JSONResponse:
         } for item in values]})
     except MemoryServiceError as exc:
         return _memory_error(exc)
+
+
+def _knowledge_document_payload(item, *, chunks: int | None = None, active_version: int | None = None) -> dict[str, object]:
+    return {
+        "document_id": item.document_id, "project_id": item.project_id, "title": item.title,
+        "media_type": item.media_type, "status": item.status.value,
+        "active_version_id": item.active_version_id,
+        "created_at": item.created_at.isoformat(), "updated_at": item.updated_at.isoformat(),
+        "chunk_count": chunks,
+        "active_version": active_version,
+        "error_code": item.last_error_code,
+    }
+
+
+def _knowledge_job_payload(item) -> dict[str, object]:
+    return {
+        "job_id": item.job_id, "project_id": item.project_id, "document_id": item.document_id,
+        "version_id": item.version_id, "stage": item.stage.value, "status": item.status.value,
+        "progress": item.progress, "attempts": item.attempts, "error_code": item.error_code,
+        "created_at": item.created_at.isoformat(), "updated_at": item.updated_at.isoformat(),
+    }
+
+
+async def knowledge_documents(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    try:
+        project_id = str(request.query_params.get("project_id") or "")
+        access = await _knowledge_access_for_project(request, project_id, str(request.query_params.get("session_id") or "webui-knowledge"))
+        values = await service.documents(access, status=request.query_params.get("status") or None, media_type=request.query_params.get("type") or None, query=str(request.query_params.get("q") or ""))
+        cursor = request.query_params.get("cursor")
+        offset = int(cursor) if cursor else 0
+        if offset < 0:
+            raise ValueError("cursor must not be negative")
+        page_size = 50
+        page_values = values[offset:offset + page_size]
+        next_cursor = str(offset + page_size) if offset + page_size < len(values) else None
+        all_values = await service.documents(access)
+        payload = []
+        counts = {"ready": 0, "processing": 0, "degraded": 0, "failed": 0, "archived": 0}
+        for item in all_values:
+            counts[item.status.value] = counts.get(item.status.value, 0) + 1
+        for item in page_values:
+            payload.append(_knowledge_document_payload(item, chunks=item.chunk_count, active_version=item.active_version_no))
+        return _json({"documents": payload, "counts": counts, "next_cursor": next_cursor})
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
+    except ValueError:
+        return _json({"error": {"code": "invalid_cursor", "message": "Knowledge document cursor is invalid."}}, 422)
+
+
+async def knowledge_import_preflight(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    try:
+        body = await request.json()
+        project_id = str(body.get("project_id") or "")
+        access = await _knowledge_access_for_project(request, project_id, str(body.get("session_id") or "webui-knowledge"))
+        values = await service.preflight(access, tuple(str(value) for value in body.get("attachment_ids", ())), replace_document_id=body.get("replace_document_id"))
+        return _json({"files": [{"attachment_id": item.attachment_id, "display_name": item.display_name, "media_type": item.media_type, "byte_count": item.byte_count, "source_sha256": item.source_sha256[:12], "parser_id": item.parser_id, "duplicate_document_id": item.duplicate_document_id} for item in values]})
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid knowledge import preflight."}}, 422)
+
+
+async def knowledge_imports(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    key = request.headers.get("idempotency-key")
+    if not key:
+        return _json({"error": {"code": "idempotency_required", "message": "Idempotency-Key is required."}}, 422)
+    try:
+        body = await request.json()
+        project_id = str(body.get("project_id") or "")
+        access = await _knowledge_access_for_project(request, project_id, str(body.get("session_id") or "webui-knowledge"))
+        attachment_ids = tuple(str(value) for value in body.get("attachment_ids", ()))
+        if not attachment_ids:
+            attachment_ids = (str(body.get("attachment_id") or ""),)
+        if not all(attachment_ids):
+            raise KnowledgeServiceError("invalid_request", "Choose at least one staged file.")
+        replacement = body.get("replace_document_id")
+        jobs = await service.create_imports(
+            access, attachment_ids=attachment_ids, title=str(body.get("title") or ""),
+            replace_document_id=str(replacement) if replacement else None, idempotency_key=key,
+        )
+        return _json({"jobs": [_knowledge_job_payload(item) for item in jobs]}, 202)
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid knowledge import."}}, 422)
+
+
+async def knowledge_import_job(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    try:
+        access = await _knowledge_access_for_project(request, str(request.query_params.get("project_id") or ""), str(request.query_params.get("session_id") or "webui-knowledge"))
+        item = await service.import_job(access, request.path_params["job_id"])
+        return _json({"job": _knowledge_job_payload(item)}) if item else _json({"error": {"code": "knowledge_not_found", "message": "Knowledge job was not found."}}, 404)
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
+
+
+async def knowledge_document(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    try:
+        access = await _knowledge_access_for_project(request, str(request.query_params.get("project_id") or ""), str(request.query_params.get("session_id") or "webui-knowledge"))
+        detail = await service.document_detail(access, request.path_params["document_id"])
+        if detail is None:
+            return _json({"error": {"code": "knowledge_not_found", "message": "Knowledge document was not found."}}, 404)
+        document, versions, chunks, generation = detail
+        return _json({"document": _knowledge_document_payload(document, chunks=document.chunk_count, active_version=document.active_version_no), "versions": [{"version_id": value.version_id, "version_no": value.version_no, "state": value.state.value, "parser_id": value.parser_id, "parser_version": value.parser_version, "chunk_profile_id": value.chunk_profile_id, "embedding_profile_id": value.embedding_profile_id, "created_at": value.created_at.isoformat()} for value in versions], "chunks": [{"chunk_id": value.chunk_id, "citation_id": value.citation_id, "ordinal": value.ordinal, "location": value.location_label, "text": value.text[:2000]} for value in chunks], "generation": {"generation_id": generation.generation_id, "state": generation.state.value, "chunk_count": generation.chunk_count, "dimension": generation.vector_dimension} if generation else None})
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
+
+
+async def knowledge_document_mutation(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    key = request.headers.get("idempotency-key")
+    if not key:
+        return _json({"error": {"code": "idempotency_required", "message": "Idempotency-Key is required."}}, 422)
+    try:
+        body = await request.json() if request.method == "POST" else {}
+        access = await _knowledge_access_for_project(request, str(request.query_params.get("project_id") or body.get("project_id") or ""), str(body.get("session_id") or request.query_params.get("session_id") or "webui-knowledge"))
+        action = request.path_params["action"]
+        document_id = request.path_params["document_id"]
+        operation = f"knowledge_{action}:{document_id}"
+        replay = await service.idempotency_response(access, operation=operation, key=key)
+        if replay is not None:
+            return _json(replay, 202 if "job" in replay else 200)
+        if action == "archive":
+            await service.archive(access, document_id)
+            response = {"archived": True}
+            await service.save_idempotency_response(access, operation=operation, key=key, response=response)
+            return _json(response)
+        if action == "restore":
+            response = {"job": _knowledge_job_payload(await service.restore(access, document_id, idempotency_key=key))}
+            await service.save_idempotency_response(access, operation=operation, key=key, response=response)
+            return _json(response, 202)
+        if action == "rebuild":
+            response = {"job": _knowledge_job_payload(await service.rebuild(access, document_id, idempotency_key=key))}
+            await service.save_idempotency_response(access, operation=operation, key=key, response=response)
+            return _json(response, 202)
+        if action == "purge":
+            await service.purge(access, document_id, confirmation=str(body.get("confirm_document_id") or ""))
+            response = {"purged": True}
+            await service.save_idempotency_response(access, operation=operation, key=key, response=response)
+            return _json(response)
+        return _json({"error": {"code": "invalid_request", "message": "Invalid knowledge operation."}}, 422)
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
+
+
+async def knowledge_retrieval_test(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    try:
+        body = await request.json()
+        access = await _knowledge_access_for_project(request, str(body.get("project_id") or ""), str(body.get("session_id") or "webui-knowledge"))
+        values, semantic_unavailable = await service.search(access, str(body.get("query") or ""), limit=min(int(body.get("limit") or 5), 5))
+        return _json({"results": [{"citation_id": value.citation_id, "citation": value.citation, "title": value.title, "version": value.version, "location": value.location, "snippet": value.snippet, "match_reasons": list(value.match_reasons), "score": value.score} for value in values], "semantic_unavailable": semantic_unavailable})
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
 
 
 async def health(_request: Request) -> JSONResponse:

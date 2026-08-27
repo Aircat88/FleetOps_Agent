@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { SkillsCatalogSettings } from "@/components/settings/SkillsCatalogSettings";
 import { MemoryCenter } from "@/components/settings/MemoryCenter";
+import { KnowledgeCenter } from "@/components/settings/KnowledgeCenter";
 import { ServerManagementSettings } from "@/components/settings/ServerManagementSettings";
 import type { FleetOpsApi } from "@/fleetops/api";
 import type { FleetOpsCapabilities, FleetOpsProject, FleetOpsSession, SettingsSnapshot } from "@/fleetops/types";
@@ -53,7 +54,7 @@ export function FleetOpsSettingsView({
     onSectionChange?.(next);
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(circle_at_50%_0%,hsl(var(--muted))_0%,hsl(var(--background))_42%)] lg:flex-row">
+    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${section === "knowledge" ? "bg-background" : "bg-[radial-gradient(circle_at_50%_0%,hsl(var(--muted))_0%,hsl(var(--background))_42%)]"} lg:flex-row`}>
       {showSidebar ? (
         <SettingsSidebar
           activeSection={section}
@@ -163,6 +164,9 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
   if (section === "memory") {
     return <MemoryCenter api={api} projectId={session?.project_id ?? null} sessionId={session?.session_id} projects={projects} onMutation={onMemoryMutated} />;
   }
+  if (section === "knowledge") {
+    return <KnowledgeCenter api={api} projectId={session?.project_id ?? null} sessionId={session?.session_id} projects={projects} />;
+  }
   const supported = section === "browser" ? false
     : section === "voice" ? capabilities.voice_transcription
       : section === "image" ? false
@@ -197,7 +201,7 @@ function sectionTitle(section: SettingsSectionKey): string {
   return {
     overview: "Overview", appearance: "Appearance", models: "Models", servers: "Servers", image: "Image",
     voice: "Voice", browser: "Web", channels: "Channels", apps: "Apps", memory: "Memory",
-    automations: "Automations", skills: "Skills", runtime: "System", advanced: "Security",
+    automations: "Automations", skills: "Skills", knowledge: "Knowledge", runtime: "System", advanced: "Security",
   }[section];
 }
 

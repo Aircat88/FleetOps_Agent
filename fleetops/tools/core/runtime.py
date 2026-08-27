@@ -271,6 +271,11 @@ class ToolRuntime:
         if len(intents) > 1 and any(
             isinstance(item, ValidatedCall)
             and not self._batch_call_is_read(item, preflights.get(item.intent.call_id))
+            and (
+                item.registration.definition.effect_mode is ToolEffectMode.DYNAMIC
+                or not item.registration.definition.read_only
+                or item.registration.definition.may_suspend
+            )
             for item in validated
         ):
             return tuple(
@@ -284,6 +289,27 @@ class ToolRuntime:
                     )
                 ) for item in intents]
             )
+
+        if len(intents) > 1 and any(
+            isinstance(item, ValidatedCall)
+            and not self._batch_call_is_read(item, preflights.get(item.intent.call_id))
+            for item in validated
+        ):
+            # Read-only tools can still own non-thread-safe local state. Preserve the
+            # model's call order for those tools instead of treating the batch as an
+            # effectful operation or racing their shared adapter state.
+            results = []
+            for intent, item in zip(intents, validated, strict=True):
+                results.append(
+                    await (
+                        self._early_failure(intent, context, item)
+                        if isinstance(item, ToolOutcome)
+                        else self._invoke_validated(
+                            item, context, preflight=preflights.get(item.intent.call_id)
+                        )
+                    )
+                )
+            return tuple(results)
 
         return tuple(await asyncio.gather(*(
             self._early_failure(intent, context, item)

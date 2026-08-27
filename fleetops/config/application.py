@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from fleetops.application.services.skill_service import SkillLimits
@@ -88,6 +88,30 @@ class AttachmentSettings(BaseSettings):
     staging_ttl_seconds: int = Field(default=24 * 60 * 60, gt=0)
     max_filename_chars: int = Field(default=255, gt=0, le=1024)
     chunk_bytes: int = Field(default=64 * 1024, gt=0, le=1024 * 1024)
+
+
+class KnowledgeEmbeddingSettings(BaseSettings):
+    """Provider credentials owned by the Knowledge plugin boundary."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="FLEETOPS_KNOWLEDGE_EMBEDDING_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    model: str = Field(default="text-embedding-ada-002", min_length=1, max_length=256)
+    base_url: str = Field(default="https://api.openai.com/v1", min_length=4, max_length=2048)
+    api_key: SecretStr = SecretStr("")
+    timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+    @field_validator("base_url")
+    @classmethod
+    def _embedding_root(cls, value: str) -> str:
+        clean = value.rstrip("/")
+        if not clean.endswith("/v1"):
+            raise ValueError("Knowledge embedding base_url must end with /v1")
+        return clean
 
 
 class SkillSettings(BaseSettings):

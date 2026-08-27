@@ -137,6 +137,7 @@ class SQLiteFTS5IndexProvider(RetrievalIndexPort):
             return
         conn = self._connect()
         try:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute("DELETE FROM retrieval_fts")
             for item in entries:
                 if item.namespace != self.namespace:
@@ -149,7 +150,11 @@ class SQLiteFTS5IndexProvider(RetrievalIndexPort):
                      metadata.get("scope", ""), metadata.get("project_id"),
                      metadata.get("actor_id"), json.dumps(metadata, sort_keys=True, ensure_ascii=False)),
                 )
+            conn.execute("INSERT INTO retrieval_fts(retrieval_fts) VALUES('integrity-check')")
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 

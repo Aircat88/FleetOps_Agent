@@ -1,0 +1,30 @@
+{"query":"蓝绿发布前要做什么","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"exact_term"}
+{"query":"上线前的回退检查","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"paraphrase"}
+{"query":"事故时第一步","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"cross_section"}
+{"query":"项目 B 的发布方式","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"exact_term"}
+{"query":"B 项目谁批准紧急变更","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"exact_term"}
+{"query":"不存在的加密轮换规则","project_id":"project-a","expected_document_ids":[],"expected_locations":[],"answerable":false,"category":"no_answer"}
+{"query":"没有记录的保留期限","project_id":"project-b","expected_document_ids":[],"expected_locations":[],"answerable":false,"category":"no_answer"}
+{"query":"blue green rollback","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"mixed_language"}
+{"query":"canary rollout","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"mixed_language"}
+{"query":"冻结改动","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"paraphrase"}
+{"query":"回滚","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"short_query"}
+{"query":"值班负责人","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"short_query"}
+{"query":"部署","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"ambiguous"}
+{"query":"部署","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"ambiguous"}
+{"query":"事故证据","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"cross_section"}
+{"query":"紧急发布批准","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"paraphrase"}
+{"query":"旧版本回滚要求","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"version_replacement"}
+{"query":"新版本发布策略","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"version_replacement"}
+{"query":"B 项目能蓝绿发布吗","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"distractor"}
+{"query":"A 项目能金丝雀发布吗","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"distractor"}
+{"query":"证据收集","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"exact_term"}
+{"query":"approve emergency change","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"mixed_language"}
+{"query":"不存在的灾备窗口","project_id":"project-a","expected_document_ids":[],"expected_locations":[],"answerable":false,"category":"no_answer"}
+{"query":"不存在的 API 配额","project_id":"project-b","expected_document_ids":[],"expected_locations":[],"answerable":false,"category":"no_answer"}
+{"query":"上线回退","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"paraphrase"}
+{"query":"B 发布准则","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"paraphrase"}
+{"query":"事故时暂停修改","project_id":"project-a","expected_document_ids":["operations-a"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"paraphrase"}
+{"query":"B 的应急授权","project_id":"project-b","expected_document_ids":["operations-b"],"expected_locations":["部署与事故处置"],"answerable":true,"category":"paraphrase"}
+{"query":"未定义的 VPN 账户","project_id":"project-a","expected_document_ids":[],"expected_locations":[],"answerable":false,"category":"no_answer"}
+{"query":"未定义的凭据轮换","project_id":"project-b","expected_document_ids":[],"expected_locations":[],"answerable":false,"category":"no_answer"}

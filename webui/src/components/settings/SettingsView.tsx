@@ -18,12 +18,13 @@ export type SettingsSectionKey =
   | "automations"
   | "skills"
   | "memory"
+  | "knowledge"
   | "runtime"
   | "advanced";
 
 const SECTIONS: Array<[SettingsSectionKey, string]> = [
   ["overview", "Overview"], ["appearance", "Appearance"], ["models", "Models"],
-  ["servers", "Servers"], ["skills", "Skills"], ["memory", "Memory"], ["runtime", "System"], ["advanced", "Security"],
+  ["servers", "Servers"], ["skills", "Skills"], ["memory", "Memory"], ["knowledge", "Knowledge"], ["runtime", "System"], ["advanced", "Security"],
 ];
 
 export function SettingsSidebar({

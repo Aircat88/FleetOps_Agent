@@ -98,11 +98,11 @@
     },
     {
       "fleetops_file": "webui/src/components/settings/SettingsView.tsx",
-      "fleetops_sha256": "BDA78F40BC80D1138CE073CA2807476040085A0BD7FC2ACAAF2C6C833B5C3DE4",
+      "fleetops_sha256": "0A9DB5C8D366983D6307DBD150239989B20139E1775ABC09C76A2B875CF5D5DE",
       "nanobot_source": "webui/src/components/settings/SettingsView.tsx",
       "nanobot_sha256": "AE410050297C2653D3BD620B492A79AEC49BA8159E5A5D5417AA3B350A022750",
       "classification": "fleetops-adapter",
-      "adaptation": "Keeps the upstream settings navigation and grouping primitives; adds the Servers destination without changing visual tokens.",
+      "adaptation": "Keeps the upstream settings navigation and grouping primitives; adds FleetOps Servers and Knowledge destinations without changing visual tokens.",
       "verification": ["webui/e2e/fleetops.spec.ts"]
     },
     {
@@ -134,11 +134,11 @@
     },
     {
       "fleetops_file": "webui/src/components/settings/FleetOpsSettingsView.tsx",
-      "fleetops_sha256": "40682518CD8C8EA20DA56BE585D3DC72A4349A4B073A63E6DCE71647DE9440C0",
+      "fleetops_sha256": "64260687FB187ED4391B3EC87968F7CE83A3456AF6770EE1EB5286BCB898E2E0",
       "nanobot_source": "webui/src/components/settings/SettingsView.tsx",
       "nanobot_sha256": "AE410050297C2653D3BD620B492A79AEC49BA8159E5A5D5417AA3B350A022750",
       "classification": "fleetops-adapter",
-      "adaptation": "Routes the upstream-style settings shell to the FleetOps server-management work surface while retaining the existing application-only facts.",
+      "adaptation": "Routes the upstream-style settings shell to FleetOps server-management and Knowledge work surfaces while retaining the existing application-only facts.",
       "verification": ["webui/src/tests/fleetops-app.test.tsx", "webui/e2e/fleetops.spec.ts"]
     },
     {

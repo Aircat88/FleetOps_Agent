@@ -5,3 +5,14 @@ plugins:
       enabled: true
       review_enabled: true
       recall_mode: hybrid
+  - plugin_id: knowledge
+    config:
+      enabled: true
+      chunk_size_tokens: 512
+      chunk_overlap_tokens: 64
+      embedding_batch_size: 32
+      lexical_candidates: 20
+      semantic_candidates: 20
+      final_results: 5
+      rrf_k: 60
+      max_active_chunks_per_project: 10000

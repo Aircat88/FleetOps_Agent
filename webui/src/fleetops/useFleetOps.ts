@@ -226,7 +226,6 @@ export function useFleetOps() {
       const snapshot = frame as unknown as ThreadSnapshot & ServerFrame;
       setActiveId(snapshot.session.session_id);
       replaceThread(snapshot);
-      void reconcileThread(snapshot.session.session_id);
       const pending = pendingMessageRef.current;
       if (pending && socketRef.current?.readyState === WebSocket.OPEN) {
         pendingMessageRef.current = null;
@@ -246,6 +245,11 @@ export function useFleetOps() {
           running: true,
           runStartedAt: Date.now() / 1000,
         })));
+      } else {
+        // A newly created session has not persisted its first message yet. Do not
+        // reconcile it here: an empty snapshot would overwrite the optimistic
+        // message and briefly move the composer back to its empty-state position.
+        void reconcileThread(snapshot.session.session_id);
       }
       setCreatingSession(false);
       return;

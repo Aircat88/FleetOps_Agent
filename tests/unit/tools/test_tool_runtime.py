@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import MappingProxyType
 from types import SimpleNamespace
@@ -58,6 +59,11 @@ def build_tools(*tools):
     for tool in tools:
         registry.register(tool)
     return registry.freeze()
+
+
+class NonConcurrentCalculatorTool(CalculatorTool):
+    def get_definition(self):
+        return replace(super().get_definition(), concurrency_safe=False)
 
 
 def runtime(registry, source, *, artifacts=None, session_authorizer=None):
@@ -172,6 +178,23 @@ async def test_calculator_uses_same_runtime_without_remote_access():
         "expression": "sqrt(81) + 2 ^ 3",
         "result": "17",
     }
+
+
+@pytest.mark.asyncio
+async def test_static_nonconcurrent_read_batch_runs_in_call_order():
+    source = inventory()
+    registry = build_tools(NonConcurrentCalculatorTool())
+
+    outcomes = await runtime(registry, source).invoke_many(
+        (
+            ToolCallIntent("first", "calculator_calculate_expression", json.dumps({"expression": "1 + 1"})),
+            ToolCallIntent("second", "calculator_calculate_expression", json.dumps({"expression": "2 + 2"})),
+        ),
+        context(registry.snapshot().names),
+    )
+
+    assert [item.result.status for item in outcomes] == [ToolStatus.SUCCESS, ToolStatus.SUCCESS]
+    assert [item.result.data["result"] for item in outcomes] == ["2", "4"]
 
 
 @pytest.mark.asyncio

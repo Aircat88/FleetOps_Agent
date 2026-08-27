@@ -38,6 +38,7 @@ attachments = [
     "python-pptx>=1.0,<2.0",
 ]
 knowledge = [
+    "pypdf>=5.0,<6.0",
     "llama-index-core>=0.14.24,<0.15",
     "llama-index-embeddings-openai>=0.6.0,<0.7",
 ]

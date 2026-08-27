@@ -1,9 +1,13 @@
 from pathlib import Path
 import json
+import asyncio
 
 import pytest
+from llama_index.core.embeddings import MockEmbedding
 
 from fleetops.agent_runtime.run_context import RunSpec
+from fleetops.agent_runtime.budgets import BudgetLimits, BudgetTracker
+from fleetops.agent_runtime.run_context import RunContext
 from fleetops.agent_runtime.runtime import AgentRuntime
 from fleetops.agents.fleetops.agent import AGENT_ID, AGENT_VERSION, FleetOpsAgent
 from fleetops.agents.fleetops.context import FleetOpsContextAssembler
@@ -17,6 +21,9 @@ from fleetops.config.context import ContextSettings
 from fleetops.config.application import FleetOpsSettings
 from fleetops.bootstrap.application import build_fleetops_application
 from fleetops.infrastructure.inventory.yaml_repository import YamlInventoryRepository
+from fleetops.infrastructure.attachments.service import AttachmentService
+from fleetops.infrastructure.knowledge.source_adapter import ManagedKnowledgeSource
+from fleetops.infrastructure.session.sqlite import SQLiteSessionStore
 from fleetops.llm.types import FinishReason, LLMResponse, LLMToolCall, ModelCapabilities, TokenUsage
 from fleetops.testing.fake_llm import FakeLLM
 from fleetops.testing.fake_ports import (
@@ -30,8 +37,14 @@ from fleetops.tools.core.loader import ToolLoader
 from fleetops.infrastructure.local.process_executor import WindowsLocalProcessDriver
 from fleetops.tools.core.runtime import ToolRuntime
 from fleetops.application.services.permission_service import FleetOpsPermissionRequestFactory
+from fleetops.domain.knowledge import KnowledgeHit, KnowledgeReadResult
+from fleetops.domain.project import ProjectAccessContext
 from fleetops.infrastructure.shell.tree_sitter_bash import TreeSitterBashParser
 from fleetops.infrastructure.shell.powershell_ast import PowerShellAstParser
+from fleetops.plugins.knowledge.tools import ReadKnowledgeTool, SearchKnowledgeTool
+from fleetops.plugins.knowledge.module import KnowledgePluginConfig, KnowledgePluginModule
+from fleetops.config.application import KnowledgeEmbeddingSettings
+from fleetops.testing.fake_event_sink import MemoryEventSink
 from tests.conftest import make_context
 from tests.fixtures.projects import create_project
 
@@ -58,7 +71,7 @@ def response(*, text=None, calls=()):
     )
 
 
-def build_agent(responses):
+def build_agent(responses, *, plugin_tools=()):
     local_settings = LocalExecutionSettingsSnapshot(
         observe_window_ms=100,
         global_timeout_ms=5_000,
@@ -72,13 +85,14 @@ def build_agent(responses):
     )
     remote = RecordingRemote()
     audit = MemoryAuditPort()
-    tool_names = (
+    built_in_tool_names = (
         "fleetops_request_user_input",
         "fleetops_get_environment_context",
         "calculator_calculate_expression",
     )
+    tool_names = built_in_tool_names + tuple(tool.name for _, tool in plugin_tools)
     registry = ToolLoader().load(
-        tool_names,
+        built_in_tool_names,
         ToolDependencies(
             inventory=source,
             remote_access=remote,  # type: ignore[arg-type]
@@ -88,6 +102,7 @@ def build_agent(responses):
                 audit,
             ),
         ),
+        plugin_tools=plugin_tools,
     )
     llm = FakeLLM(
         responses,
@@ -129,6 +144,126 @@ def build_agent(responses):
         policy_version="test-policy-v1",
     )
     return agent, llm, remote, spec
+
+
+class KnowledgeService:
+    async def search(self, _access, _query, *, limit):
+        assert limit == 5
+        return (
+            KnowledgeHit(
+                citation_id="kc_e2e_citation_123456", citation="[知识库：部署手册 v1 · 第 3 页]",
+                title="部署手册", version=1, location="第 3 页", snippet="发布前必须完成回滚检查。",
+                match_reasons=("keyword",), score=1.0,
+            ),
+        ), False
+
+    async def read(self, _access, citation_id):
+        assert citation_id == "kc_e2e_citation_123456"
+        return KnowledgeReadResult(
+            citation="[知识库：部署手册 v1 · 第 3 页]", title="部署手册", version=1,
+            location="第 3 页", content="发布前必须完成回滚检查。", source_media_type="text/markdown",
+        )
+
+
+@pytest.mark.asyncio
+async def test_knowledge_plugin_search_read_and_cited_answer_loop(tmp_path):
+    service = KnowledgeService()
+    agent, llm, remote, spec = build_agent(
+        [
+            response(calls=(LLMToolCall(
+                id="knowledge-search", name="search_knowledge",
+                arguments_json=json.dumps({"query": "发布前需要检查什么？"}, ensure_ascii=False),
+            ),)),
+            response(calls=(LLMToolCall(
+                id="knowledge-read", name="read_knowledge",
+                arguments_json=json.dumps({"citation_id": "kc_e2e_citation_123456"}),
+            ),)),
+            response(text="发布前必须完成回滚检查。[知识库：部署手册 v1 · 第 3 页]"),
+        ],
+        plugin_tools=(("knowledge", SearchKnowledgeTool(service)), ("knowledge", ReadKnowledgeTool(service))),
+    )
+    project_access = ProjectAccessContext("actor-1", "project-a", "session-a", "demo", str(tmp_path), 1)
+    run = RunContext.create(
+        actor_id="actor-1", spec=spec, budget=BudgetTracker(BudgetLimits()), event_sink=MemoryEventSink(),
+        run_id="e2e-knowledge", session_id="session-a", session_revision=1, project_access=project_access,
+    )
+    outcome = await agent.run(FleetOpsRequest(query="根据资料说明发布前检查项。", environment_id="demo"), run)
+
+    assert [message.tool_call_id for message in outcome.state.messages if message.role.value == "tool"] == ["knowledge-search", "knowledge-read"]
+    assert json.loads(outcome.state.messages[2].content)["data"]["results"][0]["citation_id"] == "kc_e2e_citation_123456"
+    assert outcome.state.response.answer == "发布前必须完成回滚检查。[知识库：部署手册 v1 · 第 3 页]"
+    assert {item.name for item in llm.requests[0].tools} >= {"search_knowledge", "read_knowledge"}
+    assert remote.calls == []
+
+
+class _Upload:
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    async def read(self, size: int) -> bytes:
+        del size
+        content, self._content = self._content, b""
+        return content
+
+
+@pytest.mark.asyncio
+async def test_real_knowledge_plugin_import_attachment_and_cited_answer_loop(tmp_path):
+    store = SQLiteSessionStore(tmp_path / "sessions.sqlite3")
+    await store.initialize()
+    attachments = AttachmentService(tmp_path / "attachments", store)
+    module = KnowledgePluginModule(
+        KnowledgePluginConfig(), tmp_path / "plugins" / "knowledge",
+        source=ManagedKnowledgeSource(attachments, tmp_path / "plugins" / "knowledge"),
+        embedding_settings=KnowledgeEmbeddingSettings(_env_file=None), audit=MemoryAuditPort(),
+    )
+    module._semantic._embedding = MockEmbedding(embed_dim=1536)
+    await module.initialize()
+    try:
+        attachment = await attachments.stage_upload(
+            _Upload("# 发布\n## 回滚\n发布前必须完成回滚检查。".encode()),
+            actor_id="actor-1", draft_id="knowledge-e2e", source="browser_dev",
+            declared_media_type="text/markdown", filename="release.md", idempotency_key="knowledge-e2e-upload",
+        )
+        project_access = ProjectAccessContext("actor-1", "project-a", "session-a", "demo", str(tmp_path), 1)
+        job = (await module.service.create_imports(
+            project_access, attachment_ids=(attachment.attachment_id,), idempotency_key="knowledge-e2e-import",
+        ))[0]
+        for _ in range(100):
+            current = await module.service.import_job(project_access, job.job_id)
+            if current is not None and current.status.value in {"ready", "degraded", "failed"}:
+                break
+            await asyncio.sleep(0.02)
+        assert current is not None and current.status.value == "ready"
+
+        hits, semantic_unavailable = await module.service.search(project_access, "回滚检查")
+        assert semantic_unavailable is False
+        assert len(hits) == 1
+        assert hits[0].citation == "[知识库：release.md v1 · 发布 / 回滚]"
+        agent, llm, remote, spec = build_agent(
+            [
+                response(calls=(LLMToolCall(
+                    id="knowledge-search", name="search_knowledge",
+                    arguments_json=json.dumps({"query": "回滚检查"}, ensure_ascii=False),
+                ),)),
+                response(calls=(LLMToolCall(
+                    id="knowledge-read", name="read_knowledge",
+                    arguments_json=json.dumps({"citation_id": hits[0].citation_id}),
+                ),)),
+                response(text="发布前必须完成回滚检查。[知识库：release.md v1 · 发布 / 回滚]"),
+            ],
+            plugin_tools=(("knowledge", SearchKnowledgeTool(module.service)), ("knowledge", ReadKnowledgeTool(module.service))),
+        )
+        run = RunContext.create(
+            actor_id="actor-1", spec=spec, budget=BudgetTracker(BudgetLimits()), event_sink=MemoryEventSink(),
+            run_id="e2e-real-knowledge", session_id="session-a", session_revision=1, project_access=project_access,
+        )
+        outcome = await agent.run(FleetOpsRequest(query="根据资料说明发布前检查项。", environment_id="demo"), run)
+
+        assert outcome.state.response.answer == "发布前必须完成回滚检查。[知识库：release.md v1 · 发布 / 回滚]"
+        assert {item.name for item in llm.requests[0].tools} >= {"search_knowledge", "read_knowledge"}
+        assert remote.calls == []
+    finally:
+        await module.close()
 
 
 @pytest.mark.asyncio

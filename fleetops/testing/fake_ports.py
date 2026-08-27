@@ -13,6 +13,7 @@ from fleetops.application.ports.audit import (
     AuditRecord,
     ControlledExecutionAuditRecord,
     LocalProcessAuditRecord,
+    KnowledgeAuditRecord,
     PluginLifecycleAuditRecord,
     RunAuditRecord,
     SessionLifecycleAuditRecord,
@@ -39,6 +40,7 @@ class MemoryAuditPort:
             | ControlledExecutionAuditRecord
             | LocalProcessAuditRecord
             | PluginLifecycleAuditRecord
+            | KnowledgeAuditRecord
         ] = []
         self.fail_on_event = fail_on_event
 
@@ -50,7 +52,8 @@ class MemoryAuditPort:
         | SessionLifecycleAuditRecord
         | ControlledExecutionAuditRecord
         | LocalProcessAuditRecord
-        | PluginLifecycleAuditRecord,
+        | PluginLifecycleAuditRecord
+        | KnowledgeAuditRecord,
     ) -> None:
         event = record.event.value if hasattr(record.event, "value") else record.event
         if self.fail_on_event == event:

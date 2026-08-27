@@ -91,6 +91,73 @@ export interface MemoryProjectSettings {
   revision: number;
 }
 
+export type KnowledgeDocumentStatus = "processing" | "ready" | "degraded" | "archived" | "failed";
+
+export interface KnowledgeDocument {
+  document_id: string;
+  project_id: string;
+  title: string;
+  media_type: string;
+  status: KnowledgeDocumentStatus;
+  active_version_id: string | null;
+  created_at: string;
+  updated_at: string;
+  chunk_count: number | null;
+  active_version: number | null;
+  error_code: string | null;
+}
+
+export interface KnowledgeImportJob {
+  job_id: string;
+  project_id: string;
+  document_id: string;
+  version_id: string;
+  stage: "queued" | "extracting" | "chunking" | "lexical_indexing" | "embedding" | "publishing" | "ready";
+  status: "queued" | "running" | "retry" | "ready" | "degraded" | "failed";
+  progress: number;
+  attempts: number;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KnowledgeVersion {
+  version_id: string;
+  version_no: number;
+  state: string;
+  parser_id: string;
+  parser_version: string;
+  chunk_profile_id: string;
+  embedding_profile_id: string;
+  created_at: string;
+}
+
+export interface KnowledgeChunkPreview {
+  chunk_id: string;
+  citation_id: string;
+  ordinal: number;
+  location: string;
+  text: string;
+}
+
+export interface KnowledgeHit {
+  citation_id: string;
+  citation: string;
+  title: string;
+  version: number;
+  location: string;
+  snippet: string;
+  match_reasons: Array<"keyword" | "semantic">;
+  score: number;
+}
+
+export interface KnowledgeDocumentDetail {
+  document: KnowledgeDocument;
+  versions: KnowledgeVersion[];
+  chunks: KnowledgeChunkPreview[];
+  generation: { generation_id: string; state: string; chunk_count: number; dimension: number | null } | null;
+}
+
 /**
  * A draft has no server-side identity until the user confirms project
  * creation. Existing projects are always selected by immutable ID.

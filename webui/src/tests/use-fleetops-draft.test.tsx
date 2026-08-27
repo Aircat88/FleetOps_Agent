@@ -45,7 +45,8 @@ afterEach(() => {
 describe("FleetOps draft project sessions", () => {
   it("creates no session until a project is selected and the first message is sent", async () => {
     vi.stubGlobal("WebSocket", TestWebSocket);
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => responseFor(String(input), init)));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => responseFor(String(input), init));
+    vi.stubGlobal("fetch", fetchMock);
 
     const { result } = renderHook(() => useFleetOps());
     await waitFor(() => expect(result.current.connection).toBe("connected"));
@@ -72,6 +73,8 @@ describe("FleetOps draft project sessions", () => {
 
     await waitFor(() => expect(result.current.activeSession?.session_id).toBe("session-alpha"));
     expect(result.current.draftProjectSelection).toBeNull();
+    expect(result.current.messages.some((message) => message.role === "user" && message.content === "inspect alpha")).toBe(true);
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/sessions/session-alpha/webui-thread"))).toBe(false);
     expect(TestWebSocket.latest?.sent[1]).toEqual({
       type: "message",
       session_id: "session-alpha",
