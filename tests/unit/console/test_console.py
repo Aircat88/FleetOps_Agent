@@ -3,15 +3,17 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 import json
+from types import SimpleNamespace
 
 from fleetops.application.services.interaction_service import (
     InteractionKind, InteractionRequest, InteractionStatus,
 )
-from fleetops.console.cli import PROGRAM_NAME, _parser
+from fleetops.console.cli import PROGRAM_NAME, _ObservedModelRegistry, _parser
 from fleetops.console.display import ConsoleIO
 from fleetops.console.transcript import SessionTranscript
 from fleetops.console.view_model import InteractionDecided, InteractionRequested
 from fleetops.security.redaction import SecretRedactor
+from fleetops.testing.fake_llm import FakeLLM
 
 
 def _request() -> InteractionRequest:
@@ -35,6 +37,24 @@ def test_console_has_one_formal_parser_without_legacy_subcommands():
     parsed = parser.parse_args(["--environment", "demo", "doctor", "--online"])
     assert parsed.command == "doctor"
     assert parsed.online is True
+
+
+def test_console_observed_registry_tracks_the_latest_model_snapshot() -> None:
+    first = FakeLLM([], model_id="profile-one")
+    second = FakeLLM([], model_id="profile-two")
+    registry = SimpleNamespace(
+        snapshot=SimpleNamespace(revision=1, clients={"profile-one": first}),
+        default_profile_id="profile-one",
+        profiles=(),
+        is_routable_chat_profile=lambda profile_id: profile_id == "profile-one",
+    )
+    trace = SimpleNamespace()
+    observed = _ObservedModelRegistry(registry, trace)
+
+    assert observed["profile-one"].model_id == "profile-one"
+    registry.snapshot = SimpleNamespace(revision=2, clients={"profile-two": second})
+
+    assert observed["profile-two"].model_id == "profile-two"
 
 
 def test_console_projects_one_interaction_decision_state():

@@ -163,8 +163,9 @@ async def test_archive_queues_coherent_project_generation_rebuild(tmp_path) -> N
     await repo.schedule_projection_rebuild("project-a", reason="archive")
     claimed = await repo.claim_projection_rebuild("worker-a", lease_seconds=30)
     assert claimed is not None
-    project_id, revision = claimed
+    project_id, revision, embedding_profile_id = claimed
     assert project_id == "project-a"
+    assert embedding_profile_id is None
     assert len(await repo.list_active_chunks(project_id)) == 1
 
     result = SemanticBuildResult("kgen_rebuilt", "vector/project-a/kgen_rebuilt", 1, 1536)
@@ -178,24 +179,34 @@ async def test_archive_queues_coherent_project_generation_rebuild(tmp_path) -> N
 
 
 @pytest.mark.asyncio
-async def test_profile_change_creates_replacement_without_hiding_active_version(tmp_path) -> None:
+async def test_profile_change_rebuilds_one_coherent_project_generation(tmp_path) -> None:
     repo = SQLiteKnowledgeRepository(tmp_path / "knowledge")
     await repo.initialize()
     original, _ = await imported(repo, "project-a", text="旧 profile 的部署步骤。")
     await repo.publish_version("project-a", original.version_id, None)
 
-    required = await repo.documents_requiring_profile_rebuild("kcp_768_96", "kep_changed")
-    assert required == (("project-a", original.document_id),)
-    replacement = await repo.rebuild_with_profiles(
-        "project-a", original.document_id, idempotency_key="profile-change",
-        chunk_profile_id="kcp_768_96", embedding_profile_id="kep_changed",
+    required = await repo.projects_requiring_profile_rebuild("kep_changed")
+    assert required == ("project-a",)
+    await repo.schedule_projection_rebuild(
+        "project-a", reason="embedding_profile:kep_changed",
+        embedding_profile_id="kep_changed",
     )
+    claimed = await repo.claim_projection_rebuild("worker-a", lease_seconds=30)
+    assert claimed is not None
+    project_id, revision, embedding_profile_id = claimed
+    assert embedding_profile_id == "kep_changed"
+
+    result = SemanticBuildResult(
+        "kgen_changed", "vector/project-a/kgen_changed", 1, 1536, "kep_changed"
+    )
+    await repo.add_generation(result, project_id)
+    await repo.publish_generation(project_id, result.generation_id, expected_content_revision=revision)
+    await repo.complete_projection_rebuild(project_id, revision, "worker-a")
 
     document, versions, _, _ = await repo.document_detail("project-a", original.document_id)
-    pending = next(value for value in versions if value.version_id == replacement.version_id)
     assert document.active_version_id == original.version_id
-    assert pending.chunk_profile_id == "kcp_768_96"
-    assert pending.embedding_profile_id == "kep_changed"
+    assert len(versions) == 1
+    assert await repo.projects_requiring_profile_rebuild("kep_changed") == ()
 
 
 @pytest.mark.asyncio

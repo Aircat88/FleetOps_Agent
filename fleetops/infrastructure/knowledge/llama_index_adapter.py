@@ -19,12 +19,29 @@ from fleetops.infrastructure.knowledge.sqlite_repository import KnowledgeReposit
 class LlamaIndexSemanticIndex:
     """Builds isolated project generations and never treats JSON metadata as authority."""
 
-    def __init__(self, repository: SQLiteKnowledgeRepository, root: Path, settings, *, batch_size: int = 32, chunk_profile_id: str = "", embedding_model: Any | None = None) -> None:
+    def __init__(
+        self,
+        repository: SQLiteKnowledgeRepository,
+        root: Path,
+        settings,
+        *,
+        batch_size: int = 32,
+        chunk_profile_id: str = "",
+        embedding_dimension: int = 1536,
+        embedding_model: Any | None = None,
+        embedding_profile_id: str | None = None,
+    ) -> None:
+        if not 1 <= embedding_dimension <= 100_000:
+            raise ValueError("embedding_dimension must be between 1 and 100000")
         self._repository = repository
         self._root = Path(root).resolve()
         self._settings = settings
         self._batch_size = batch_size
-        self._embedding_profile_id = self.profile_id(settings, chunk_profile_id=chunk_profile_id)
+        self._embedding_dimension = embedding_dimension
+        self._embedding_profile_id = embedding_profile_id or self.profile_id(
+            settings, chunk_profile_id=chunk_profile_id,
+            embedding_dimension=embedding_dimension,
+        )
         self._embedding = embedding_model or OpenAIEmbedding(
             model_name=settings.model,
             api_key=settings.api_key.get_secret_value(),
@@ -39,8 +56,10 @@ class LlamaIndexSemanticIndex:
         self._lock = asyncio.Lock()
 
     @staticmethod
-    def profile_id(settings, *, chunk_profile_id: str = "") -> str:
-        payload = f"{settings.model}\x1f{settings.base_url}\x1f1536\x1f{chunk_profile_id}"
+    def profile_id(
+        settings, *, chunk_profile_id: str = "", embedding_dimension: int = 1536
+    ) -> str:
+        payload = f"{settings.model}\x1f{settings.base_url}\x1f{embedding_dimension}\x1f{chunk_profile_id}"
         return "kep_" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
     async def build(self, project_id: str, generation_id: str, chunks: tuple[KnowledgeChunk, ...]) -> SemanticBuildResult:
@@ -96,7 +115,8 @@ class LlamaIndexSemanticIndex:
             async with self._lock:
                 self._indices[(project_id, generation_id)] = index
             return SemanticBuildResult(
-                generation_id, relative, len(nodes), 1536,
+                generation_id, relative, len(nodes), self._embedding_dimension,
+                embedding_profile_id=self._embedding_profile_id,
                 embedding_cache_hits=len(nodes) - len(missing),
                 embedding_cache_misses=len(missing),
             )
@@ -154,7 +174,6 @@ class LlamaIndexSemanticIndex:
             if directory.exists():
                 await asyncio.to_thread(shutil.rmtree, directory)
 
-    @staticmethod
-    def _validate_dimension(vector: tuple[float, ...]) -> None:
-        if len(vector) != 1536:
+    def _validate_dimension(self, vector: tuple[float, ...]) -> None:
+        if len(vector) != self._embedding_dimension:
             raise KnowledgeRepositoryError("embedding_dimension_invalid", "The configured embedding endpoint returned an unsupported vector dimension.")

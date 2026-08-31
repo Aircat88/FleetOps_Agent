@@ -224,6 +224,7 @@ class OpenAICompatibleAdapter:
         *,
         client: Any,
         model: str,
+        profile_id: str | None = None,
         capabilities: ModelCapabilities,
         clock: Callable[[], float] = time.monotonic,
         attachment_resolver: AttachmentResolver | None = None,
@@ -232,13 +233,14 @@ class OpenAICompatibleAdapter:
             raise ValueError("model must not be empty")
         self._client = client
         self._model = model
+        self._profile_id = profile_id or model
         self._capabilities = capabilities
         self._clock = clock
         self._attachment_resolver = attachment_resolver
 
     @property
     def model_id(self) -> str:
-        return self._model
+        return self._profile_id
 
     @property
     def capabilities(self) -> ModelCapabilities:

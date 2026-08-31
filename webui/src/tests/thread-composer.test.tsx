@@ -14,6 +14,33 @@ afterEach(() => {
 });
 
 describe("ThreadComposer project controls", () => {
+  it("opens the model picker and switches models without navigating to settings", async () => {
+    const onModelSelect = vi.fn();
+    const onModelBadgeClick = vi.fn();
+    render(<ThreadComposer
+      onSend={vi.fn()}
+      variant="hero"
+      modelLabel="Model A"
+      modelProvider="openai"
+      modelProviderLabel="OpenAI"
+      modelNeedsSetup
+      onModelBadgeClick={onModelBadgeClick}
+      modelOptions={[
+        { id: "model-a", label: "Model A", provider: "openai", providerLabel: "OpenAI" },
+        { id: "model-b", label: "Model B", provider: "openai", providerLabel: "OpenAI" },
+      ]}
+      selectedModelId="model-a"
+      onModelSelect={onModelSelect}
+    />);
+
+    expect(screen.queryByTestId("composer-model-setup-icon")).not.toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByRole("button", { name: /Model A/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Model B/ }));
+
+    expect(onModelSelect).toHaveBeenCalledWith("model-b");
+    expect(onModelBadgeClick).not.toHaveBeenCalled();
+  });
+
   it("selects an existing project by ID", async () => {
     const onProjectSelectionChange = vi.fn();
     render(<ThreadComposer onSend={vi.fn()} variant="hero" projects={[project]} onProjectSelectionChange={onProjectSelectionChange} />);

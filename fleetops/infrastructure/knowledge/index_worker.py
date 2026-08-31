@@ -88,7 +88,10 @@ class KnowledgeIndexWorker:
             fts_ready = True
             await self._repository.update_job(job.job_id, stage="embedding", status="running", progress=65)
             generation_id = "kgen_" + uuid4().hex
-            result = await self._semantic.build(job.project_id, generation_id, generation_chunks)
+            embedding_profile_id = await self._repository.embedding_profile_for_version(job.version_id)
+            result = await self._semantic.build_for_profile(
+                embedding_profile_id, job.project_id, generation_id, generation_chunks
+            )
             await self._repository.add_generation(result, job.project_id)
             # Semantic generation is complete before FTS replacement; old authority stays active
             # until the repository's publish transaction below.
@@ -151,7 +154,9 @@ class KnowledgeIndexWorker:
                 await self._repository.fail_job(job.job_id, stage="extracting", error_code="knowledge_index_failed")
                 await self._record_import(job, "knowledge_import_failed", "failed", "extracting", started, snapshot, extracted, chunks, result, "knowledge_index_failed")
 
-    async def _process_projection(self, project_id: str, content_revision: int) -> None:
+    async def _process_projection(
+        self, project_id: str, content_revision: int, embedding_profile_id: str | None
+    ) -> None:
         """Rebuild a project vector generation from authoritative active chunks."""
         started = perf_counter()
         chunks: tuple[KnowledgeChunk, ...] = ()
@@ -165,7 +170,13 @@ class KnowledgeIndexWorker:
             await self._hybrid.rebuild(project_id)
             if chunks:
                 generation_id = "kgen_" + uuid4().hex
-                result = await self._semantic.build(project_id, generation_id, chunks)
+                result = (
+                    await self._semantic.build_for_profile(
+                        embedding_profile_id, project_id, generation_id, chunks
+                    )
+                    if embedding_profile_id
+                    else await self._semantic.build(project_id, generation_id, chunks)
+                )
                 await self._repository.add_generation(result, project_id)
                 await self._repository.publish_generation(
                     project_id, generation_id, expected_content_revision=content_revision,

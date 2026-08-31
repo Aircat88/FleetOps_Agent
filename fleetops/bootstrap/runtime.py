@@ -59,7 +59,7 @@ class RuntimeBundle:
     plugin_instructions: tuple[dict[str, object], ...] = ()
 
 
-def build_llm_client(settings: LLMSettings) -> LLMClient:
+def build_llm_client(settings: LLMSettings, *, profile_id: str | None = None) -> LLMClient:
     from openai import AsyncOpenAI
 
     capabilities = ModelCapabilities(
@@ -88,6 +88,7 @@ def build_llm_client(settings: LLMSettings) -> LLMClient:
     return OpenAICompatibleAdapter(
         client=client,
         model=settings.model,
+        profile_id=profile_id,
         capabilities=capabilities,
     )
 
@@ -140,8 +141,8 @@ def build_runtime(
         persistence=persistence,
         plugin_availability=plugin_availability,
     )
-    clients = dict(llm_clients or {llm.model_id: llm})
-    if llm.model_id not in clients:
+    clients = llm_clients if llm_clients is not None else {llm.model_id: llm}
+    if clients and llm.model_id not in clients and llm.model_id != "__model_configuration_required__":
         raise BootstrapConfigurationError("Default LLM is absent from the model registry")
     runtime = AgentRuntime(
         None,
@@ -180,8 +181,10 @@ def new_run_context(
     project_access: ProjectAccessContext | None = None,
     remote_scope: RemoteScopeContext | None = None,
 ) -> RunContext:
-    if run_spec.model_id not in bundle.model_ids:
-        raise BootstrapConfigurationError("RunSpec model is not registered")
+    try:
+        bundle.runtime.llm_for(run_spec.model_id)
+    except Exception as exc:
+        raise BootstrapConfigurationError("RunSpec model is not registered") from exc
     expected_tool_snapshot = bundle.tool_snapshot
     if remote_scope is not None and not remote_scope.machine_ids:
         expected_tool_snapshot = tuple(

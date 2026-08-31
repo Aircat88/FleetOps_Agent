@@ -66,6 +66,9 @@ class PersistentFleetOpsSessionService:
         managed_hosts: ManagedHostService | None = None,
         active_runs: ActiveRunRegistry | None = None,
         model_ids: tuple[str, ...] = (),
+        model_default: Callable[[], str | None] | None = None,
+        model_available: Callable[[str], bool] | None = None,
+        run_model_snapshot: Callable[[str, str], Awaitable[None]] | None = None,
         redactor: Redactor | None = None,
         idle_ttl: timedelta = timedelta(minutes=30),
         attachment_resolver: AttachmentResolver | None = None,
@@ -81,6 +84,7 @@ class PersistentFleetOpsSessionService:
             context_factory=context_factory,
             active_runs=self._active_runs,
             attachment_resolver=attachment_resolver,
+            run_model_snapshot=run_model_snapshot,
         )
         self._workspace = default_workspace_root.resolve()
         self._artifacts = artifacts
@@ -92,6 +96,8 @@ class PersistentFleetOpsSessionService:
         self._accepting = True
         self._interactions = InteractionService(store)
         self._model_ids = model_ids
+        self._model_default = model_default
+        self._model_available = model_available
         self._redactor = redactor
         self._scope_disconnector = scope_disconnector
 
@@ -211,8 +217,12 @@ class PersistentFleetOpsSessionService:
     ) -> SessionRecord:
         self._require_accepting()
         spec = self._run_spec_factory(environment_id)
-        selected_model = model_id or spec.model_id
-        if self._model_ids and selected_model not in self._model_ids:
+        selected_model = model_id or (
+            self._model_default() if self._model_default is not None else None
+        ) or spec.model_id
+        if self._model_default is not None and self._model_default() is None:
+            raise SessionServiceError(SessionErrorCode.MODEL_CONFIGURATION_REQUIRED)
+        if not self._is_model_available(selected_model):
             raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
         now = datetime.now(timezone.utc)
         project = await self._store.get_project(project_id)
@@ -388,7 +398,7 @@ class PersistentFleetOpsSessionService:
             raise SessionServiceError(SessionErrorCode.STALE_REVISION)
         if record.status is SessionStatus.RUNNING or record.phase is SessionPhase.AWAITING_INTERACTION:
             raise SessionServiceError(SessionErrorCode.BUSY)
-        if self._model_ids and model_id not in self._model_ids:
+        if not self._is_model_available(model_id):
             raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
         reactivate = record.status is SessionStatus.EXPIRED
         if record.model_id == model_id and not reactivate:
@@ -1001,7 +1011,7 @@ class PersistentFleetOpsSessionService:
         """Resolve current runtime facts; Session snapshots remain audit metadata."""
 
         spec = self._run_spec_factory(record.environment_id)
-        if self._model_ids and record.model_id not in self._model_ids:
+        if not self._is_model_available(record.model_id):
             raise SessionServiceError(SessionErrorCode.MODEL_UNAVAILABLE)
         project = await self._require_active_project_for_session(record, actor_id)
         remote_scope: ServerScopeSnapshot | None = None
@@ -1025,6 +1035,11 @@ class PersistentFleetOpsSessionService:
                 remote_scope.model_dump(mode="json") if remote_scope is not None else None
             ),
         )
+
+    def _is_model_available(self, model_id: str) -> bool:
+        if self._model_available is not None:
+            return self._model_available(model_id)
+        return not self._model_ids or model_id in self._model_ids
 
     async def _execution_record(
         self,

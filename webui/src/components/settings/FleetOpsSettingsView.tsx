@@ -13,6 +13,7 @@ import { SkillsCatalogSettings } from "@/components/settings/SkillsCatalogSettin
 import { MemoryCenter } from "@/components/settings/MemoryCenter";
 import { KnowledgeCenter } from "@/components/settings/KnowledgeCenter";
 import { ServerManagementSettings } from "@/components/settings/ServerManagementSettings";
+import { ModelProviderSettings } from "@/components/settings/ModelProviderSettings";
 import type { FleetOpsApi } from "@/fleetops/api";
 import type { FleetOpsCapabilities, FleetOpsProject, FleetOpsSession, SettingsSnapshot } from "@/fleetops/types";
 import { useSkills } from "@/hooks/useSkills";
@@ -31,6 +32,7 @@ export function FleetOpsSettingsView({
   onBackToChat,
   onSectionChange,
   onMemoryMutated,
+  onModelMutated,
 }: {
   initialSection?: SettingsSectionKey;
   showSidebar?: boolean;
@@ -45,6 +47,7 @@ export function FleetOpsSettingsView({
   onBackToChat: () => void;
   onSectionChange?: (section: SettingsSectionKey) => void;
   onMemoryMutated?: () => void;
+  onModelMutated?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSectionKey>(initialSection);
   const skills = useSkills(token);
@@ -81,6 +84,7 @@ export function FleetOpsSettingsView({
             theme={theme}
             onToggleTheme={onToggleTheme}
             onMemoryMutated={onMemoryMutated}
+            onModelMutated={onModelMutated}
           />
         </div>
       </main>
@@ -88,7 +92,7 @@ export function FleetOpsSettingsView({
   );
 }
 
-function SettingsBody({ section, settings, session, capabilities, skills, projects, token, theme, onToggleTheme, api, onMemoryMutated }: {
+function SettingsBody({ section, settings, session, capabilities, skills, projects, token, theme, onToggleTheme, api, onMemoryMutated, onModelMutated }: {
   section: SettingsSectionKey;
   settings: SettingsSnapshot | null;
   session: FleetOpsSession | null;
@@ -100,6 +104,7 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
   onToggleTheme: () => void;
   api: FleetOpsApi;
   onMemoryMutated?: () => void;
+  onModelMutated?: () => void;
 }) {
   if (section === "overview") {
     return <div className="space-y-6">
@@ -124,19 +129,7 @@ function SettingsBody({ section, settings, session, capabilities, skills, projec
     </SettingsGroup>;
   }
   if (section === "models") {
-    return <div className="space-y-6">
-      <SettingsSectionTitle>模型配置</SettingsSectionTitle>
-      <SettingsGroup>
-        {(settings?.model_profiles ?? []).map((profile) => (
-          <SettingsRow key={profile.profile_id} title={profile.label} description={profile.provider_label}>
-            <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
-              {profile.profile_id === session?.model_id ? "当前 Session" : profile.is_default ? "默认" : "可用"}
-            </span>
-          </SettingsRow>
-        ))}
-      </SettingsGroup>
-      <p className="text-xs text-muted-foreground">模型切换请使用聊天输入框中的模型徽标；凭据仅保存在服务端。</p>
-    </div>;
+    return <ModelProviderSettings api={api} onMutated={() => onModelMutated?.()} />;
   }
   if (section === "servers") {
     return <ServerManagementSettings api={api} projects={projects} />;

@@ -64,15 +64,21 @@ class TransientProbeClient(FakeProbeClient):
             yield event
 
 
+class FakeModelRegistry(dict):
+    def __init__(self, client, *, profile_id: str | None = "profile-doctor") -> None:
+        super().__init__({profile_id: client} if profile_id is not None else {})
+        self.default_profile_id = profile_id
+
+
+async def _model_runtime(client, profile_id: str | None = "profile-doctor"):
+    return SimpleNamespace(registry=FakeModelRegistry(client, profile_id=profile_id))
+
+
 @pytest.mark.asyncio
 async def test_online_doctor_uses_deepseek_compatible_auto_tool_choice(monkeypatch):
     client = FakeProbeClient()
-    monkeypatch.setattr(
-        doctor,
-        "LLMSettings",
-        lambda: SimpleNamespace(timeout_seconds=30.0, model="deepseek-test"),
-    )
-    monkeypatch.setattr(doctor, "build_llm_client", lambda _settings: client)
+    monkeypatch.setattr(doctor, "FleetOpsSettings", lambda **_kwargs: object())
+    monkeypatch.setattr(doctor, "initialize_model_configuration", lambda _settings: _model_runtime(client))
 
     check = await doctor._online_provider_check()
 
@@ -89,12 +95,8 @@ async def test_online_doctor_retries_transient_failure_before_stream(monkeypatch
     async def no_sleep(_delay: float) -> None:
         return None
 
-    monkeypatch.setattr(
-        doctor,
-        "LLMSettings",
-        lambda: SimpleNamespace(timeout_seconds=30.0, model="test-model"),
-    )
-    monkeypatch.setattr(doctor, "build_llm_client", lambda _settings: client)
+    monkeypatch.setattr(doctor, "FleetOpsSettings", lambda **_kwargs: object())
+    monkeypatch.setattr(doctor, "initialize_model_configuration", lambda _settings: _model_runtime(client))
     monkeypatch.setattr(doctor.asyncio, "sleep", no_sleep)
 
     check = await doctor._online_provider_check()
@@ -118,12 +120,8 @@ async def test_online_doctor_reports_persistent_503_as_upstream_outage(monkeypat
     async def no_sleep(_delay: float) -> None:
         return None
 
-    monkeypatch.setattr(
-        doctor,
-        "LLMSettings",
-        lambda: SimpleNamespace(timeout_seconds=30.0, model="test-model"),
-    )
-    monkeypatch.setattr(doctor, "build_llm_client", lambda _settings: UnavailableClient())
+    monkeypatch.setattr(doctor, "FleetOpsSettings", lambda **_kwargs: object())
+    monkeypatch.setattr(doctor, "initialize_model_configuration", lambda _settings: _model_runtime(UnavailableClient()))
     monkeypatch.setattr(doctor.asyncio, "sleep", no_sleep)
 
     check = await doctor._online_provider_check()
@@ -131,3 +129,18 @@ async def test_online_doctor_reports_persistent_503_as_upstream_outage(monkeypat
     assert check.status == "error"
     assert "status=503" in check.summary
     assert "upstream model pool is temporarily unavailable" in check.fix
+
+
+@pytest.mark.asyncio
+async def test_online_doctor_explains_when_no_registry_model_is_configured(monkeypatch):
+    monkeypatch.setattr(doctor, "FleetOpsSettings", lambda **_kwargs: object())
+    monkeypatch.setattr(
+        doctor,
+        "initialize_model_configuration",
+        lambda _settings: _model_runtime(FakeProbeClient(), profile_id=None),
+    )
+
+    check = await doctor._online_provider_check()
+
+    assert check.status == "error"
+    assert "WebUI Settings" in check.fix

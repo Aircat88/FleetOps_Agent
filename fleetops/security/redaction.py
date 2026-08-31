@@ -25,3 +25,8 @@ class SecretRedactor:
         result = _API_KEY.sub(lambda match: f"{match.group(1)}=[REDACTED]", result)
         return _PRIVATE_KEY.sub("[REDACTED PRIVATE KEY]", result)
 
+    def replace_secrets(self, secrets: tuple[str, ...]) -> None:
+        """Atomically publish a new redaction snapshot for model credentials."""
+        # Keep previously published values for the process lifetime.  Active
+        # Runs may still emit data through an older model snapshot.
+        self._secrets = tuple(dict.fromkeys((*self._secrets, *(item for item in secrets if item))))

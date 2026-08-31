@@ -24,6 +24,7 @@ import {
   ArrowUp,
   BookOpen,
   Brain,
+  Check,
   ChevronDown,
   ChevronUp,
   CircleHelp,
@@ -52,7 +53,9 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -2408,14 +2411,20 @@ function ComposerModelBadge({
   selectionDisabled?: boolean;
   allowRemoteProviderLogo: boolean;
 }) {
-  const inferredProvider = needsSetup ? null : provider || inferProviderFromModelName(label);
+  const inferredProvider = provider || inferProviderFromModelName(label);
   const brand = providerBrand(inferredProvider);
   const logo = useLogoFallback(brand?.logoUrls);
   const logoUrl = allowRemoteProviderLogo ? logo.logoUrl : null;
   const { onLogoError, onLogoLoad } = logo;
   const showLogo = !!logoUrl;
   const title = providerLabel ? `${label} · ${providerLabel}` : label;
-  const hasPicker = options.length > 1 && Boolean(onSelect);
+  const hasPicker = options.length > 0 && Boolean(onSelect);
+  const optionsByProvider = options.reduce<Array<[string, typeof options]>>((groups, option) => {
+    const existing = groups.find(([providerLabel]) => providerLabel === option.providerLabel);
+    if (existing) existing[1].push(option);
+    else groups.push([option.providerLabel, [option]]);
+    return groups;
+  }, []);
   const interactive = Boolean(onClick) || hasPicker;
   const Container = interactive ? "button" : "span";
   const className = cn(
@@ -2429,21 +2438,21 @@ function ComposerModelBadge({
   );
   const content = <>
       <span
-        data-testid={needsSetup ? "composer-model-setup-icon" : inferredProvider ? `composer-model-logo-${inferredProvider}` : "composer-model-logo"}
+        data-testid={needsSetup && !inferredProvider ? "composer-model-setup-icon" : inferredProvider ? `composer-model-logo-${inferredProvider}` : "composer-model-logo"}
         className={cn(
           "grid shrink-0 place-items-center overflow-hidden",
-          needsSetup
+          needsSetup && !inferredProvider
             ? "text-amber-800 dark:text-amber-200"
             : "rounded-full border bg-background",
           isHero ? "h-[18px] w-[18px]" : "h-5 w-5",
         )}
         style={{
-          borderColor: !needsSetup && brand ? `${brand.color}28` : undefined,
-          boxShadow: !needsSetup && brand ? `inset 0 0 0 1px ${brand.color}18` : undefined,
+          borderColor: brand ? `${brand.color}28` : undefined,
+          boxShadow: brand ? `inset 0 0 0 1px ${brand.color}18` : undefined,
         }}
         aria-hidden
       >
-        {needsSetup ? (
+        {needsSetup && !inferredProvider ? (
           <CircleHelp className={cn(isHero ? "h-3 w-3" : "h-3.5 w-3.5")} strokeWidth={1.8} />
         ) : showLogo ? (
           <img
@@ -2482,21 +2491,23 @@ function ComposerModelBadge({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-[min(22rem,calc(100vw-1.5rem))] rounded-2xl p-1.5">
-          {options.map((option) => (
-            <DropdownMenuItem
-              key={option.id}
-              onSelect={() => onSelect?.(option.id)}
-              className={cn(
-                "flex cursor-default items-center justify-between gap-3 rounded-xl px-3 py-2.5",
-                option.id === selectedId && "bg-muted/80",
-              )}
-            >
-              <span className="min-w-0">
-                <span className="block truncate text-sm font-medium">{option.label}</span>
-                <span className="block truncate text-xs text-muted-foreground">{option.providerLabel}</span>
-              </span>
-              {option.id === selectedId ? <span className="text-xs text-emerald-600">当前</span> : null}
-            </DropdownMenuItem>
+          {optionsByProvider.map(([providerLabel, models]) => (
+            <DropdownMenuGroup key={providerLabel}>
+              <DropdownMenuLabel className="px-3 py-1.5 text-[11px] font-medium text-muted-foreground">{providerLabel}</DropdownMenuLabel>
+              {models.map((option) => (
+                <DropdownMenuItem
+                  key={option.id}
+                  onSelect={() => onSelect?.(option.id)}
+                  className={cn(
+                    "flex cursor-default items-center justify-between gap-3 rounded-xl px-3 py-2.5",
+                    option.id === selectedId && "bg-muted/80",
+                  )}
+                >
+                  <span className="min-w-0"><span className="block truncate text-sm font-medium">{option.label}</span></span>
+                  {option.id === selectedId ? <Check className="h-4 w-4 text-emerald-600" /> : null}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>

@@ -7,11 +7,8 @@ from pathlib import Path
 import sqlite3
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-from pydantic import ValidationError
-
 from fleetops.config.agent_tools import load_agent_tool_config
 from fleetops.config.application import FleetOpsSettings
-from fleetops.config.llm import LLMSettings
 from fleetops.config.policy import load_deny_patterns, load_policy_config
 from fleetops.config.plugins import load_plugin_settings
 
@@ -38,37 +35,7 @@ class PreflightReport:
 
 def run_preflight(environment_id: str) -> PreflightReport:
     checks: list[PreflightCheck] = []
-    llm: LLMSettings | None = None
     app: FleetOpsSettings | None = None
-    try:
-        llm = LLMSettings()
-        checks.append(
-            PreflightCheck(
-                "llm.configuration",
-                "ok",
-                f"adapter={llm.adapter}, model={llm.model}, base_url=configured, api_key=configured",
-            )
-        )
-        if not llm.tool_calling:
-            checks.append(
-                PreflightCheck(
-                    "llm.tool_calling",
-                    "error",
-                    "configured model does not declare tool calling",
-                    "Set FLEETOPS_LLM_TOOL_CALLING=true after verifying provider support.",
-                )
-            )
-    except ValidationError as exc:
-        missing = sorted({str(error["loc"][0]) for error in exc.errors()})
-        keys = ", ".join(f"FLEETOPS_LLM_{name.upper()}" for name in missing)
-        checks.append(
-            PreflightCheck(
-                "llm.configuration",
-                "error",
-                f"missing or invalid settings: {keys}",
-                "Set the listed keys in .env; use .env.example as the template.",
-            )
-        )
 
     try:
         app = FleetOpsSettings()
@@ -111,7 +78,6 @@ def run_preflight(environment_id: str) -> PreflightReport:
     return PreflightReport(
         environment_id,
         tuple(checks),
-        model=llm.model if llm is not None else None,
         workspace_root=str(app.workspace_root.resolve()) if app is not None else None,
     )
 

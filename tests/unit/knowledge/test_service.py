@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -51,12 +52,17 @@ class Worker:
         self.notified = True
 
 
+class Semantic:
+    async def active_profile_id(self):
+        return "kep_test"
+
+
 def service() -> tuple[KnowledgeService, Source, Repository, Worker]:
     source = Source()
     repository = Repository()
     worker = Worker()
     return (
-        KnowledgeService(repository, source, object(), worker, object(), settings=KnowledgeSettings(True, "kcp_512_64", "kep_test")),
+        KnowledgeService(repository, source, object(), worker, Semantic(), settings=KnowledgeSettings(True, "kcp_512_64", "kep_test")),
         source, repository, worker,
     )
 
@@ -128,3 +134,83 @@ def test_gateway_import_uses_the_batch_service_boundary() -> None:
     assert service.calls[0] == ("a", "b")
     assert rejected.status_code == 422
     assert rejected.json()["error"]["code"] == "invalid_request"
+
+
+class EmbeddingRepository:
+    def __init__(self) -> None:
+        self.projects = ("project-a",)
+        self.scheduled: list[tuple[str, str]] = []
+
+    async def projects_requiring_profile_rebuild(self, profile_id):
+        return self.projects
+
+    async def profile_rebuild_in_progress(self, profile_id):
+        return bool(self.scheduled and self.projects)
+
+    async def schedule_projection_rebuild(self, project_id, *, reason, embedding_profile_id=None):
+        self.scheduled.append((project_id, embedding_profile_id))
+
+
+class ModelConfiguration:
+    def __init__(self) -> None:
+        self.pending = None
+        self.active = None
+
+    async def provider_catalog(self):
+        return {
+            "providers": [{
+                "provider_id": "provider-a", "display_name": "Provider A", "enabled": True,
+                "models": [{
+                    "profile_id": "embedding-a", "kind": "embedding", "enabled": True,
+                    "status": "active", "display_name": "Embedding A",
+                    "request_model_id": "embedding-a", "revision": 3,
+                    "capabilities": {"embedding_dimension": 1536},
+                }],
+            }],
+            "state": {
+                "active_embedding_profile_id": self.active,
+                "pending_embedding_profile_id": self.pending,
+            },
+        }
+
+    async def select_pending_embedding(self, profile_id, body):
+        assert body["expected_revision"] == 3
+        self.pending = profile_id
+
+    async def embedding_runtime_profile(self, profile_id):
+        assert profile_id == "embedding-a"
+        return object()
+
+    async def activate_pending_embedding(self, profile_id, body):
+        assert self.pending == profile_id
+        assert body["expected_revision"] == 3
+        self.active = profile_id
+        self.pending = None
+
+    async def state(self):
+        return {"pending_embedding_profile_id": self.pending}
+
+
+@pytest.mark.asyncio
+async def test_embedding_profile_activates_only_after_project_generation_is_ready() -> None:
+    repository = EmbeddingRepository()
+    configuration = ModelConfiguration()
+    worker = Worker()
+    knowledge = KnowledgeService(
+        repository, object(), object(), worker, object(),
+        settings=KnowledgeSettings(True, "kcp_512_64", ""),
+        model_configuration=configuration,
+    )
+
+    selected = await knowledge.select_embedding_profile("embedding-a")
+    assert selected["pending_profile_id"] == "embedding-a"
+    _, jobs = await knowledge.apply_pending_embedding_profile()
+    assert jobs == ()
+    assert repository.scheduled == [("project-a", "embedding-a")]
+    assert configuration.active is None
+
+    repository.projects = ()
+    await asyncio.sleep(0.6)
+    assert configuration.active == "embedding-a"
+    assert configuration.pending is None
+    await knowledge.close()

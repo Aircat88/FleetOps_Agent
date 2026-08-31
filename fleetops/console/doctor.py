@@ -8,8 +8,7 @@ from dataclasses import replace
 from typing import TextIO
 
 from fleetops.bootstrap.preflight import PreflightCheck, PreflightReport, run_preflight
-from fleetops.bootstrap.runtime import build_llm_client
-from fleetops.config.llm import LLMSettings
+from fleetops.config.application import FleetOpsSettings
 from fleetops.llm.events import LLMStreamEventType
 from fleetops.llm.errors import LLMCallError
 from fleetops.llm.retry import LLMRetryPolicy
@@ -20,6 +19,7 @@ from fleetops.llm.types import (
     LLMRole,
     LLMToolSpec,
 )
+from fleetops.model_configuration.bootstrap import initialize_model_configuration
 
 
 async def run_doctor(environment_id: str, *, online: bool) -> PreflightReport:
@@ -31,13 +31,24 @@ async def run_doctor(environment_id: str, *, online: bool) -> PreflightReport:
 
 
 async def _online_provider_check() -> PreflightCheck:
-    settings = LLMSettings()
-    client = build_llm_client(settings)
+    model_runtime = await initialize_model_configuration(
+        FleetOpsSettings(_env_file=None)
+    )
+    profile_id = model_runtime.registry.default_profile_id
+    if profile_id is None:
+        return PreflightCheck(
+            "provider.online",
+            "error",
+            "no routable chat model is configured",
+            "Open WebUI Settings and configure a chat model before running the online check.",
+        )
+    client = model_runtime.registry[profile_id]
+    timeout_seconds = 30.0
     stage = "text"
     try:
         text_deltas = 0
         text_finish_reason = None
-        async with asyncio.timeout(min(settings.timeout_seconds, 30.0)):
+        async with asyncio.timeout(timeout_seconds):
             async for event in _stream_probe(client,
                 LLMRequest(
                     messages=(
@@ -47,7 +58,7 @@ async def _online_provider_check() -> PreflightCheck:
                         ),
                     ),
                     max_output_tokens=256,
-                ), settings.timeout_seconds,
+                ), timeout_seconds,
             ):
                 if event.type is LLMStreamEventType.TEXT_DELTA:
                     text_deltas += 1
@@ -64,7 +75,7 @@ async def _online_provider_check() -> PreflightCheck:
         tool_calls = 0
         tool_finish_reason = None
         stage = "tool"
-        async with asyncio.timeout(min(settings.timeout_seconds, 30.0)):
+        async with asyncio.timeout(timeout_seconds):
             async for event in _stream_probe(client,
                 LLMRequest(
                     messages=(
@@ -98,7 +109,7 @@ async def _online_provider_check() -> PreflightCheck:
                     ),
                     tool_choice="auto",
                     max_output_tokens=256,
-                ), settings.timeout_seconds,
+                ), timeout_seconds,
             ):
                 if event.type is LLMStreamEventType.TOOL_CALL:
                     arguments = json.loads(event.arguments_json or "")
@@ -121,7 +132,7 @@ async def _online_provider_check() -> PreflightCheck:
         return PreflightCheck(
             "provider.online",
             "ok",
-            f"model={settings.model}, streaming=true, tool_calling=true",
+            f"model={profile_id}, streaming=true, tool_calling=true",
         )
     except LLMCallError as exc:
         details = [f"category={exc.info.category.value}"]

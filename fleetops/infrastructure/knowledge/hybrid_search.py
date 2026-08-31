@@ -64,7 +64,13 @@ class HybridKnowledgeSearch:
             if generation is None:
                 semantic_task = asyncio.sleep(0, result=())
             else:
-                semantic_task = asyncio.wait_for(self._semantic.query(project_id, generation.generation_id, query[:512], self._semantic_candidates), timeout=8.0)
+                semantic_task = asyncio.wait_for(
+                    self._semantic.query_for_profile(
+                        generation.embedding_profile_id, project_id,
+                        generation.generation_id, query[:512], self._semantic_candidates,
+                    ),
+                    timeout=8.0,
+                )
             lexical_result, semantic_result = await asyncio.gather(lexical_task, semantic_task, return_exceptions=True)
             lexical_ids: tuple[str, ...] = ()
             semantic_ids: tuple[str, ...] = ()

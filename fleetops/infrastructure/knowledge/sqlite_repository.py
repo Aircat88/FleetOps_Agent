@@ -68,6 +68,7 @@ def _generation(row: sqlite3.Row) -> KnowledgeIndexGeneration:
         generation_id=str(row["generation_id"]), project_id=str(row["project_id"]),
         state=KnowledgeGenerationState(str(row["state"])), path_key=str(row["path_key"]),
         chunk_count=int(row["chunk_count"]), vector_dimension=int(row["vector_dimension"]) if row["vector_dimension"] is not None else None,
+        embedding_profile_id=str(row["embedding_profile_id"]),
         created_at=_dt(row["created_at"]), published_at=_dt(row["published_at"]),
     )
 
@@ -147,6 +148,7 @@ class SQLiteKnowledgeRepository:
               generation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
               state TEXT NOT NULL CHECK(state IN ('building','active','failed','superseded')),
               path_key TEXT NOT NULL, chunk_count INTEGER NOT NULL, vector_dimension INTEGER,
+              embedding_profile_id TEXT NOT NULL DEFAULT '',
               created_at TEXT NOT NULL, published_at TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_knowledge_generations_project ON knowledge_index_generations(project_id,state);
@@ -157,7 +159,8 @@ class SQLiteKnowledgeRepository:
             );
             CREATE TABLE IF NOT EXISTS knowledge_projection_jobs(
               project_id TEXT PRIMARY KEY, reason TEXT NOT NULL,
-              desired_content_revision INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('queued','running','retry','ready')),
+              desired_content_revision INTEGER NOT NULL, desired_embedding_profile_id TEXT,
+              status TEXT NOT NULL CHECK(status IN ('queued','running','retry','ready')),
               lease_owner TEXT, lease_expires_at TEXT, attempts INTEGER NOT NULL DEFAULT 0,
               next_attempt_at TEXT, error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
             );
@@ -169,11 +172,29 @@ class SQLiteKnowledgeRepository:
             );
             """)
             version = int(conn.execute("SELECT version FROM knowledge_schema LIMIT 1").fetchone()["version"])
-            if version > 1:
+            if version > 3:
                 raise RuntimeError("knowledge schema version is newer than this FleetOps build")
             job_columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(knowledge_import_jobs)")}
             if "next_attempt_at" not in job_columns:
                 conn.execute("ALTER TABLE knowledge_import_jobs ADD COLUMN next_attempt_at TEXT")
+            generation_columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(knowledge_index_generations)")
+            }
+            if "embedding_profile_id" not in generation_columns:
+                conn.execute(
+                    "ALTER TABLE knowledge_index_generations ADD COLUMN embedding_profile_id TEXT NOT NULL DEFAULT ''"
+                )
+            projection_columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(knowledge_projection_jobs)")
+            }
+            if "desired_embedding_profile_id" not in projection_columns:
+                conn.execute(
+                    "ALTER TABLE knowledge_projection_jobs ADD COLUMN desired_embedding_profile_id TEXT"
+                )
+            if version < 3:
+                conn.execute("UPDATE knowledge_schema SET version=3")
             conn.commit()
         finally:
             conn.close()
@@ -314,6 +335,22 @@ class SQLiteKnowledgeRepository:
         finally:
             conn.close()
 
+    async def embedding_profile_for_version(self, version_id: str) -> str:
+        return await asyncio.to_thread(self._embedding_profile_for_version, version_id)
+
+    def _embedding_profile_for_version(self, version_id: str) -> str:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT embedding_profile_id FROM knowledge_versions WHERE version_id=?",
+                (version_id,),
+            ).fetchone()
+            if row is None:
+                raise KnowledgeRepositoryError("knowledge_not_found")
+            return str(row["embedding_profile_id"])
+        finally:
+            conn.close()
+
     async def store_extraction(self, job: KnowledgeImportJob, extracted: ExtractedKnowledgeSource, chunks: tuple[KnowledgeChunk, ...]) -> None:
         await asyncio.to_thread(self._store_extraction, job, extracted, chunks)
 
@@ -338,7 +375,7 @@ class SQLiteKnowledgeRepository:
     def _add_generation(self,result: SemanticBuildResult,project_id:str)->None:
         conn=self._connect()
         try:
-            conn.execute("INSERT OR REPLACE INTO knowledge_index_generations(generation_id,project_id,state,path_key,chunk_count,vector_dimension,created_at,published_at) VALUES (?,?,?,?,?,?,?,NULL)",(result.generation_id,project_id,"building",result.path_key,result.chunk_count,result.dimension,_now()));conn.commit()
+            conn.execute("INSERT OR REPLACE INTO knowledge_index_generations(generation_id,project_id,state,path_key,chunk_count,vector_dimension,embedding_profile_id,created_at,published_at) VALUES (?,?,?,?,?,?,?,?,NULL)",(result.generation_id,project_id,"building",result.path_key,result.chunk_count,result.dimension,result.embedding_profile_id,_now()));conn.commit()
         finally: conn.close()
 
     async def publish_version(self, project_id: str, version_id: str, generation_id: str | None, *, expected_content_revision: int | None = None) -> None:
@@ -516,10 +553,16 @@ class SQLiteKnowledgeRepository:
         finally:
             conn.close()
 
-    async def schedule_projection_rebuild(self, project_id: str, *, reason: str) -> None:
-        await asyncio.to_thread(self._schedule_projection_rebuild, project_id, reason)
+    async def schedule_projection_rebuild(
+        self, project_id: str, *, reason: str, embedding_profile_id: str | None = None
+    ) -> None:
+        await asyncio.to_thread(
+            self._schedule_projection_rebuild, project_id, reason, embedding_profile_id
+        )
 
-    def _schedule_projection_rebuild(self, project_id: str, reason: str) -> None:
+    def _schedule_projection_rebuild(
+        self, project_id: str, reason: str, embedding_profile_id: str | None
+    ) -> None:
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -528,11 +571,12 @@ class SQLiteKnowledgeRepository:
                 raise KnowledgeRepositoryError("knowledge_project_state_missing")
             now = _now()
             conn.execute(
-                "INSERT INTO knowledge_projection_jobs(project_id,reason,desired_content_revision,status,lease_owner,lease_expires_at,attempts,next_attempt_at,error_code,created_at,updated_at) "
-                "VALUES (?,?,?,'queued',NULL,NULL,0,NULL,NULL,?,?) "
+                "INSERT INTO knowledge_projection_jobs(project_id,reason,desired_content_revision,desired_embedding_profile_id,status,lease_owner,lease_expires_at,attempts,next_attempt_at,error_code,created_at,updated_at) "
+                "VALUES (?,?,?,?,'queued',NULL,NULL,0,NULL,NULL,?,?) "
                 "ON CONFLICT(project_id) DO UPDATE SET reason=excluded.reason,desired_content_revision=excluded.desired_content_revision,"
-                "status='queued',lease_owner=NULL,lease_expires_at=NULL,next_attempt_at=NULL,error_code=NULL,updated_at=excluded.updated_at",
-                (project_id, reason[:128], int(state["content_revision"]), now, now),
+                "desired_embedding_profile_id=excluded.desired_embedding_profile_id,status='queued',lease_owner=NULL,lease_expires_at=NULL,"
+                "next_attempt_at=NULL,error_code=NULL,updated_at=excluded.updated_at",
+                (project_id, reason[:128], int(state["content_revision"]), embedding_profile_id, now, now),
             )
             conn.commit()
         except Exception:
@@ -541,10 +585,10 @@ class SQLiteKnowledgeRepository:
         finally:
             conn.close()
 
-    async def claim_projection_rebuild(self, worker_id: str, lease_seconds: int) -> tuple[str, int] | None:
+    async def claim_projection_rebuild(self, worker_id: str, lease_seconds: int) -> tuple[str, int, str | None] | None:
         return await asyncio.to_thread(self._claim_projection_rebuild, worker_id, lease_seconds)
 
-    def _claim_projection_rebuild(self, worker_id: str, lease_seconds: int) -> tuple[str, int] | None:
+    def _claim_projection_rebuild(self, worker_id: str, lease_seconds: int) -> tuple[str, int, str | None] | None:
         conn = self._connect()
         now = datetime.now(timezone.utc)
         try:
@@ -564,7 +608,12 @@ class SQLiteKnowledgeRepository:
                 (worker_id, (now + timedelta(seconds=lease_seconds)).isoformat(), now.isoformat(), row["project_id"]),
             )
             conn.commit()
-            return str(row["project_id"]), int(row["desired_content_revision"])
+            return (
+                str(row["project_id"]),
+                int(row["desired_content_revision"]),
+                str(row["desired_embedding_profile_id"])
+                if row["desired_embedding_profile_id"] is not None else None,
+            )
         finally:
             conn.close()
 
@@ -734,42 +783,41 @@ class SQLiteKnowledgeRepository:
     async def rebuild(self, project_id: str, document_id: str, *, idempotency_key: str) -> KnowledgeImportJob:
         return await asyncio.to_thread(self._rebuild, project_id, document_id, idempotency_key)
 
-    async def documents_requiring_profile_rebuild(self, chunk_profile_id: str, embedding_profile_id: str) -> tuple[tuple[str, str], ...]:
-        return await asyncio.to_thread(self._documents_requiring_profile_rebuild, chunk_profile_id, embedding_profile_id)
+    async def projects_requiring_profile_rebuild(self, embedding_profile_id: str) -> tuple[str, ...]:
+        return await asyncio.to_thread(self._projects_requiring_profile_rebuild, embedding_profile_id)
 
-    def _documents_requiring_profile_rebuild(self, chunk_profile_id: str, embedding_profile_id: str) -> tuple[tuple[str, str], ...]:
+    def _projects_requiring_profile_rebuild(self, embedding_profile_id: str) -> tuple[str, ...]:
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT d.project_id,d.document_id FROM knowledge_documents d JOIN knowledge_versions v ON v.version_id=d.active_version_id "
-                "WHERE d.status IN ('ready','degraded') AND (v.chunk_profile_id!=? OR v.embedding_profile_id!=?) "
-                "ORDER BY d.project_id,d.document_id",
-                (chunk_profile_id, embedding_profile_id),
+                "SELECT DISTINCT d.project_id FROM knowledge_documents d "
+                "LEFT JOIN knowledge_project_state s ON s.project_id=d.project_id "
+                "LEFT JOIN knowledge_index_generations g ON g.generation_id=s.active_generation_id "
+                "WHERE d.status IN ('ready','degraded') AND (g.generation_id IS NULL "
+                "OR g.embedding_profile_id!=? OR s.indexed_revision!=s.content_revision) "
+                "ORDER BY d.project_id",
+                (embedding_profile_id,),
             ).fetchall()
-            return tuple((str(row["project_id"]), str(row["document_id"])) for row in rows)
+            return tuple(str(row["project_id"]) for row in rows)
         finally:
             conn.close()
 
-    async def rebuild_with_profiles(self, project_id: str, document_id: str, *, idempotency_key: str, chunk_profile_id: str, embedding_profile_id: str) -> KnowledgeImportJob:
-        return await asyncio.to_thread(self._rebuild_with_profiles, project_id, document_id, idempotency_key, chunk_profile_id, embedding_profile_id)
+    async def profile_rebuild_in_progress(self, embedding_profile_id: str) -> bool:
+        return await asyncio.to_thread(
+            self._profile_rebuild_in_progress, embedding_profile_id
+        )
 
-    def _rebuild_with_profiles(self, project_id: str, document_id: str, idempotency_key: str, chunk_profile_id: str, embedding_profile_id: str) -> KnowledgeImportJob:
+    def _profile_rebuild_in_progress(self, embedding_profile_id: str) -> bool:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT d.*,v.source_sha256 FROM knowledge_documents d JOIN knowledge_versions v ON v.version_id=d.active_version_id "
-                "WHERE d.project_id=? AND d.document_id=? AND d.status IN ('ready','degraded')",
-                (project_id, document_id),
+                "SELECT 1 FROM knowledge_projection_jobs "
+                "WHERE desired_embedding_profile_id=? AND status IN ('queued','running','retry') LIMIT 1",
+                (embedding_profile_id,),
             ).fetchone()
-            if not row:
-                raise KnowledgeRepositoryError("knowledge_not_found")
-            source = conn.execute("SELECT * FROM knowledge_sources WHERE source_sha256=?", (row["source_sha256"],)).fetchone()
-            if source is None:
-                raise KnowledgeRepositoryError("knowledge_source_missing")
-            snapshot = KnowledgeSourceSnapshot(str(source["source_sha256"]), str(source["storage_key"]), str(source["media_type"]), int(source["byte_count"]), str(source["display_name"]), _dt(source["created_at"]))
+            return row is not None
         finally:
             conn.close()
-        return self._create_import(project_id, snapshot, str(row["title"]), document_id, idempotency_key, chunk_profile_id, embedding_profile_id)
 
     def _rebuild(self, project_id: str, document_id: str, idempotency_key: str) -> KnowledgeImportJob:
         conn = self._connect()
@@ -822,7 +870,7 @@ class SQLiteKnowledgeRepository:
         finally:conn.close()
     async def put_cached_embedding(self,text_sha256:str,embedding_profile_id:str,vector:tuple[float,...])->None:await asyncio.to_thread(self._put_cached_embedding,text_sha256,embedding_profile_id,vector)
     def _put_cached_embedding(self,text_sha256:str,embedding_profile_id:str,vector:tuple[float,...])->None:
-        if len(vector)!=1536:raise KnowledgeRepositoryError('embedding_dimension_invalid')
+        if not 1 <= len(vector) <= 100_000:raise KnowledgeRepositoryError('embedding_dimension_invalid')
         conn=self._connect()
         try:conn.execute('INSERT OR REPLACE INTO knowledge_embedding_cache(text_sha256,embedding_profile_id,dimension,vector_blob,created_at) VALUES (?,?,?,?,?)',(text_sha256,embedding_profile_id,len(vector),struct.pack('<'+str(len(vector))+'f',*vector),_now()));conn.commit()
         finally:conn.close()

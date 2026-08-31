@@ -25,7 +25,8 @@ dist/
 .coverage.*
 htmlcov/
 
-# Local runtime evidence, audit and trace output
+# Local runtime evidence, audit and trace output. This includes Phase 11 model-provider
+# SQLite tables, migration journals, diagnostics, and DPAPI-backed model credentials.
 /evidence/
 /audit/
 /trace/

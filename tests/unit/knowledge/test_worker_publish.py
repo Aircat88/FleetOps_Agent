@@ -26,6 +26,12 @@ class Semantic:
     async def build(self, project_id, generation_id, chunks):
         return SemanticBuildResult(generation_id, f"vector/{project_id}/{generation_id}", len(chunks), 1536)
 
+    async def build_for_profile(self, profile_id, project_id, generation_id, chunks):
+        return SemanticBuildResult(
+            generation_id, f"vector/{project_id}/{generation_id}", len(chunks), 1536,
+            embedding_profile_id=profile_id,
+        )
+
     async def invalidate_project(self, project_id):
         return None
 

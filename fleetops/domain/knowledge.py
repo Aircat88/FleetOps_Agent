@@ -185,6 +185,7 @@ class KnowledgeIndexGeneration:
     path_key: str
     chunk_count: int
     vector_dimension: int | None
+    embedding_profile_id: str
     created_at: datetime
     published_at: datetime | None
 
@@ -221,6 +222,7 @@ class SemanticBuildResult:
     path_key: str
     chunk_count: int
     dimension: int
+    embedding_profile_id: str = ""
     embedding_cache_hits: int = 0
     embedding_cache_misses: int = 0
 

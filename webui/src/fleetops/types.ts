@@ -121,6 +121,24 @@ export interface KnowledgeImportJob {
   updated_at: string;
 }
 
+export interface KnowledgeEmbeddingProfile {
+  profile_id: string;
+  provider_id: string;
+  provider_label: string;
+  display_name: string;
+  request_model_id: string;
+  dimension: number;
+  revision: number;
+}
+
+export interface KnowledgeEmbeddingConfiguration {
+  active_profile_id: string | null;
+  pending_profile_id: string | null;
+  profiles: KnowledgeEmbeddingProfile[];
+  rebuild_required: number;
+  applying: boolean;
+}
+
 export interface KnowledgeVersion {
   version_id: string;
   version_no: number;
@@ -221,6 +239,7 @@ export interface FleetOpsCapabilities {
 export interface ModelProfile {
   profile_id: string;
   model_id: string;
+  request_model_id?: string;
   provider_id: string;
   provider_label: string;
   label: string;
@@ -241,7 +260,7 @@ export interface Bootstrap {
     staging_ttl_seconds: number;
   };
   capabilities: FleetOpsCapabilities;
-  current_model: ModelProfile;
+  current_model: ModelProfile | null;
   model_profiles: ModelProfile[];
   plugins?: Array<{
     plugin_id: string;
@@ -345,15 +364,78 @@ export interface ProjectServerScopeSyncPreview {
 
 export interface SettingsSnapshot {
   environment_id: string;
-  model_id: string;
+  model_id: string | null;
   policy_version: string;
   default_workspace_root: string;
   persistence: string;
   local_only: boolean;
   ssh_host_key_verified: boolean;
-  provider_id: string;
-  provider_label: string;
+  provider_id: string | null;
+  provider_label: string | null;
   model_profiles: ModelProfile[];
+  model_configuration_state?: ModelConfigurationState;
+}
+
+export interface ModelConfigurationState {
+  state: "migrating" | "unconfigured" | "ready" | "error" | string;
+  directory_revision: number;
+  default_chat_profile_id?: string | null;
+  active_embedding_profile_id?: string | null;
+  pending_embedding_profile_id?: string | null;
+}
+
+export interface ModelProfileConfiguration {
+  profile_id: string;
+  provider_id: string;
+  kind: "chat" | "embedding";
+  display_name: string;
+  request_model_id: string;
+  capabilities: Record<string, unknown>;
+  enabled: boolean;
+  is_default: boolean;
+  is_active_embedding?: boolean;
+  is_pending_embedding?: boolean;
+  status: "active" | "archived" | "error" | string;
+  origin: string;
+  revision: number;
+}
+
+export interface ModelProviderConfiguration {
+  provider_id: string;
+  display_name: string;
+  protocol: "openai_compatible" | string;
+  base_url: string | null;
+  auth_mode: "api_key" | "none";
+  enabled: boolean;
+  api_key: string | null;
+  credential: { configured: boolean; writable: boolean; readable: boolean; source: string | null };
+  status: "active" | "archived" | "error" | string;
+  origin: string;
+  revision: number;
+  last_test: { ok: boolean; code: string } | null;
+  models: ModelProfileConfiguration[];
+}
+
+export interface ModelProviderCatalog {
+  providers: ModelProviderConfiguration[];
+  state: ModelConfigurationState;
+}
+
+export interface ModelDirectory {
+  directory_revision: number;
+  state: "migrating" | "unconfigured" | "ready" | "error" | string;
+  default_chat_profile_id: string | null;
+  providers: Array<{
+    provider_id: string;
+    provider_label: string;
+    models: Array<{
+      profile_id: string;
+      label: string;
+      request_model_id: string;
+      provider_id: string;
+      provider_label: string;
+    }>;
+  }>;
 }
 
 export interface SessionInfoSnapshot {

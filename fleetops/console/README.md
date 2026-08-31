@@ -4,15 +4,13 @@
 
 ## 1. 启动前准备
 
-在仓库根目录进入 PowerShell，确保已经创建 `.venv`、安装项目，并配置以下 LLM 环境变量：
+在仓库根目录进入 PowerShell，确保已经创建 `.venv` 并安装项目。模型提供商、模型 ID 和 API Key 由本机模型注册表管理：先启动 WebUI，在 Settings 的 Models 中配置一个可用聊天模型。`.env` 只会在首次升级时作为迁移输入，后续运行不需要保留它。
 
 ```powershell
-$env:FLEETOPS_LLM_MODEL = "<model>"
-$env:FLEETOPS_LLM_API_KEY = "<api-key>"
-$env:FLEETOPS_LLM_BASE_URL = "<openai-compatible-base-url>"
+.\.venv\Scripts\fleetops-console.exe webui --environment demo
 ```
 
-先做离线配置检查；需要同时验证真实 Provider 文本与 Tool Calling 能力时增加 `--online`：
+先做离线配置检查；需要同时验证注册表默认模型的真实文本与 Tool Calling 能力时增加 `--online`：
 
 ```powershell
 .\.venv\Scripts\fleetops-console.exe doctor --environment demo

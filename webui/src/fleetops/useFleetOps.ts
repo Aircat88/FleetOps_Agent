@@ -27,6 +27,7 @@ import type {
   MemoryCandidate,
   ServerFrame,
   SettingsSnapshot,
+  ModelDirectory,
   ThreadSnapshot,
   WorkspaceSnapshot,
   ProjectSelection,
@@ -83,6 +84,7 @@ export function useFleetOps() {
   const [notice, setNotice] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSnapshot | null>(null);
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
+  const [modelDirectory, setModelDirectory] = useState<ModelDirectory | null>(null);
   const [preferredModelId, setPreferredModelId] = useState<string | null>(null);
   const [draftProjectSelection, setDraftProjectSelection] = useState<ProjectSelection | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
@@ -414,6 +416,9 @@ export function useFleetOps() {
         api.projects().then(setProjects),
         api.workspaces().then(setWorkspaces),
         api.settings().then(setSettings),
+        // The directory is an independently refreshable projection. A transient
+        // failure must not take the Session transport or bootstrap snapshot down.
+        api.modelDirectory().then(setModelDirectory).catch(() => undefined),
         nextBootstrap.capabilities.slash_commands
           ? api.commands().then(setCommands)
           : Promise.resolve(setCommands([])),
@@ -620,6 +625,21 @@ export function useFleetOps() {
       model_id: modelId,
     });
   }, [send, sessions, views]);
+
+  const refreshModelDirectory = useCallback(async () => {
+    try {
+      const [directory, nextSettings] = await Promise.all([api.modelDirectory(), api.settings()]);
+      setModelDirectory((current) => (
+        current && current.directory_revision > directory.directory_revision ? current : directory
+      ));
+      setSettings(nextSettings);
+      setPreferredModelId((current) => current ?? directory.default_chat_profile_id);
+      return directory;
+    } catch (reason) {
+      setError(errorMessage(reason, "无法刷新模型目录"));
+      throw reason;
+    }
+  }, [api]);
 
   const reply = useCallback((response: Record<string, unknown>) => {
     const session = sessions.find((item) => item.session_id === activeIdRef.current);
@@ -837,9 +857,9 @@ export function useFleetOps() {
   return {
     api,
     connection, bootstrap, capabilities: bootstrap?.capabilities ?? DEFAULT_CAPABILITIES,
-    commands, sessions, projects, activeSession, ...activeView, error, notice, workspaces, settings,
+    commands, sessions, projects, activeSession, ...activeView, error, notice, workspaces, settings, modelDirectory,
     draftProjectSelection, creatingSession,
-    preferredModelId, selectModel,
+    preferredModelId, selectModel, refreshModelDirectory,
     newChat, attach, submit, cancel, compact, reply, resolveMemoryCandidate, updateMemoryCandidate, setScope, setDraftProject, loadOlder, closeSession, loadSessionInfo, loadRunSkills, refreshThread: reconcileThread, renameProject, setProjectArchived, deleteProject,
     clearError: () => setError(null),
     clearNotice: () => setNotice(null),

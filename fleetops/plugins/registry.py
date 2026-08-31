@@ -357,9 +357,9 @@ class PluginRegistry:
                     correlation_id=correlation_id,
                     force=True,
                 )
-                if health.status != "ready":
+                if health.status not in {"ready", "degraded"}:
                     raise PluginRegistryError(
-                        f"plugin did not become ready: {plugin_id} ({health.code})"
+                        f"plugin did not become operational: {plugin_id} ({health.code})"
                     )
         except BaseException as exc:
             self._state = "failed"

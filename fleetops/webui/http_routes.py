@@ -36,6 +36,7 @@ from fleetops.application.managed_host_contracts import (
 )
 from fleetops.application.services.managed_host_service import ManagedHostServiceError
 from fleetops.application.ports.remote_access import RemoteAccessError
+from fleetops.model_configuration.service import ModelConfigurationError
 from pydantic import ValidationError
 
 
@@ -72,6 +73,17 @@ def _reject_auth() -> JSONResponse:
 def _service_error(exc: SessionServiceError) -> JSONResponse:
     status = 404 if exc.code.value == "session_not_found" else 409
     return _json({"error": {"code": exc.code.value, "message": str(exc)}}, status)
+
+
+def _model_configuration_error(exc: ModelConfigurationError) -> JSONResponse:
+    status = 409 if exc.code in {"settings_conflict", "model_in_use"} else 404 if exc.code in {
+        "provider_not_found", "profile_not_found"
+    } else 502 if exc.code in {"connection_failed", "model_discovery_failed"} else 422
+    return _json({"error": {"code": exc.code, "message": str(exc)}}, status)
+
+
+def _model_configuration(request: Request):
+    return request.app.state.gateway.application.model_configuration
 
 
 def _skill_error(exc: SkillServiceError) -> JSONResponse:
@@ -809,6 +821,44 @@ async def knowledge_retrieval_test(request: Request) -> JSONResponse:
         return _knowledge_error(exc)
 
 
+async def knowledge_embedding_profile(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    try:
+        if request.method == "PUT":
+            body = await request.json()
+            profile_id = str(body.get("profile_id") or "")
+            if not profile_id:
+                raise KnowledgeServiceError("invalid_request", "Choose an embedding model.")
+            value = await service.select_embedding_profile(profile_id)
+        else:
+            value = await service.embedding_configuration()
+        return _json(value)
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid embedding model selection."}}, 422)
+
+
+async def knowledge_embedding_apply(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _knowledge_service(request)
+    if service is None:
+        return _json({"error": {"code": "knowledge_disabled", "message": "Knowledge is not installed."}}, 503)
+    try:
+        configuration, jobs = await service.apply_pending_embedding_profile()
+        return _json({
+            **configuration,
+            "jobs": [_knowledge_job_payload(item) for item in jobs],
+        }, 202 if configuration.get("applying") else 200)
+    except KnowledgeServiceError as exc:
+        return _knowledge_error(exc)
+
+
 async def health(_request: Request) -> JSONResponse:
     gateway = _request.app.state.gateway
     registry = gateway.application.plugin_registry
@@ -822,13 +872,18 @@ async def bootstrap(request: Request) -> JSONResponse:
         return _reject_auth()
     gateway = request.app.state.gateway
     issued = gateway.tokens.issue()
-    profiles = [_model_profile_payload(item) for item in gateway.application.model_profiles]
-    default_profile = next(item for item in profiles if item["is_default"])
-    model_capabilities = gateway.application.runtime.model_capabilities
+    registry = gateway.application.model_runtime_registry
+    profiles = [_model_profile_payload(item) for item in (registry.profiles if registry is not None else gateway.application.model_profiles)]
+    default_profile = next((item for item in profiles if item["is_default"]), None)
+    model_capabilities = (
+        registry[default_profile["profile_id"]].capabilities
+        if registry is not None and default_profile is not None and default_profile["profile_id"] in registry
+        else gateway.application.runtime.model_capabilities
+    )
     capabilities = {
         **WEBUI_CAPABILITIES,
         "attachments": model_capabilities.attachments,
-        "model_selection": len(profiles) > 1,
+        "model_selection": bool(profiles),
     }
     plugin_registry = gateway.application.plugin_registry
     if plugin_registry is not None:
@@ -843,7 +898,7 @@ async def bootstrap(request: Request) -> JSONResponse:
             "ws_path": "/webui/ws",
             "actor_id": gateway.actor_id,
             "environment_id": gateway.environment_id,
-            "model_display_name": default_profile["label"],
+            "model_display_name": default_profile["label"] if default_profile else "Configure a model",
             "current_model": default_profile,
             "model_profiles": profiles,
             "limits": {"message_chars": 64_000, "frame_bytes": gateway.max_frame_bytes},
@@ -1289,6 +1344,159 @@ async def create_project_session(request: Request) -> JSONResponse:
     return _json(metadata.model_dump(mode="json"), 201)
 
 
+async def model_providers(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"error": {"code": "model_configuration_unavailable", "message": "Model configuration is unavailable"}}, 503)
+    try:
+        if request.method == "GET":
+            return _json(await service.provider_catalog())
+        return _json(await service.create_provider(await request.json()), 201)
+    except ModelConfigurationError as exc:
+        return _model_configuration_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid model provider request"}}, 422)
+
+
+async def model_provider_mutation(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"error": {"code": "model_configuration_unavailable", "message": "Model configuration is unavailable"}}, 503)
+    try:
+        provider_id = request.path_params["provider_id"]
+        body = await request.json()
+        if request.method == "PATCH":
+            return _json(await service.update_provider(provider_id, body))
+        return _json(await service.archive_provider(provider_id, body))
+    except ModelConfigurationError as exc:
+        return _model_configuration_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid model provider request"}}, 422)
+
+
+async def model_provider_connection(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"error": {"code": "model_configuration_unavailable", "message": "Model configuration is unavailable"}}, 503)
+    try:
+        provider_id = request.path_params["provider_id"]
+        body = await request.json()
+        action = request.path_params["action"]
+        if action == "test":
+            return _json(await service.test(provider_id, body))
+        if action == "discover-models":
+            return _json(await service.discover(provider_id, body))
+        return _json({"error": {"code": "invalid_request", "message": "Unknown model provider action"}}, 422)
+    except ModelConfigurationError as exc:
+        return _model_configuration_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid model connection request"}}, 422)
+
+
+async def model_provider_draft_connection(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"error": {"code": "model_configuration_unavailable", "message": "Model configuration is unavailable"}}, 503)
+    try:
+        body = await request.json()
+        action = request.path_params["action"]
+        if action == "test":
+            return _json(await service.test_draft(body))
+        if action == "discover-models":
+            return _json(await service.discover_draft(body))
+        return _json({"error": {"code": "invalid_request", "message": "Unknown model provider action"}}, 422)
+    except ModelConfigurationError as exc:
+        return _model_configuration_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid model connection request"}}, 422)
+
+
+async def model_provider_configuration(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"error": {"code": "model_configuration_unavailable", "message": "Model configuration is unavailable"}}, 503)
+    try:
+        body = await request.json()
+        provider_id = request.path_params.get("provider_id")
+        return _json(
+            await service.save_configuration(provider_id, body),
+            201 if provider_id is None else 200,
+        )
+    except ModelConfigurationError as exc:
+        return _model_configuration_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid model configuration request"}}, 422)
+
+
+async def model_profiles(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"error": {"code": "model_configuration_unavailable", "message": "Model configuration is unavailable"}}, 503)
+    try:
+        body = await request.json()
+        if isinstance(body.get("models"), list):
+            return _json(
+                await service.create_profiles(request.path_params["provider_id"], body),
+                201,
+            )
+        return _json(
+            await service.create_profile(request.path_params["provider_id"], body),
+            201,
+        )
+    except ModelConfigurationError as exc:
+        return _model_configuration_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid model profile request"}}, 422)
+
+
+async def model_profile_mutation(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"error": {"code": "model_configuration_unavailable", "message": "Model configuration is unavailable"}}, 503)
+    try:
+        profile_id = request.path_params["profile_id"]
+        body = await request.json()
+        if request.method == "PATCH":
+            return _json(await service.update_profile(profile_id, body))
+        return _json(await service.archive_profile(profile_id, body))
+    except ModelConfigurationError as exc:
+        return _model_configuration_error(exc)
+    except (TypeError, ValueError):
+        return _json({"error": {"code": "invalid_request", "message": "Invalid model profile request"}}, 422)
+
+
+async def model_directory(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"directory_revision": 0, "state": "unconfigured", "providers": [], "default_chat_profile_id": None})
+    return _json(await service.directory())
+
+
+async def model_configuration_state(request: Request) -> JSONResponse:
+    if not _authorized(request):
+        return _reject_auth()
+    service = _model_configuration(request)
+    if service is None:
+        return _json({"state": "unconfigured", "directory_revision": 0})
+    return _json(await service.state())
+
+
 def _project_payload(item) -> dict[str, object]:
     return {
         "project_id": item.project_id, "actor_id": item.actor_id,
@@ -1302,8 +1510,13 @@ async def settings(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _reject_auth()
     gateway = request.app.state.gateway
-    profiles = [_model_profile_payload(item) for item in gateway.application.model_profiles]
-    default_profile = next(item for item in profiles if item["is_default"])
+    registry = gateway.application.model_runtime_registry
+    profiles = [_model_profile_payload(item) for item in (registry.profiles if registry is not None else gateway.application.model_profiles)]
+    default_profile = next((item for item in profiles if item["is_default"]), None)
+    configuration = _model_configuration(request)
+    configuration_state = await configuration.state() if configuration is not None else {
+        "state": "ready" if default_profile else "unconfigured", "directory_revision": 0,
+    }
     plugin_registry = gateway.application.plugin_registry
     if plugin_registry is not None:
         await plugin_registry.health()
@@ -1314,10 +1527,11 @@ async def settings(request: Request) -> JSONResponse:
         {
             "supported": True,
             "environment_id": gateway.environment_id,
-            "model_id": default_profile["model_id"],
-            "provider_id": default_profile["provider_id"],
-            "provider_label": default_profile["provider_label"],
+            "model_id": default_profile["model_id"] if default_profile else None,
+            "provider_id": default_profile["provider_id"] if default_profile else None,
+            "provider_label": default_profile["provider_label"] if default_profile else None,
             "model_profiles": profiles,
+            "model_configuration_state": configuration_state,
             "policy_version": gateway.application.runtime.policy_version,
             "default_workspace_root": str(gateway.application.default_workspace_root),
             "persistence": "sqlite",
@@ -1813,6 +2027,7 @@ def _model_profile_payload(profile) -> dict[str, object]:
     return {
         "profile_id": profile.profile_id,
         "model_id": profile.model_id,
+        "request_model_id": profile.request_model_id or profile.model_id,
         "provider_id": profile.provider_id,
         "provider_label": profile.provider_label,
         "label": profile.label,

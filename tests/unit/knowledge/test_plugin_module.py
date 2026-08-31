@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from fleetops.config.application import KnowledgeEmbeddingSettings
 from fleetops.domain.knowledge import KnowledgeSourceSnapshot
 from fleetops.plugins.knowledge.module import KnowledgePluginConfig, KnowledgePluginModule
 from fleetops.testing.fake_ports import MemoryAuditPort
@@ -23,7 +22,7 @@ class Source:
 async def test_knowledge_plugin_contributes_only_read_tools_and_closes_worker(tmp_path) -> None:
     module = KnowledgePluginModule(
         KnowledgePluginConfig(), tmp_path / "plugins" / "knowledge", source=Source(),
-        embedding_settings=KnowledgeEmbeddingSettings(_env_file=None), audit=MemoryAuditPort(),
+        model_configuration=None, audit=MemoryAuditPort(),
     )
     assert module.descriptor.requires
     assert {tool.name for tool in module.contribution.tools} == {"search_knowledge", "read_knowledge"}
@@ -38,7 +37,7 @@ async def test_knowledge_plugin_contributes_only_read_tools_and_closes_worker(tm
 async def test_audit_outage_is_exposed_as_plugin_degraded_health(tmp_path) -> None:
     module = KnowledgePluginModule(
         KnowledgePluginConfig(), tmp_path / "plugins" / "knowledge", source=Source(),
-        embedding_settings=KnowledgeEmbeddingSettings(_env_file=None),
+        model_configuration=None,
         audit=MemoryAuditPort(fail_on_event="knowledge_search_completed"),
     )
     await module.initialize()

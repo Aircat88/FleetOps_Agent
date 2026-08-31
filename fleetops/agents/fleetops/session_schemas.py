@@ -26,6 +26,7 @@ class SessionErrorCode(StrEnum):
     UNAVAILABLE = "application_shutting_down"
     NO_ACTIVE_RUN = "no_active_run"
     MODEL_UNAVAILABLE = "session_model_unavailable"
+    MODEL_CONFIGURATION_REQUIRED = "model_configuration_required"
     APPROVAL_ACTION_INVALIDATED = "approval_action_invalidated"
     INTERACTION_CANCELLED = "interaction_cancelled"
     ATTACHMENT_UNSUPPORTED = "attachment_unsupported"
@@ -53,6 +54,7 @@ _SAFE_ERROR_MESSAGES = {
     SessionErrorCode.UNAVAILABLE: "Application is shutting down",
     SessionErrorCode.NO_ACTIVE_RUN: "Session has no active run",
     SessionErrorCode.MODEL_UNAVAILABLE: "Requested model is unavailable",
+    SessionErrorCode.MODEL_CONFIGURATION_REQUIRED: "A model provider must be configured before creating or running a Session",
     SessionErrorCode.APPROVAL_ACTION_INVALIDATED: "The action, target, Tool, or policy changed; prepare and approve it again",
     SessionErrorCode.INTERACTION_CANCELLED: "This interaction was cancelled; submit a new message",
     SessionErrorCode.ATTACHMENT_UNSUPPORTED: "The selected model does not support this attachment",

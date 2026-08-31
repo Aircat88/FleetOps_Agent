@@ -60,7 +60,7 @@ function makeSession(id: string, project = DEMO_PROJECT): Json {
   };
 }
 
-async function installMockGateway(page: Page): Promise<MockGateway> {
+async function installMockGateway(page: Page, configuredModels = false): Promise<MockGateway> {
   const projects = new Map<string, Json>([[DEMO_PROJECT.project_id, DEMO_PROJECT]]);
   const sessions = new Map<string, Json>();
   const history = new Map<string, Json[]>();
@@ -85,6 +85,37 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
     active_version: 1, chunk_count: 101, created_at: NOW, updated_at: NOW,
   };
   const managedHosts: Json[] = [];
+  const modelProvider: Json = {
+    provider_id: "fixture-provider", display_name: "Fixture provider",
+    protocol: "openai_compatible", base_url: "http://127.0.0.1:11434/v1",
+    auth_mode: "api_key", api_key: "sk-fixture-visible",
+    credential: { configured: true, readable: true, writable: true, source: "windows_dpapi" },
+    enabled: true, status: "active", origin: "user", revision: 1, last_test: null,
+    models: [{
+      profile_id: "fixture-model", provider_id: "fixture-provider", kind: "chat",
+      display_name: "Fixture chat", request_model_id: "qwen2.5", capabilities: {},
+      enabled: true, is_default: true, status: "active", origin: "user", revision: 1,
+    }],
+  };
+  const modelDirectory: Json = {
+    directory_revision: 1, state: "ready", default_chat_profile_id: "fixture-model",
+    providers: [{
+      provider_id: "fixture-provider", provider_label: "Fixture provider",
+      models: [{ profile_id: "fixture-model", label: "Fixture chat", request_model_id: "qwen2.5", provider_id: "fixture-provider", provider_label: "Fixture provider" }],
+    }, {
+      provider_id: "fixture-secondary", provider_label: "Secondary provider",
+      models: [{ profile_id: "fixture-secondary-model", label: "Secondary chat", request_model_id: "gpt-test", provider_id: "fixture-secondary", provider_label: "Secondary provider" }],
+    }],
+  };
+  const embeddingProfile = {
+    profile_id: "embedding-fixture", provider_id: "fixture-provider",
+    provider_label: "Fixture provider", display_name: "Embedding fixture",
+    request_model_id: "text-embedding-fixture", dimension: 1536, revision: 1,
+  };
+  let knowledgeEmbedding: Json = {
+    active_profile_id: null, pending_profile_id: null,
+    profiles: [embeddingProfile], rebuild_required: 1, applying: false,
+  };
   const nodeA: Json = {
     machine_id: "srv-node-a", display_name: "Node A", role: "application",
     labels: ["fixture"], group_names: [], host_key_status: "trusted", reachability: "reachable",
@@ -123,27 +154,33 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
       ws_path: "/webui/ws",
       actor_id: "fleetops-webui",
       environment_id: "demo",
-      model_display_name: "fake-model",
-      current_model: {
-        profile_id: "fake-profile",
-        model_id: "fake-model",
-        provider_id: "fake",
-        provider_label: "Fake",
-        label: "Fake model",
+      model_display_name: configuredModels ? "Fixture chat" : "fake-model",
+      current_model: configuredModels ? {
+        profile_id: "fixture-model",
+        model_id: "fixture-model",
+        request_model_id: "qwen2.5",
+        provider_id: "fixture-provider",
+        provider_label: "Fixture provider",
+        label: "Fixture chat",
         is_default: true,
+      } : {
+        profile_id: "fake-profile", model_id: "fake-model", provider_id: "fake",
+        provider_label: "Fake", label: "Fake model", is_default: true,
       },
-      model_profiles: [{
-        profile_id: "fake-profile",
-        model_id: "fake-model",
-        provider_id: "fake",
-        provider_label: "Fake",
-        label: "Fake model",
-        is_default: true,
+      model_profiles: configuredModels ? [{
+        profile_id: "fixture-model", model_id: "fixture-model", request_model_id: "qwen2.5",
+        provider_id: "fixture-provider", provider_label: "Fixture provider", label: "Fixture chat", is_default: true,
+      }, {
+        profile_id: "fixture-secondary-model", model_id: "fixture-secondary-model", request_model_id: "gpt-test",
+        provider_id: "fixture-secondary", provider_label: "Secondary provider", label: "Secondary chat", is_default: false,
+      }] : [{
+        profile_id: "fake-profile", model_id: "fake-model", provider_id: "fake",
+        provider_label: "Fake", label: "Fake model", is_default: true,
       }],
       limits: { message_chars: 64_000, frame_bytes: 131_072 },
       capabilities: {
         attachments: false,
-        model_selection: false,
+        model_selection: configuredModels,
         voice_transcription: false,
         file_preview: false,
         fork: false,
@@ -246,6 +283,9 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
       supported: true,
       environment_id: "demo",
       model_id: "fake-model",
+      model_configuration_state: "ready",
+      model_directory_revision: 1,
+      default_model_profile_id: "fixture-model",
       policy_version: "v1",
       default_workspace_root: "D:/workspace",
       persistence: "sqlite",
@@ -253,6 +293,35 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
       ssh_host_key_verified: false,
     },
   }));
+  await page.route("**/api/model-directory", (route) => route.fulfill({ json: modelDirectory }));
+  await page.route("**/api/model-configuration-state", (route) => route.fulfill({
+    json: { state: "ready", directory_revision: 1, default_chat_profile_id: "fixture-model" },
+  }));
+  if (configuredModels) {
+    await page.route("**/api/model-providers", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fulfill({ status: 201, json: { operation_id: "operation-fixture", provider_id: "fixture-provider" } });
+        return;
+      }
+      await route.fulfill({ json: { providers: [modelProvider], state: { state: "ready", directory_revision: 1, default_chat_profile_id: "fixture-model" } } });
+    });
+    await page.route("**/api/model-providers/fixture-provider/discover-models", (route) => route.fulfill({
+      json: {
+        provider_id: "fixture-provider",
+        models: [
+          { request_model_id: "qwen2.5-coder", display_name: "qwen2.5-coder" },
+          { request_model_id: "deepseek-reasoner", display_name: "deepseek-reasoner" },
+        ],
+      },
+    }));
+    await page.route("**/api/model-provider-configurations/fixture-provider", (route) => route.fulfill({
+      json: { operation_id: "operation-save-fixture", provider_id: "fixture-provider", created_profile_ids: [] },
+    }));
+  } else {
+    await page.route("**/api/model-providers", (route) => route.fulfill({
+      json: { providers: [], state: { state: "unconfigured", directory_revision: 1, default_chat_profile_id: null } },
+    }));
+  }
   await page.route("**/api/memory-settings**", async (route) => {
     const enabled = route.request().method() === "PUT"
       ? Boolean((JSON.parse(route.request().postData() || "{}") as Json).enabled)
@@ -282,6 +351,23 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
   });
   await page.route("**/api/memories**", async (route) => {
     await route.fulfill({ json: { memories } });
+  });
+  await page.route("**/api/knowledge/embedding-profile/apply", async (route) => {
+    knowledgeEmbedding = {
+      ...knowledgeEmbedding,
+      active_profile_id: knowledgeEmbedding.pending_profile_id,
+      pending_profile_id: null,
+      rebuild_required: 0,
+      applying: false,
+    };
+    await route.fulfill({ json: { ...knowledgeEmbedding, jobs: [] } });
+  });
+  await page.route("**/api/knowledge/embedding-profile", async (route) => {
+    if (route.request().method() === "PUT") {
+      const body = JSON.parse(route.request().postData() || "{}") as Json;
+      knowledgeEmbedding = { ...knowledgeEmbedding, pending_profile_id: body.profile_id };
+    }
+    await route.fulfill({ json: knowledgeEmbedding });
   });
   await page.route("**/api/knowledge/documents**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -439,13 +525,13 @@ async function installMockGateway(page: Page): Promise<MockGateway> {
   };
 }
 
-async function openApp(page: Page): Promise<MockGateway> {
+async function openApp(page: Page, configuredModels = false): Promise<MockGateway> {
   const browserErrors: string[] = [];
   pageErrors.set(page, browserErrors);
   page.on("pageerror", (error) => browserErrors.push(error.message));
   await page.addInitScript(() => localStorage.setItem("fleetops.locale", "en"));
   await page.clock.setFixedTime(new Date(NOW));
-  const gateway = await installMockGateway(page);
+  const gateway = await installMockGateway(page, configuredModels);
   await page.goto("/");
   await expect(page.getByRole("status")).toContainText("Connected", { timeout: 15_000 });
   await selectDemoProject(page);
@@ -631,11 +717,68 @@ test("uses the FleetOps settings shell and mobile sheet", async ({ page }) => {
   await expect(page.getByRole("dialog").getByRole("navigation", { name: "Sidebar navigation" })).toBeVisible();
 });
 
+test("groups the chat model selector and loads provider settings", async ({ page }) => {
+  await openApp(page, true);
+  await page.getByRole("button", { name: /Fixture chat/ }).click();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByText("Fixture provider")).toBeVisible();
+  await expect(menu.getByText("Secondary provider")).toBeVisible();
+  await menu.getByRole("menuitem", { name: /Secondary chat/ }).click();
+  await expect(page.getByRole("button", { name: /Secondary chat/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Models" }).click();
+  await expect(page.getByRole("heading", { name: "Models" })).toBeVisible();
+  await expect(page.getByText("模型与提供商")).toBeVisible();
+  await expect(page.getByText("Fixture provider")).toBeVisible();
+});
+
+test("manages discovery, embedding models, and capabilities in one provider editor", async ({ page }) => {
+  await openApp(page, true);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Models" }).click();
+  await page.getByText("Fixture provider", { exact: true }).click();
+
+  const editor = page.getByRole("dialog", { name: "配置 Fixture provider" });
+  await expect(editor).toBeVisible();
+  await expect(editor.getByRole("textbox", { name: /API Key/ })).toHaveValue("sk-fixture-visible");
+  await editor.getByRole("button", { name: "获取模型列表" }).click();
+  await expect(editor.getByText("qwen2.5-coder", { exact: true }).first()).toBeVisible();
+  await expect(editor.getByText("deepseek-reasoner", { exact: true }).first()).toBeVisible();
+  await editor.getByRole("button", { name: "选择全部可见模型" }).click();
+  await editor.getByRole("button", { name: "导入所选 (2)" }).click();
+  await expect(editor).toBeVisible();
+  await expect(editor.getByText("3 对话 · 0 嵌入")).toBeVisible();
+
+  await editor.getByRole("button", { name: "添加嵌入模型" }).click();
+  await editor.getByLabel("显示名称").last().fill("Embedding fixture");
+  await editor.getByLabel("Request model ID").last().fill("text-embedding-fixture");
+  await editor.getByLabel("上下文窗口").fill("64000");
+  await editor.getByLabel("向量维度").fill("3072");
+  await editor.getByRole("button", { name: "设为待切换嵌入模型" }).click();
+  await page.getByRole("button", { name: "确认切换" }).click();
+  await expect(editor.getByText("3 对话 · 1 嵌入")).toBeVisible();
+
+  const requestPromise = page.waitForRequest("**/api/model-provider-configurations/fixture-provider");
+  await editor.getByRole("button", { name: "保存配置" }).click();
+  const request = await requestPromise;
+  const payload = request.postDataJSON() as Json;
+  const embedding = (payload.models as Json[]).find((model) => model.kind === "embedding");
+  expect(embedding?.request_model_id).toBe("text-embedding-fixture");
+  expect((embedding?.capabilities as Json).context_window_tokens).toBe(64000);
+  expect((embedding?.capabilities as Json).embedding_dimension).toBe(3072);
+  expect(embedding?.is_default).toBe(true);
+});
+
 test("shows project knowledge details and retrieval evidence", async ({ page }) => {
   await openApp(page);
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Knowledge" }).click();
   await expect(page.getByRole("heading", { name: "知识库" })).toBeVisible();
+  await page.getByLabel("RAG 嵌入模型").selectOption("embedding-fixture");
+  await expect(page.getByRole("button", { name: "应用并重建 1 个项目" })).toBeVisible();
+  await page.getByRole("button", { name: "应用并重建 1 个项目" }).click();
+  await expect(page.getByText("当前生效：Embedding fixture")).toBeVisible();
   const documentButton = page.getByRole("button", { name: "发布手册", exact: true }).first();
   await expect(documentButton).toBeVisible();
   await expect(page.getByText("101", { exact: true }).first()).toBeVisible();

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Mapping
 from pathlib import Path
 
 from fleetops.agent_runtime.events import CompositeEventSink, EventSink
@@ -38,7 +39,7 @@ from fleetops.bootstrap.runtime import (
     new_run_context,
 )
 from fleetops.config.agent_tools import load_agent_tool_config
-from fleetops.config.application import EnvironmentProfile, FleetOpsSettings, KnowledgeEmbeddingSettings
+from fleetops.config.application import EnvironmentProfile, FleetOpsSettings
 from fleetops.config.application import SkillSettings
 from fleetops.config.search import SearchSettings
 from fleetops.config.lsp import LspSettings
@@ -70,6 +71,7 @@ from fleetops.interfaces.events import ProductEventSink, RuntimeProductEventProj
 from fleetops.context.event_delivery import RuntimeEventOutbox, RuntimeEventOutboxSink
 from fleetops.llm.client import LLMClient
 from fleetops.config.llm import LLMProfile
+from fleetops.model_configuration.service import ModelConfigurationService, ModelRuntimeRegistry
 from fleetops.security.redaction import SecretRedactor
 from fleetops.tools.core.dependencies import ToolDependencies
 from fleetops.tools.core.loader import ToolLoader
@@ -77,7 +79,7 @@ from fleetops.plugins.catalog import PluginCatalog
 from fleetops.plugins.registry import PluginRegistry
 from fleetops.plugins.contracts import CoreServiceBinding
 from fleetops.plugins.memory.module import MEMORY_REVIEW_SOURCE, MEMORY_SELECTOR_LLM
-from fleetops.plugins.knowledge.module import KNOWLEDGE_AUDIT, KNOWLEDGE_EMBEDDING_SETTINGS, KNOWLEDGE_SOURCE
+from fleetops.plugins.knowledge.module import KNOWLEDGE_AUDIT, KNOWLEDGE_MODEL_CONFIGURATION, KNOWLEDGE_SOURCE
 from fleetops.infrastructure.knowledge.source_adapter import ManagedKnowledgeSource
 from fleetops.plugins.audit import AuditPluginLifecycleObserver
 from fleetops.config.plugins import load_plugin_settings
@@ -117,6 +119,9 @@ class FleetOpsApplication:
     plugin_registry: PluginRegistry | None = None
     projects: ProjectService | None = None
     event_outbox: RuntimeEventOutbox | None = None
+    model_configuration: ModelConfigurationService | None = None
+    model_runtime_registry: ModelRuntimeRegistry | None = None
+    redactor: SecretRedactor | None = None
 
     async def start(self) -> None:
         try:
@@ -173,8 +178,10 @@ class FleetOpsApplication:
 def build_fleetops_application(
     llm: LLMClient,
     *,
-    llm_clients: dict[str, LLMClient] | None = None,
+    llm_clients: Mapping[str, LLMClient] | None = None,
     model_profiles: tuple[LLMProfile, ...] | None = None,
+    model_runtime_registry: ModelRuntimeRegistry | None = None,
+    model_configuration: ModelConfigurationService | None = None,
     runtime_settings: RuntimeSettings | None = None,
     context_settings: ContextSettings | None = None,
     application_settings: FleetOpsSettings | None = None,
@@ -305,8 +312,8 @@ def build_fleetops_application(
             ManagedKnowledgeSource(attachments, app_config.app_data_root / "plugins" / "knowledge"),
             "fleetops.attachments.managed-knowledge-source", "1.0.0",
         ), CoreServiceBinding(
-            KNOWLEDGE_EMBEDDING_SETTINGS, KnowledgeEmbeddingSettings(),
-            "fleetops.config.knowledge-embedding", "1.0.0",
+            KNOWLEDGE_MODEL_CONFIGURATION, model_configuration,
+            "fleetops.model-configuration", "1.0.0",
         ), CoreServiceBinding(
             KNOWLEDGE_AUDIT, audit,
             "fleetops.audit.jsonl", "1.0.0",
@@ -348,7 +355,7 @@ def build_fleetops_application(
         ),
         tool_call_transitions=session_store,
         persistence=session_store,
-        llm_clients=llm_clients,
+        llm_clients=(model_runtime_registry if model_runtime_registry is not None else llm_clients),
         plugin_snapshots=tuple(item.as_dict() for item in plugin_registry.snapshots),
         plugin_instructions=tuple(
             {
@@ -447,6 +454,9 @@ def build_fleetops_application(
         active_runs=active_runs,
         attachment_resolver=attachment_resolver,
         model_ids=runtime.model_ids,
+        model_default=(model_runtime_registry.default_profile_id if model_runtime_registry is not None else None),
+        model_available=(model_runtime_registry.is_routable_chat_profile if model_runtime_registry is not None else None),
+        run_model_snapshot=(model_configuration.record_run_snapshot if model_configuration is not None else None),
         redactor=redactor,
     )
     sessions.set_scope_disconnector(remote.disconnect)
@@ -463,6 +473,7 @@ def build_fleetops_application(
             provider_label="OpenAI Compatible",
             label=runtime.model_id,
             is_default=True,
+            request_model_id=runtime.model_id,
         ),
     )
     return FleetOpsApplication(
@@ -487,6 +498,9 @@ def build_fleetops_application(
         skills=skills,
         default_workspace_root=default_workspace_root,
         model_profiles=safe_profiles,
+        model_configuration=model_configuration,
+        model_runtime_registry=model_runtime_registry,
+        redactor=redactor,
         plugin_registry=plugin_registry,
         event_outbox=event_outbox,
         projects=ProjectService(

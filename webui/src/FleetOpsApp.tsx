@@ -330,6 +330,7 @@ export default function FleetOpsApp() {
             onMemoryMutated={() => {
               if (fleet.activeSession) void fleet.refreshThread(fleet.activeSession.session_id);
             }}
+            onModelMutated={() => void fleet.refreshModelDirectory()}
             onSectionChange={(section) => {
               setSettingsSection(section);
               window.location.hash = section === "overview" ? "#/settings" : `#/settings/${section}`;
@@ -397,7 +398,18 @@ function FleetOpsThread({
     ?? (projectSelection?.kind === "existing" ? projectSelection.projectId : null);
   const connected = fleet.connection === "connected";
   const slashCommands = fleet.commands;
-  const modelProfiles = fleet.bootstrap?.model_profiles ?? [];
+  const directoryProfiles = fleet.modelDirectory?.providers.flatMap((provider) => provider.models.map((model) => ({
+    profile_id: model.profile_id,
+    model_id: model.profile_id,
+    request_model_id: model.request_model_id,
+    provider_id: provider.provider_id,
+    provider_label: provider.provider_label,
+    label: model.label,
+    is_default: model.profile_id === fleet.modelDirectory?.default_chat_profile_id,
+  }))) ?? [];
+  const modelProfiles = directoryProfiles.length
+    ? directoryProfiles
+    : fleet.bootstrap?.model_profiles ?? [];
   const selectedModelId = fleet.activeSession?.model_id
     ?? fleet.preferredModelId
     ?? fleet.bootstrap?.current_model?.profile_id
@@ -410,6 +422,9 @@ function FleetOpsThread({
   const selectedModel = modelProfiles.find((item) => item.profile_id === selectedModelId)
     ?? fleet.bootstrap?.current_model
     ?? null;
+  const modelNeedsSetup = fleet.modelDirectory
+    ? fleet.modelDirectory.state !== "ready" || modelProfiles.length === 0
+    : modelProfiles.length === 0;
   const expiredSession = fleet.activeSession?.status === "expired";
   const historicalSession = fleet.activeSession?.status === "historical";
   const composer = (
@@ -455,8 +470,8 @@ function FleetOpsThread({
         modelLabel={selectedModel?.label ?? fleet.activeSession?.model_id ?? null}
         modelProvider={selectedModel?.provider_id ?? null}
         modelProviderLabel={selectedModel?.provider_label ?? null}
-        modelNeedsSetup={false}
-        onModelBadgeClick={fleet.capabilities.model_selection ? undefined : onOpenModels}
+        modelNeedsSetup={modelNeedsSetup}
+        onModelBadgeClick={modelProfiles.length ? undefined : onOpenModels}
         modelOptions={modelProfiles.map((item) => ({
           id: item.profile_id,
           label: item.label,

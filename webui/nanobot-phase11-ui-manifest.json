@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "upstream": {
+    "name": "nanobot WebUI",
+    "source_root": "D:\\CodexWorkSpace\\nanobot-main\\webui",
+    "lock_method": "sha256",
+    "git_revision": null,
+    "lock_note": "The supplied nanobot source directory has no Git metadata; each reused source file is locked by SHA-256 instead."
+  },
+  "components": [
+    {
+      "fleetops_file": "webui/src/components/settings/ModelProviderSettings.tsx",
+      "fleetops_sha256": "4F2D0C8744EB59F148BF1673689323481E03F1B296FD634D40D906D59A031520",
+      "nanobot_source": "webui/src/components/settings/SettingsView.tsx",
+      "nanobot_sha256": "AE410050297C2653D3BD620B492A79AEC49BA8159E5A5D5417AA3B350A022750",
+      "classification": "fleetops-adapter",
+      "adaptation": "Uses the upstream settings work-surface pattern with FleetOps SettingsGroup, Dialog, Input, Button, segmented controls, and rounded disclosure rows; maps the deepseek-harness single-editor discovery flow onto FleetOps revision-fenced APIs and directly displays the API key under the documented authenticated-local settings exception."
+    },
+    {
+      "fleetops_file": "webui/src/components/settings/KnowledgeCenter.tsx",
+      "fleetops_sha256": "677C6C179472C359D06160359DFC65618CBE61F6C74944115603781E4FE57125",
+      "nanobot_source": "webui/src/components/settings/SettingsView.tsx",
+      "nanobot_sha256": "AE410050297C2653D3BD620B492A79AEC49BA8159E5A5D5417AA3B350A022750",
+      "classification": "fleetops-adapter",
+      "adaptation": "Adds a compact rounded RAG embedding selector to the existing Knowledge work surface and exposes pending, rebuilding, and active project-generation states."
+    },
+    {
+      "fleetops_file": "webui/src/components/settings/FleetOpsSettingsView.tsx",
+      "fleetops_sha256": "385B15EEF26012974EAC1CF857E92CF79FAB805A84A1DE213980A067C6F4EA9A",
+      "nanobot_source": "webui/src/components/settings/SettingsView.tsx",
+      "nanobot_sha256": "AE410050297C2653D3BD620B492A79AEC49BA8159E5A5D5417AA3B350A022750",
+      "classification": "fleetops-adapter",
+      "adaptation": "Keeps the upstream settings-shell navigation and routes Models to the FleetOps provider registry."
+    },
+    {
+      "fleetops_file": "webui/src/components/thread/ThreadComposer.tsx",
+      "fleetops_sha256": "D956D36D0FF0951C435E2095B3168235A98B0088C5C0588DB0CBCAFA777C724E",
+      "nanobot_source": "webui/src/components/thread/ThreadComposer.tsx",
+      "nanobot_sha256": "6159C84CC76297438C6B7BC3156A9FB859DC9F0B634FBEBCD6601171659F941C",
+      "classification": "fleetops-adapter",
+      "adaptation": "Retains the upstream composer contract while grouping selectable stable model profiles by provider and showing a compact selected-state icon."
+    },
+    {
+      "fleetops_file": "webui/src/FleetOpsApp.tsx",
+      "fleetops_sha256": "B232E0739814F51680FCAFBD2C1CA6C644A5BE878982B2F3BA8513738E3B08A4",
+      "nanobot_source": "webui/src/components/thread/ThreadComposer.tsx",
+      "nanobot_sha256": "6159C84CC76297438C6B7BC3156A9FB859DC9F0B634FBEBCD6601171659F941C",
+      "classification": "fleetops-adapter",
+      "adaptation": "Supplies the composer from the server-owned model directory and sends configuration changes through one refresh path."
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/button.tsx",
+      "fleetops_sha256": "9A3BAFE7C498EEB36FFDA9BCBF10BE28703CD74B5EB9B9E0E3951C745E51C5EA",
+      "nanobot_source": "webui/src/components/ui/button.tsx",
+      "nanobot_sha256": "9A3BAFE7C498EEB36FFDA9BCBF10BE28703CD74B5EB9B9E0E3951C745E51C5EA",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse."
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/dialog.tsx",
+      "fleetops_sha256": "CB9F3FEEAE95247026BD8CE1BB3FC562624DA034FCABCE992A638D377424EE3F",
+      "nanobot_source": "webui/src/components/ui/dialog.tsx",
+      "nanobot_sha256": "CB9F3FEEAE95247026BD8CE1BB3FC562624DA034FCABCE992A638D377424EE3F",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse."
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/dropdown-menu.tsx",
+      "fleetops_sha256": "322777FCF8C036D77F4AA5F51339DE9DC072ACB4307B58712E846B71D848A3CA",
+      "nanobot_source": "webui/src/components/ui/dropdown-menu.tsx",
+      "nanobot_sha256": "322777FCF8C036D77F4AA5F51339DE9DC072ACB4307B58712E846B71D848A3CA",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse."
+    },
+    {
+      "fleetops_file": "webui/src/components/ui/input.tsx",
+      "fleetops_sha256": "113B8AC42B565AA11A16F7C5B49E47E9950CD9FE8A266092A3A848DE1AE0CE6F",
+      "nanobot_source": "webui/src/components/ui/input.tsx",
+      "nanobot_sha256": "113B8AC42B565AA11A16F7C5B49E47E9950CD9FE8A266092A3A848DE1AE0CE6F",
+      "classification": "upstream-identical",
+      "adaptation": "Direct primitive reuse."
+    }
+  ],
+  "verification": [
+    "npm.cmd run build",
+    "npm.cmd run test:e2e -- --grep manages discovery",
+    "tests/unit/model_configuration/test_service.py",
+    "tests/unit/knowledge/test_llama_index_adapter.py"
+  ]
+}

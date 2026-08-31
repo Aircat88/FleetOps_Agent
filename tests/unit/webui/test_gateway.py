@@ -257,7 +257,7 @@ def test_bootstrap_auth_websocket_message_and_history_recovery(tmp_path) -> None
         ).json()
         assert bootstrap["capabilities"] == {
             "attachments": False,
-            "model_selection": False,
+            "model_selection": True,
             "voice_transcription": False,
             "file_preview": False,
             "fork": False,

@@ -49,6 +49,36 @@ async def test_synthetic_provider_and_consumer_share_a_frozen_view() -> None:
     await registry.close()
 
 
+@pytest.mark.asyncio
+async def test_degraded_plugin_is_operational_during_initialization() -> None:
+    class DegradedProviderFactory(SyntheticProviderFactory):
+        def create(self, config, services, data_dir):
+            module = super().create(config, services, data_dir)
+
+            async def health():
+                from datetime import datetime, timezone
+                from fleetops.plugins.contracts import PluginHealth
+                return PluginHealth(
+                    status="degraded",
+                    code="optional_dependency_unavailable",
+                    safe_summary="The optional capability is unavailable.",
+                    checked_at=datetime.now(timezone.utc),
+                )
+
+            module.health = health
+            return module
+
+    registry = PluginRegistry(
+        PluginCatalog((DegradedProviderFactory(),)),
+        configs={"synthetic_provider": {}},
+    ).configure().freeze()
+
+    await registry.initialize()
+    assert registry.state == "active"
+    assert (await registry.health())[0][1].status == "degraded"
+    await registry.close()
+
+
 def test_missing_service_fails_before_module_creation() -> None:
     with pytest.raises(PluginGraphError, match="missing service"):
         topological_order((SyntheticConsumerFactory.descriptor,))

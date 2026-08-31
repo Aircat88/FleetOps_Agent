@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, replace
+from uuid import uuid4
 
 from fleetops.domain.knowledge import KnowledgeImportJob
 
@@ -22,12 +24,17 @@ class KnowledgeSettings:
 
 
 class KnowledgeService:
-    def __init__(self, repository, source, search, worker, semantic, *, settings: KnowledgeSettings) -> None:
+    def __init__(
+        self, repository, source, search, worker, semantic, *, settings: KnowledgeSettings,
+        model_configuration=None,
+    ) -> None:
         self._repository = repository
         self._source = source
         self._search = search
         self._worker = worker
         self._semantic = semantic
+        self._model_configuration = model_configuration
+        self._activation_tasks: dict[str, asyncio.Task[None]] = {}
         self.settings = settings
 
     async def preflight(self, access, attachment_ids: tuple[str, ...], *, replace_document_id: str | None = None) -> tuple[object, ...]:
@@ -58,16 +65,154 @@ class KnowledgeService:
         preflight = await self.preflight(access, attachment_ids, replace_document_id=replace_document_id)
         try:
             snapshots = [await self._source.persist(item.attachment_id, access.actor_id) for item in preflight]
+            embedding_profile_id = await self._semantic.active_profile_id()
+            if embedding_profile_id is None:
+                embedding_profile_id = "knowledge-embedding-unconfigured"
             jobs = []
             for index, snapshot in enumerate(snapshots):
                 jobs.append(await self._repository.create_import(
                     access, source=snapshot, title=title or snapshot.display_name,
                     replace_document_id=replace_document_id, idempotency_key=f"{idempotency_key}:{index}",
                     chunk_profile_id=self.settings.chunk_profile_id,
-                    embedding_profile_id=self.settings.embedding_profile_id,
+                    embedding_profile_id=embedding_profile_id,
                 ))
             self._worker.notify()
             return tuple(jobs)
+        except Exception as exc:
+            raise self._map_error(exc) from exc
+
+    async def embedding_configuration(self) -> dict[str, object]:
+        if self._model_configuration is None:
+            return {
+                "active_profile_id": None,
+                "pending_profile_id": None,
+                "profiles": [],
+                "rebuild_required": 0,
+                "applying": False,
+            }
+        catalog = await self._model_configuration.provider_catalog()
+        profiles = []
+        for provider in catalog["providers"]:
+            if not provider["enabled"]:
+                continue
+            for profile in provider["models"]:
+                if profile["kind"] != "embedding" or not profile["enabled"] or profile["status"] != "active":
+                    continue
+                profiles.append({
+                    "profile_id": profile["profile_id"],
+                    "provider_id": provider["provider_id"],
+                    "provider_label": provider["display_name"],
+                    "display_name": profile["display_name"],
+                    "request_model_id": profile["request_model_id"],
+                    "dimension": int(profile["capabilities"]["embedding_dimension"]),
+                    "revision": profile["revision"],
+                })
+        state = catalog["state"]
+        pending = state["pending_embedding_profile_id"]
+        target = pending or state["active_embedding_profile_id"]
+        rebuild_required = 0
+        applying = False
+        if target:
+            rebuild_required = len(
+                await self._repository.projects_requiring_profile_rebuild(str(target))
+            )
+        if pending:
+            applying = await self._repository.profile_rebuild_in_progress(str(pending))
+        return {
+            "active_profile_id": state["active_embedding_profile_id"],
+            "pending_profile_id": pending,
+            "profiles": profiles,
+            "rebuild_required": rebuild_required,
+            "applying": applying,
+        }
+
+    async def select_embedding_profile(self, profile_id: str) -> dict[str, object]:
+        if self._model_configuration is None:
+            raise KnowledgeServiceError("embedding_profile_unavailable", "Embedding model registry is unavailable.")
+        configuration = await self.embedding_configuration()
+        profile = next(
+            (item for item in configuration["profiles"] if item["profile_id"] == profile_id),
+            None,
+        )
+        if profile is None:
+            raise KnowledgeServiceError("embedding_profile_unavailable", "Choose an enabled embedding model.")
+        try:
+            await self._model_configuration.select_pending_embedding(profile_id, {
+                "operation_id": f"knowledge-select-embedding-{uuid4().hex}",
+                "expected_revision": profile["revision"],
+            })
+        except Exception as exc:
+            raise self._map_error(exc) from exc
+        return await self.embedding_configuration()
+
+    async def apply_pending_embedding_profile(self) -> tuple[dict[str, object], tuple[KnowledgeImportJob, ...]]:
+        if self._model_configuration is None:
+            raise KnowledgeServiceError("embedding_profile_unavailable", "Embedding model registry is unavailable.")
+        configuration = await self.embedding_configuration()
+        profile_id = configuration["pending_profile_id"]
+        profile = next(
+            (item for item in configuration["profiles"] if item["profile_id"] == profile_id),
+            None,
+        )
+        if profile is None:
+            raise KnowledgeServiceError("embedding_profile_not_pending", "Choose an embedding model first.")
+        try:
+            await self._model_configuration.embedding_runtime_profile(str(profile_id))
+            project_ids = await self._repository.projects_requiring_profile_rebuild(
+                str(profile_id)
+            )
+            for project_id in project_ids:
+                await self._repository.schedule_projection_rebuild(
+                    project_id,
+                    reason=f"embedding_profile:{profile_id}",
+                    embedding_profile_id=str(profile_id),
+                )
+            jobs: tuple[KnowledgeImportJob, ...] = ()
+        except Exception as exc:
+            raise self._map_error(exc) from exc
+        if project_ids:
+            self._worker.notify()
+            for current in self._activation_tasks.values():
+                current.cancel()
+            self._activation_tasks.clear()
+            self._activation_tasks[str(profile_id)] = asyncio.create_task(
+                self._activate_after_rebuild(str(profile_id), int(profile["revision"])),
+                name=f"knowledge-embedding-activation-{profile_id}",
+            )
+        else:
+            await self._activate_embedding(str(profile_id), int(profile["revision"]))
+        return await self.embedding_configuration(), jobs
+
+    async def close(self) -> None:
+        tasks = tuple(self._activation_tasks.values())
+        self._activation_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _activate_after_rebuild(
+        self, profile_id: str, revision: int
+    ) -> None:
+        try:
+            while True:
+                remaining = await self._repository.projects_requiring_profile_rebuild(profile_id)
+                if not remaining:
+                    state = await self._model_configuration.state()
+                    if state["pending_embedding_profile_id"] == profile_id:
+                        await self._activate_embedding(profile_id, revision)
+                    return
+                await asyncio.sleep(0.5)
+        finally:
+            self._activation_tasks.pop(profile_id, None)
+
+    async def _activate_embedding(self, profile_id: str, revision: int) -> None:
+        assert self._model_configuration is not None
+        try:
+            await self._model_configuration.activate_pending_embedding(profile_id, {
+                "operation_id": f"knowledge-activate-embedding-{uuid4().hex}",
+                "expected_revision": revision,
+            })
         except Exception as exc:
             raise self._map_error(exc) from exc
 
@@ -188,5 +333,9 @@ class KnowledgeService:
             "knowledge_document_archived": "Archived knowledge cannot be published; restore it before rebuilding.",
             "knowledge_type_unsupported": "This file type cannot be used as knowledge.",
             "knowledge_file_too_large": "Knowledge files are limited to 20 MiB.",
+            "embedding_profile_unavailable": "The selected embedding model is unavailable.",
+            "embedding_provider_unavailable": "The selected embedding provider is unavailable.",
+            "embedding_profile_not_pending": "Choose an embedding model before applying it.",
+            "credential_unavailable": "The selected embedding provider API key cannot be read.",
         }
         return KnowledgeServiceError(code, messages.get(code, "Knowledge processing is temporarily unavailable."))

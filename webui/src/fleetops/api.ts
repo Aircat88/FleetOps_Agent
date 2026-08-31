@@ -21,6 +21,9 @@ import type {
   ServerGroupDetail,
   ProjectServerScopeSyncPreview,
   ServerScopeSnapshot,
+  ModelConfigurationState,
+  ModelDirectory,
+  ModelProviderCatalog,
 } from "./types";
 
 export class FleetOpsApi {
@@ -92,6 +95,69 @@ export class FleetOpsApi {
 
   settings(): Promise<SettingsSnapshot> {
     return this.get("/api/settings");
+  }
+
+  modelProviders(): Promise<ModelProviderCatalog> {
+    return this.get("/api/model-providers");
+  }
+
+  createModelProvider(body: Record<string, unknown>): Promise<{ operation_id: string; provider_id: string }> {
+    return this.get("/api/model-providers", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  updateModelProvider(providerId: string, body: Record<string, unknown>): Promise<{ operation_id: string; provider_id: string }> {
+    return this.get(`/api/model-providers/${encodeURIComponent(providerId)}`, { method: "PATCH", body: JSON.stringify(body) });
+  }
+
+  archiveModelProvider(providerId: string, body: Record<string, unknown>): Promise<{ operation_id: string; provider_id: string; archived: true }> {
+    return this.get(`/api/model-providers/${encodeURIComponent(providerId)}`, { method: "DELETE", body: JSON.stringify(body) });
+  }
+
+  testModelProvider(providerId: string, body: Record<string, unknown> = {}): Promise<{ ok: boolean; code: string }> {
+    return this.get(`/api/model-providers/${encodeURIComponent(providerId)}/test`, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  discoverProviderModels(providerId: string, body: Record<string, unknown> = {}): Promise<{ provider_id: string; models: Array<{ request_model_id: string; display_name: string }> }> {
+    return this.get(`/api/model-providers/${encodeURIComponent(providerId)}/discover-models`, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  testModelProviderDraft(body: Record<string, unknown>): Promise<{ ok: boolean; code: string }> {
+    return this.get("/api/model-provider-probe/test", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  discoverModelProviderDraft(body: Record<string, unknown>): Promise<{ provider_id: string; models: Array<{ request_model_id: string; display_name: string }> }> {
+    return this.get("/api/model-provider-probe/discover-models", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  saveModelProviderConfiguration(providerId: string | null, body: Record<string, unknown>): Promise<{ operation_id: string; provider_id: string; created_profile_ids: string[] }> {
+    const path = providerId
+      ? `/api/model-provider-configurations/${encodeURIComponent(providerId)}`
+      : "/api/model-provider-configurations";
+    return this.get(path, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  createModelProfile(providerId: string, body: Record<string, unknown>): Promise<{ operation_id: string; profile_id: string; provider_id: string }> {
+    return this.get(`/api/model-providers/${encodeURIComponent(providerId)}/models`, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  createModelProfiles(providerId: string, body: Record<string, unknown>): Promise<{ operation_id: string; provider_id: string; profile_ids: string[] }> {
+    return this.get(`/api/model-providers/${encodeURIComponent(providerId)}/models`, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  updateModelProfile(profileId: string, body: Record<string, unknown>): Promise<{ operation_id: string; profile_id: string }> {
+    return this.get(`/api/model-profiles/${encodeURIComponent(profileId)}`, { method: "PATCH", body: JSON.stringify(body) });
+  }
+
+  archiveModelProfile(profileId: string, body: Record<string, unknown>): Promise<{ operation_id: string; profile_id: string; archived: true }> {
+    return this.get(`/api/model-profiles/${encodeURIComponent(profileId)}`, { method: "DELETE", body: JSON.stringify(body) });
+  }
+
+  modelDirectory(): Promise<ModelDirectory> {
+    return this.get("/api/model-directory");
+  }
+
+  modelConfigurationState(): Promise<ModelConfigurationState> {
+    return this.get("/api/model-configuration-state");
   }
 
   async managedHosts(): Promise<ManagedHost[]> {
@@ -377,6 +443,20 @@ export class FleetOpsApi {
 
   knowledgeRetrievalTest(projectId: string, query: string, sessionId?: string): Promise<{ results: KnowledgeHit[]; semantic_unavailable: boolean }> {
     return this.get("/api/knowledge/retrieval-tests", { method: "POST", body: JSON.stringify({ project_id: projectId, query, ...(sessionId ? { session_id: sessionId } : {}) }) });
+  }
+
+  knowledgeEmbeddingConfiguration(): Promise<import("@/fleetops/types").KnowledgeEmbeddingConfiguration> {
+    return this.get("/api/knowledge/embedding-profile");
+  }
+
+  selectKnowledgeEmbeddingProfile(profileId: string): Promise<import("@/fleetops/types").KnowledgeEmbeddingConfiguration> {
+    return this.get("/api/knowledge/embedding-profile", {
+      method: "PUT", body: JSON.stringify({ profile_id: profileId }),
+    });
+  }
+
+  applyKnowledgeEmbeddingProfile(): Promise<import("@/fleetops/types").KnowledgeEmbeddingConfiguration & { jobs: KnowledgeImportJob[] }> {
+    return this.get("/api/knowledge/embedding-profile/apply", { method: "POST", body: "{}" });
   }
 
   sessionInfo(sessionId: string): Promise<SessionInfoSnapshot> {

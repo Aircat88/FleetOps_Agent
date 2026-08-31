@@ -33,7 +33,7 @@ class AgentRuntime:
     llm_clients: Mapping[str, LLMClient] | None = None
 
     def llm_for(self, model_id: str) -> LLMClient:
-        clients = self.llm_clients or {self.llm.model_id: self.llm}
+        clients = self.llm_clients if self.llm_clients is not None else {self.llm.model_id: self.llm}
         try:
             return clients[model_id]
         except KeyError as exc:

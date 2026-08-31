@@ -63,3 +63,20 @@ async def test_adapter_rejects_non_1536_vectors(tmp_path) -> None:
     adapter = LlamaIndexSemanticIndex(repo, tmp_path / "knowledge", KnowledgeEmbeddingSettings(_env_file=None), embedding_model=CountingEmbedding(8))
     with pytest.raises(KnowledgeRepositoryError, match="unsupported vector dimension"):
         await adapter.build("project-a", "kgen_bad", (chunk(),))
+
+
+@pytest.mark.asyncio
+async def test_adapter_uses_the_profile_embedding_dimension(tmp_path) -> None:
+    repo = SQLiteKnowledgeRepository(tmp_path / "knowledge")
+    await repo.initialize()
+    settings = KnowledgeEmbeddingSettings(_env_file=None)
+    adapter = LlamaIndexSemanticIndex(
+        repo,
+        tmp_path / "knowledge",
+        settings,
+        embedding_dimension=8,
+        embedding_model=CountingEmbedding(8),
+    )
+    result = await adapter.build("project-a", "kgen_dimension_8", (chunk(),))
+    assert result.dimension == 8
+    assert adapter.profile_id(settings, embedding_dimension=8) != adapter.profile_id(settings)

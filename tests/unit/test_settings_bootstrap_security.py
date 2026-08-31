@@ -92,7 +92,7 @@ def test_llm_settings_accept_configured_model_and_hide_secret(monkeypatch):
         LLMSettings(api_key="x", base_url="https://example.test", tool_calling=False, model="   ")
 
 
-def test_settings_load_llm_and_runtime_values_from_dotenv(tmp_path, monkeypatch):
+def test_llm_settings_no_longer_read_dotenv_after_phase11_upgrade(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text(
         "FLEETOPS_LLM_MODEL=provider-model-b\n"
@@ -104,9 +104,9 @@ def test_settings_load_llm_and_runtime_values_from_dotenv(tmp_path, monkeypatch)
         "FLEETOPS_RUNTIME_MAX_STEPS=7\n",
         encoding="utf-8",
     )
-    assert LLMSettings().model == "provider-model-b"
+    with pytest.raises(ValidationError):
+        LLMSettings()
     assert RuntimeSettings().max_steps == 7
-    assert LLMSettings().context_window_tokens == 192_000
     assert ContextSettings().compaction_trigger_percent == 75
 
 

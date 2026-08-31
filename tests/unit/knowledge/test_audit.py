@@ -44,6 +44,15 @@ class Semantic:
             embedding_cache_hits=3, embedding_cache_misses=1,
         )
 
+    async def build_for_profile(self, profile_id, project_id, generation_id, chunks):
+        result = await self.build(project_id, generation_id, chunks)
+        return SemanticBuildResult(
+            result.generation_id, result.path_key, result.chunk_count, result.dimension,
+            embedding_profile_id=profile_id,
+            embedding_cache_hits=result.embedding_cache_hits,
+            embedding_cache_misses=result.embedding_cache_misses,
+        )
+
     async def invalidate_project(self, project_id):
         return None
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -51,12 +51,14 @@ class PersistentRunCoordinator:
         context_factory: Callable[[str, RunSpec, str, int, str, ProjectAccessContext], RunContext],
         active_runs: ActiveRunRegistry,
         attachment_resolver: AttachmentResolver | None = None,
+        run_model_snapshot: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._agent = agent
         self._store = store
         self._context_factory = context_factory
         self._active_runs = active_runs
         self._attachment_resolver = attachment_resolver
+        self._run_model_snapshot = run_model_snapshot
 
     async def execute(
         self,
@@ -121,6 +123,8 @@ class PersistentRunCoordinator:
             else ()
         )
         try:
+            if self._run_model_snapshot is not None:
+                await self._run_model_snapshot(run_id, spec.model_id)
             if claimed is None:
                 raise RuntimeError("Claimed Session could not be reloaded")
             self._active_runs.register(
@@ -350,6 +354,8 @@ class PersistentRunCoordinator:
             raise RuntimeError("Session already has an active Run or its revision is stale")
 
         try:
+            if self._run_model_snapshot is not None:
+                await self._run_model_snapshot(run_id, spec.model_id)
             self._active_runs.register(
                 session.session_id, run_id, actor_id, context.cancellation
             )

@@ -83,7 +83,7 @@ from fleetops.agent_runtime.events import RuntimeEvent, RuntimeEventDelivery, Ru
 from fleetops.context.working_summary import SessionWorkingSummary
 
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 
 class SessionStoreSchemaError(RuntimeError):
@@ -148,6 +148,7 @@ class SQLiteSessionStore:
                     self._migration_19,
                     self._migration_20,
                     self._migration_21,
+                    self._migration_22,
                 )
                 for next_version in range(version + 1, SCHEMA_VERSION + 1):
                     migrations[next_version - 1](connection)
@@ -3614,6 +3615,92 @@ class SQLiteSessionStore:
                 ON managed_host_health_events(machine_id, checked_at DESC);
             """
         )
+
+    @staticmethod
+    def _migration_22(connection: sqlite3.Connection) -> None:
+        """Persist Phase 11 model-provider configuration without API keys."""
+
+        connection.executescript(
+            """
+            CREATE TABLE model_providers (
+                provider_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                base_url TEXT,
+                credential_ref TEXT,
+                credential_version INTEGER,
+                auth_mode TEXT NOT NULL,
+                status TEXT NOT NULL,
+                origin TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                last_test_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                CHECK((credential_ref IS NULL) = (credential_version IS NULL))
+            );
+            CREATE TABLE model_profiles (
+                profile_id TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL REFERENCES model_providers(provider_id),
+                kind TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                request_model_id TEXT NOT NULL,
+                capabilities_json TEXT NOT NULL,
+                enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                is_default INTEGER NOT NULL CHECK(is_default IN (0,1)),
+                status TEXT NOT NULL,
+                origin TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision >= 1),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX model_profiles_active_request_identity
+                ON model_profiles(provider_id, kind, request_model_id)
+                WHERE status='active';
+            CREATE TABLE model_config_state (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                state TEXT NOT NULL,
+                default_chat_profile_id TEXT REFERENCES model_profiles(profile_id),
+                active_embedding_profile_id TEXT REFERENCES model_profiles(profile_id),
+                pending_embedding_profile_id TEXT REFERENCES model_profiles(profile_id),
+                directory_revision INTEGER NOT NULL,
+                error_summary TEXT
+            );
+            CREATE TABLE model_config_operations (
+                operation_id TEXT PRIMARY KEY,
+                request_hash TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                result_json TEXT,
+                old_credential_ref TEXT,
+                new_credential_ref TEXT,
+                recovery_status TEXT NOT NULL,
+                completed_at TEXT
+            );
+            CREATE TABLE model_config_migrations (
+                migration_version INTEGER PRIMARY KEY,
+                source_summary TEXT NOT NULL,
+                result TEXT NOT NULL,
+                failure_code TEXT,
+                completed_at TEXT NOT NULL
+            );
+            CREATE TABLE run_model_snapshots (
+                run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+                profile_id TEXT,
+                provider_revision INTEGER,
+                profile_revision INTEGER,
+                display_name TEXT NOT NULL,
+                request_model_id TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                endpoint_summary TEXT,
+                capabilities_json TEXT NOT NULL
+            );
+            """
+        )
+        session_columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(sessions)")}
+        if "model_profile_id" not in session_columns:
+            connection.execute("ALTER TABLE sessions ADD COLUMN model_profile_id TEXT")
+        run_columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(runs)")}
+        if "model_profile_id" not in run_columns:
+            connection.execute("ALTER TABLE runs ADD COLUMN model_profile_id TEXT")
 
     async def export_session_snapshot(
         self, session_id: str
