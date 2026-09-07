@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="webui/public/brand/fleetops_logo.png" alt="FleetOps Agent" width="300" />
+  <img src="webui/public/brand/fleetops_logo.png" alt="FleetOps Agent" width="420" />
 
   # FleetOps Agent
 
@@ -8,7 +8,7 @@
   <p>
     <img src="https://img.shields.io/badge/Python-3.13%2B-3776AB?logo=python&logoColor=white" alt="Python 3.13+" />
     <img src="https://img.shields.io/badge/React-TypeScript-61DAFB?logo=react&logoColor=20232A" alt="React and TypeScript" />
-    <img src="https://img.shields.io/badge/Runtime-LLM%20Tool%20Calling-10A37F?logo=openai&logoColor=white" alt="LLM tool calling" />
+    <img src="https://img.shields.io/badge/Runtime-LLM%20Tool%20Calling-10A37F" alt="LLM tool calling" />
     <img src="https://img.shields.io/badge/Storage-SQLite-003B57?logo=sqlite&logoColor=white" alt="SQLite" />
     <img src="https://img.shields.io/badge/Platform-Windows%20First-0078D4?logo=windows&logoColor=white" alt="Windows first" />
   </p>
@@ -17,10 +17,6 @@
     <strong>对话式编码</strong> · <strong>受控命令执行</strong> · <strong>多机 SSH/SFTP</strong> · <strong>持久会话</strong> · <strong>知识库 RAG</strong> · <strong>可审计证据</strong>
   </p>
 </div>
-
-<p align="center">
-  <img src="webui/e2e/fleetops.spec.ts-snapshots/desktop-1440x900-win32.png" alt="FleetOps Agent WebUI" width="900" />
-</p>
 
 > [!IMPORTANT]
 > FleetOps Agent 仍处于积极开发阶段，适合本地单用户、受信任工作区与可控机器范围。它不是托管 SaaS，也不应在未经审查的生产环境中直接启用全自动执行。
@@ -63,7 +59,7 @@
 
 ### 🧩 模型可替换，能力可扩展
 
-通过 OpenAI-compatible Chat Completions 接入具备原生 Tool Calling 的模型；能力以显式 allowlist 注册，配置、工具生命周期和策略检查保持可审查、可测试。
+通过兼容 Chat Completions 的接口接入具备原生 Tool Calling 的模型；能力以显式 allowlist 注册，配置、工具生命周期和策略检查保持可审查、可测试。
 
 ### 💻 为真实工作流而生的双入口
 
@@ -90,7 +86,7 @@ flowchart LR
 
 | 层级 | 技术与职责 |
 | --- | --- |
-| 🧠 Agent Runtime | Python 3.13、Pydantic、OpenAI-compatible Tool Calling、受控 Agent Loop |
+| 🧠 Agent Runtime | Python 3.13、Pydantic、兼容 Chat Completions 的 Tool Calling、受控 Agent Loop |
 | 🖥️ 产品界面 | React、TypeScript、Vite、Tailwind CSS、Electron 开发壳 |
 | 🔐 执行与治理 | PreparedAction、Policy、作用域、审批、预算、脱敏与审计 |
 | 🌐 外部连接 | AsyncSSH、SSH/SFTP、本地进程、公共 Web 内容获取 |
@@ -105,7 +101,7 @@ flowchart LR
 - Windows（当前开发与体验重点）
 - Python `>= 3.13.5`
 - Node.js 与 npm（构建或开发 WebUI 时需要）
-- 一个支持原生 Tool Calling 的 OpenAI-compatible 模型服务
+- 一个支持原生 Tool Calling 的 Chat Completions 兼容模型服务
 
 ### 1. 安装 Python 依赖
 
